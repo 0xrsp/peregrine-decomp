@@ -174,15 +174,25 @@ static bool pyox_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char
         }
         at += len;
     }
-    // Resources: up to a few members each.
-    const u64 cap = (u64)st->resources * 4 + 16;
+    // Resources: grow dynamically so packages with many resource files aren't truncated.
+    u64 cap = (u64)st->resources * 4 + 16;
+    if (cap > (1u << 22)) cap = 1u << 22;
     out->entries = arena_push_array<ContainerEntry>(arena, cap);
     if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
     q = POX_HEADER + bil;
     const u64 rend = POX_HEADER + bil + ril;
     auto add = [&](const char* path, const char* label, u64 off, u64 size, u16 method) {
-        if (!path || out->count >= cap) return;
+        if (!path || out->count >= (1u << 22)) return;
+        if (out->count >= cap) {
+            const u64 ncap = cap * 2 < (1u << 22) ? cap * 2 : (1u << 22);
+            ContainerEntry* ne = arena_push_array<ContainerEntry>(arena, ncap);
+            if (!ne) return;
+            memcpy(ne, out->entries, out->count * sizeof(ContainerEntry));
+            out->entries = ne;
+            cap = ncap;
+        }
         ContainerEntry& e = out->entries[out->count++];
+        e = {};
         e.path = path;
         e.label = label;
         e.offset = off;

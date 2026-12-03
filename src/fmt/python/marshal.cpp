@@ -141,7 +141,14 @@ u32 read_str(Rd* r, u8 kind, u32 n, u8 flags, bool ref) {
     return id;
 }
 
-i32 code_long(Rd* r) { return rlong(r); }
+i32 rshort(Rd* r) {
+    if (!need(r, 2)) return 0;
+    const u8* p = r->d + r->pos;
+    r->pos += 2;
+    return (i32)(u16)((u16)p[0] | (u16)p[1] << 8);
+}
+
+i32 code_long(Rd* r) { return r->ver < 0x0203 ? rshort(r) : rlong(r); }
 
 u32 code_field(Rd* r) {
     const u32 id = read_obj(r);
@@ -202,8 +209,10 @@ u32 read_code(Rd* r, bool ref) {
         c.localspluskinds = code_field(r);
     } else {
         c.varnames = code_field(r);
-        c.freevars = code_field(r);
-        c.cellvars = code_field(r);
+        if (v >= 0x0201) {
+            c.freevars = code_field(r);
+            c.cellvars = code_field(r);
+        }
     }
     c.filename = code_field(r);
     c.name = code_field(r);
@@ -291,15 +300,15 @@ u32 read_obj(Rd* r) {
             id = read_str(r, PYT_BYTES, (u32)n, 0, ref);
             break;
         }
-        case 't': {                                         // 3.x interned unicode; 2.x interned str
+        case 't': {                                         // 2.x - 3.3 interned string (str in 3.x, bytes in 2.x)
             const i32 n = rlong(r);
             if (n < 0) { fail(r, "negative size"); break; }
             id = read_str(r, r->py2 ? PYT_BYTES : PYT_STR, (u32)n, PYF_INTERNED, ref);
-            if (id != PY_NO_OBJ && r->py2 && !vec_push(&r->strrefs, id)) fail(r, "out of memory");
+            if (id != PY_NO_OBJ && r->ver < 0x0304 && !vec_push(&r->strrefs, id)) fail(r, "out of memory");
             break;
         }
-        case 'R': {                                         // 2.x reference to an interned string
-            if (!r->py2) { fail(r, "unknown type code"); break; }
+        case 'R': {                                         // 2.x - 3.3 reference to an interned string
+            if (r->ver >= 0x0304) { fail(r, "unknown type code"); break; }
             const i32 n = rlong(r);
             if (n < 0 || (u32)n >= r->strrefs.count) { fail(r, "invalid string reference"); break; }
             id = r->strrefs.data[n];

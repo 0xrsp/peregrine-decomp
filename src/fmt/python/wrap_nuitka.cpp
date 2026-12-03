@@ -34,11 +34,18 @@ struct NkState {
     PyiWrapInfo info;
     NkToc toc;
     const char* where;          // "constant blob in .rdata", "attached", "resource"
+    Arena* list_arena;          // owning arena of ContainerList (cache body only when extract uses same arena)
     bool compressed;
+    bool legacy;                // Nuitka < 4.x ("KAX" / "KAY" sequential stream)
     const u8* body;             // decoded body (compressed payloads, on first extract) or the stored body
     u64 body_n;
 };
 }  // namespace
+
+static bool is_legacy_magic(const u8* d, u64 n) {
+    return n >= 16 && d[0] == 'K' && d[1] == 'A' && (d[2] == 'X' || d[2] == 'Y') &&
+           !(n >= 7 && !memcmp(d, "KAYKAY!", 7));
+}
 
 // Length in bytes (without the terminator) of a NUL-terminated name at p, 0 when malformed.
 static u64 name_len(const u8* p, u64 avail, bool wide) {
@@ -137,27 +144,46 @@ static bool nuitka_probe(CtProbeIn* in, CtSpan* out) {
     const bool have_rdata = ct_find_section(in, ".rdata", &rd, &rn) || ct_find_section(in, ".rodata", &rd, &rn);
     if (!(have_rdata && has_marker(rd, rn)) && !has_marker(in->file, in->size < 8 * MiB ? in->size : 8 * MiB)) return false;
     NkToc toc;
-    // Attached: size of the payload in the last 8 bytes (before a certificate table).
-    if (in->overlay_off + 24 <= in->size) {
-        const u64 end = in->size;
-        const u64 s = rd64(in->file + end - 8);
-        if (s >= 28 && s <= end - 8 - in->overlay_off) {
-            const u8* p = in->file + end - 8 - s;
-            if (parse_header(p, s, wide, &toc)) {
-                out->data = p;
-                out->size = toc.header + toc.toc_size + toc.body_size;
-                t_where = "attached";
-                return true;
+    // Attached: size of the payload in the last 8 bytes (before any Authenticode certificate table).
+    if (in->overlay_off + 16 <= in->size) {
+        const u64 ends[2] = { ct_pe_signed_end(in->file, in->size), in->size };
+        for (u32 ei = 0; ei < 2; ++ei) {
+            const u64 end = ends[ei];
+            if (ei && end == ends[0]) continue;
+            if (end < in->overlay_off + 16) continue;
+            const u64 s = rd64(in->file + end - 8);
+            if (s >= 16 && s <= end - 8 - in->overlay_off) {
+                const u8* p = in->file + end - 8 - s;
+                if (parse_header(p, s, wide, &toc)) {
+                    out->data = p;
+                    out->size = toc.header + toc.toc_size + toc.body_size;
+                    t_where = "attached";
+                    return true;
+                }
+                if (is_legacy_magic(p, s)) {
+                    out->data = p;
+                    out->size = s;
+                    t_where = "attached (legacy)";
+                    return true;
+                }
             }
         }
     }
     const u8* r;
     u64 n;
-    if (ct_find_resource(in, 10 /* RT_RCDATA */, nullptr, 27, nullptr, &r, &n) && parse_header(r, n, wide, &toc)) {
-        out->data = r;
-        out->size = toc.header + toc.toc_size + toc.body_size;
-        t_where = "resource RCDATA/27";
-        return true;
+    if (ct_find_resource(in, 10 /* RT_RCDATA */, nullptr, 27, nullptr, &r, &n)) {
+        if (parse_header(r, n, wide, &toc)) {
+            out->data = r;
+            out->size = toc.header + toc.toc_size + toc.body_size;
+            t_where = "resource RCDATA/27";
+            return true;
+        }
+        if (is_legacy_magic(r, n)) {
+            out->data = r;
+            out->size = n;
+            t_where = "resource RCDATA/27 (legacy)";
+            return true;
+        }
     }
     u64 at;
     if (have_rdata && scan_blob(rd, rn, wide, &at, &toc)) {
@@ -181,6 +207,92 @@ static bool image_ext(const char* p) {
     return false;
 }
 
+static bool nuitka_list_legacy(const u8* d, u64 n, Arena* arena, NkState* st, ContainerList* out, char* err, u32 err_cap) {
+    st->legacy = true;
+    st->compressed = d[2] == 'Y';
+    const u8* stream = d + 3;
+    u64 slen = n - 3;
+    if (st->compressed) {
+        DecBuf b = {};
+        const u64 cap = ct_budget_cap(256 * MiB);
+        const u8 s = zstd_decode(stream, slen, cap, &b);
+        if ((s != DEC_OK && s != DEC_LIMIT) || !ct_budget_charge(b.size, slen)) {
+            dec_free(&b);
+            snprintf(err, err_cap, "Nuitka legacy zstd: %s", s == DEC_OK || s == DEC_LIMIT ? "budget exceeded" : dec_status_name(s));
+            return false;
+        }
+        u8* copy = (u8*)arena_push(arena, b.size ? b.size : 1);
+        if (!copy) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
+        if (b.size) memcpy(copy, b.data, b.size);
+        stream = copy;
+        slen = b.size;
+        dec_free(&b);
+    }
+    st->body = stream;
+    st->body_n = slen;
+    // Detect UTF-16LE (Windows: second byte of first ASCII char is 0) vs UTF-8 (POSIX).
+    const bool wide = slen >= 4 && stream[0] >= 0x20 && stream[0] < 0x80 && stream[1] == 0;
+    const u32 cw = wide ? 2 : 1;
+    // Detect optional 1-byte POSIX flags field after name by walking entries.
+    u32 cap_e = 64;
+    out->entries = arena_push_array<ContainerEntry>(arena, cap_e);
+    if (!out->entries) { snprintf(err, err_cap, "out of memory"); return false; }
+    u64 pos = 0;
+    while (pos + cw <= slen && out->count < NK_MAX_ENTRIES) {
+        const u32 first = wide ? (u32)(stream[pos] | stream[pos + 1] << 8) : stream[pos];
+        if (!first) break;
+        const u64 nl = name_len(stream + pos, slen - pos, wide);
+        if (!nl) break;
+        char name[1024];
+        u32 k = 0;
+        for (u64 c = 0; c < nl && k + 4 < sizeof(name); c += cw) {
+            u32 ch = wide ? (u32)(stream[pos + c] | stream[pos + c + 1] << 8) : stream[pos + c];
+            if (ch == '\\') ch = '/';
+            if (wide && ch >= 0xD800 && ch <= 0xDFFF) ch = '?';
+            if (ch < 0x80 || !wide) name[k++] = (char)ch;
+            else if (ch < 0x800) { name[k++] = (char)(0xC0 | ch >> 6); name[k++] = (char)(0x80 | (ch & 0x3F)); }
+            else { name[k++] = (char)(0xE0 | ch >> 12); name[k++] = (char)(0x80 | (ch >> 6 & 0x3F)); name[k++] = (char)(0x80 | (ch & 0x3F)); }
+        }
+        name[k] = 0;
+        pos += nl + cw;
+        if (!wide && pos + 9 <= slen && stream[pos] <= 7) ++pos;   // POSIX file flags byte (1.x-3.x)
+        if (pos + 8 > slen) break;
+        const u64 fsz = rd64(stream + pos);
+        pos += 8;
+        if (fsz > slen - pos) break;
+        if (out->count == cap_e) {
+            cap_e *= 2;
+            ContainerEntry* ne = arena_push_array<ContainerEntry>(arena, cap_e);
+            if (!ne) break;
+            memcpy(ne, out->entries, out->count * sizeof(ContainerEntry));
+            out->entries = ne;
+        }
+        ContainerEntry& e = out->entries[out->count++];
+        e = {};
+        e.path = arena_strdup(arena, name, k);
+        e.size = fsz;
+        e.packed = st->compressed ? 0 : fsz;
+        e.offset = pos;
+        e.parent = CE_NONE;
+        for (const char* c = e.path; c && *c; ++c) e.depth += *c == '/' && c[1];
+        e.flags |= pyi_classify(stream + pos, fsz < 256 ? fsz : 256);
+        pos += fsz;
+        PyiVer v;
+        const char* base = e.path ? strrchr(e.path, '/') : nullptr;
+        base = base ? base + 1 : e.path;
+        if (base && !st->info.py.major && pyi_ver_of_libname(base, (u32)strlen(base), &v)) {
+            st->info.py = v;
+            st->info.py_source = base;
+        }
+    }
+    if (!out->count) { snprintf(err, err_cap, "Nuitka legacy: no entries"); return false; }
+    out->user = st;
+    char v[16];
+    snprintf(out->version, sizeof(out->version), "onefile legacy (Python %s)%s", pyi_ver_text(st->info.py, v, sizeof(v)),
+             st->compressed ? ", zstd" : "");
+    return true;
+}
+
 static bool nuitka_list(const u8* d, u64 n, Arena* arena, ContainerList* out, char* err, u32 err_cap) {
     *out = {};
     out->src = d;
@@ -189,10 +301,12 @@ static bool nuitka_list(const u8* d, u64 n, Arena* arena, ContainerList* out, ch
     t_where = nullptr;
     NkState* st = arena_push_array<NkState>(arena, 1);
     if (!st) { snprintf(err, err_cap, "out of memory"); return false; }
-    if (!parse_header(d, n, true, &st->toc) && !parse_header(d, n, false, &st->toc)) { snprintf(err, err_cap, "Nuitka: no payload TOC"); return false; }
-    const NkToc& t = st->toc;
+    st->list_arena = arena;
     st->info.wrap = PYW_NUITKA;
     st->where = where ? where : "payload";
+    if (is_legacy_magic(d, n)) return nuitka_list_legacy(d, n, arena, st, out, err, err_cap);
+    if (!parse_header(d, n, true, &st->toc) && !parse_header(d, n, false, &st->toc)) { snprintf(err, err_cap, "Nuitka: no payload TOC"); return false; }
+    const NkToc& t = st->toc;
     const u8* body = d + t.header + t.toc_size;
     st->compressed = zstd_magic(body, t.body_size);
     if (!st->compressed) {
@@ -262,7 +376,9 @@ static bool nuitka_extract(const ContainerList* l, u32 index, Arena* arena, u64 
     const ContainerEntry& e = l->entries[index];
     NkState* st = (NkState*)l->user;
     if (!st || e.flags & CE_UNSUPPORTED) { snprintf(err, err_cap, "%s: no data", e.path); return false; }
-    if (!st->body) {                            // one zstd stream for every file: decoded once, kept for the list's life
+    const u8* body_ptr = st->body;
+    u64 body_n = st->body_n;
+    if (!body_ptr) {                            // one zstd stream for every file
         const u8* body = l->src + st->toc.header + st->toc.toc_size;
         u64 total = 0;
         for (u32 i = 0; i < l->count; ++i) total += l->entries[i].size;
@@ -276,13 +392,15 @@ static bool nuitka_extract(const ContainerList* l, u32 index, Arena* arena, u64 
         }
         u8* copy = (u8*)arena_push(arena, b.size ? b.size : 1);
         if (!copy) { dec_free(&b); snprintf(err, err_cap, "out of memory"); return false; }
-        memcpy(copy, b.data, b.size);
-        st->body_n = b.size;
+        if (b.size) memcpy(copy, b.data, b.size);
+        body_ptr = copy;
+        body_n = b.size;
         dec_free(&b);
-        st->body = copy;
+        // Only cache on NkState if allocated in the same arena that owns NkState (prevents UAF on scratch arenas).
+        if (arena == st->list_arena) { st->body = body_ptr; st->body_n = body_n; }
     }
-    if (e.offset > st->body_n || e.size > st->body_n - e.offset) { snprintf(err, err_cap, "%s: past the end of the payload", e.path); return false; }
-    *out = st->body + e.offset;
+    if (e.offset > body_n || e.size > body_n - e.offset) { snprintf(err, err_cap, "%s: past the end of the payload", e.path); return false; }
+    *out = body_ptr + e.offset;
     *out_size = e.size < cap ? e.size : cap;
     return true;
 }

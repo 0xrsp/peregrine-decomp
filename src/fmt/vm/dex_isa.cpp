@@ -262,7 +262,8 @@ bool dalvik_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* out
     out->nops = 1;
     if (in.fmt == DF_PAYLOAD) { out->flags = VMI_DATA; return true; }
     const u8 op = (u8)in.op;
-    const Rva branch = (Rva)((i64)rva + (i64)in.branch * 2);
+    const i64 branch64 = (i64)rva + (i64)in.branch * 2;
+    const Rva branch = branch64 >= 0 && branch64 <= 0xFFFFFFFFll && within(c, (Rva)branch64, 2) ? (Rva)branch64 : RVA_NONE;
     switch (in.fmt) {
         case DF_10t: case DF_20t: case DF_30t: out->flow = FLOW_JMP; out->target = branch; break;
         case DF_21t: case DF_22t: out->flow = FLOW_JCC; out->target = branch; break;
@@ -334,12 +335,15 @@ u32 dalvik_targets(const IsaCtx* c, const VmInsn* vi, Rva* out, u32 cap) {
         i32 t;
         memcpy(&t, mem + at + first + 4 * k, 4);
         const i64 dst = (i64)vi->rva + (i64)t * 2;
-        if (dst < 0 || dst >= (i64)c->img->mem_size) continue;
+        if (dst < 0 || dst > 0xFFFFFFFFll || !within(c, (Rva)dst, 2)) continue;
         if (n < cap) out[n] = (Rva)dst;
         ++n;
     }
-    if (n < cap) out[n] = vi->rva + vi->len;            // default: falls through
-    return n + 1;
+    if (within(c, vi->rva + vi->len, 2)) {
+        if (n < cap) out[n] = vi->rva + vi->len;            // default: falls through
+        ++n;
+    }
+    return n;
 }
 
 void put_lit(VmTokBuf* t, i64 v, bool wide) {
@@ -410,7 +414,8 @@ void put_index(const IsaCtx* c, const DexFile* f, const DexInsn& in, const VmIns
 u32 dalvik_format(const IsaCtx* c, const VmInsn* vi, VmTokBuf* t) {
     DexInsn in;
     const u8* mem = c->img->mem;
-    if (vi->rva >= c->img->mem_size || !dex_insn_parse(mem + vi->rva, vi->len, &in)) {
+    const u32 avail = vi->rva < c->img->mem_size ? (vi->len < c->img->mem_size - vi->rva ? vi->len : c->img->mem_size - vi->rva) : 0;
+    if (!avail || !dex_insn_parse(mem + vi->rva, avail, &in)) {
         vt_put(t, VT_MNEMONIC, "?");
         return t->count;
     }

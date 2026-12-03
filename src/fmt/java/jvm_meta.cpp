@@ -288,10 +288,17 @@ bool man_java(const MfSource* src, MfDoc* doc) {
         interfaces += (ci.cf.access & JACC_INTERFACE) != 0;
         enums += (ci.cf.access & JACC_ENUM) != 0;
         records += jvm_class_attr(&ci.cf, JATTR_RECORD) != nullptr;
-        if (const JvmAttr* a = jvm_class_attr(&ci.cf, JATTR_RT_VISIBLE_ANNOTATIONS); a && a->len >= 4) {
-            char t[64];
+        if (const JvmAttr* a = jvm_class_attr(&ci.cf, JATTR_RT_VISIBLE_ANNOTATIONS); a && a->len >= 2) {
             const u8* d = class_bytes(src, &ci);
-            kotlin += !strcmp(jvm_cp_str(&ci.cf, d, jvm_be16(d + a->off + 2), t, sizeof(t)), "Lkotlin/Metadata;");
+            const u16 na = jvm_be16(d + a->off);
+            u32 pos = a->off + 2;
+            const u32 aend = a->off + a->len;
+            char t[64];
+            for (u32 k = 0; k < na && pos + 2 <= aend; ++k) {
+                if (!strcmp(jvm_cp_str(&ci.cf, d, jvm_be16(d + pos), t, sizeof(t)), "Lkotlin/Metadata;")) { ++kotlin; break; }
+                char skip[16];
+                if (!jvm_annotation_text(&ci.cf, d, &pos, aend, skip, sizeof(skip))) break;
+            }
         }
     }
     mf_kvf(doc, sec, "classes", "%u (%u interfaces, %u enums, %u records)", classes, interfaces, enums, records);
@@ -473,16 +480,25 @@ void* tables_open(const MfSource* src) {
                 add(JT_METHODS, c, i, 0);
                 const JvmMember& mm = cf.methods[i];
                 for (u32 k = 0; k < mm.exc_count; ++k) add(JT_HANDLERS, c, i, k);
-                const JvmAttr* ln = jvm_attr_find(&cf, mm.code_attr_first, mm.code_attr_count, JATTR_LINE_NUMBER_TABLE);
-                if (ln && ln->len >= 2)
-                    for (u32 k = 0; k < jvm_be16(d + ln->off) && 2 + (k + 1) * 4 <= ln->len; ++k) add(JT_LINES, c, i, k);
-                const JvmAttr* lv = jvm_attr_find(&cf, mm.code_attr_first, mm.code_attr_count, JATTR_LOCAL_VARIABLE_TABLE);
-                if (lv && lv->len >= 2)
-                    for (u32 k = 0; k < jvm_be16(d + lv->off) && 2 + (k + 1) * 10 <= lv->len; ++k) add(JT_LOCALS, c, i, k);
+                for (u32 ai = mm.code_attr_first; ai < mm.code_attr_first + mm.code_attr_count && ai < cf.attr_count; ++ai) {
+                    const JvmAttr& ca = cf.attrs[ai];
+                    if (ca.kind == JATTR_LINE_NUMBER_TABLE && ca.len >= 2)
+                        for (u32 k = 0; k < jvm_be16(d + ca.off) && 2 + (k + 1) * 4 <= ca.len; ++k) add(JT_LINES, c, ai, k);
+                    else if (ca.kind == JATTR_LOCAL_VARIABLE_TABLE && ca.len >= 2)
+                        for (u32 k = 0; k < jvm_be16(d + ca.off) && 2 + (k + 1) * 10 <= ca.len; ++k) add(JT_LOCALS, c, ai, k);
+                }
             }
             for (u32 i = 0; i < cf.attr_count; ++i) add(JT_ATTRS, c, i, 0);
-            if (const JvmAttr* a = jvm_class_attr(&cf, JATTR_BOOTSTRAP_METHODS); a && a->len >= 2)
-                for (u32 k = 0; k < jvm_be16(d + a->off); ++k) add(JT_BSM, c, k, 0);
+            if (const JvmAttr* a = jvm_class_attr(&cf, JATTR_BOOTSTRAP_METHODS); a && a->len >= 2) {
+                VmReader br = vr_make(d, (u64)a->off + a->len, a->off);
+                const u16 nbsm = vr_u16be(&br);
+                for (u32 k = 0; k < nbsm && !br.bad; ++k) {
+                    vr_u16be(&br);
+                    const u16 na = vr_u16be(&br);
+                    if (!vr_skip(&br, (u64)na * 2)) break;
+                    add(JT_BSM, c, k, 0);
+                }
+            }
             if (const JvmAttr* a = jvm_class_attr(&cf, JATTR_INNER_CLASSES); a && a->len >= 2)
                 for (u32 k = 0; k < jvm_be16(d + a->off) && 2 + (k + 1) * 8 <= a->len; ++k) add(JT_INNER, c, k, 0);
         }
@@ -731,13 +747,14 @@ bool line_cell(const MfSource* src, void* st, u32 row, u32 col, MfCell* out, cha
     const JvmClassInfo* ci = ci_of(st, r);
     const JvmClassFile& cf = ci->cf;
     const u8* d = class_bytes(src, ci);
-    const JvmMember& m = cf.methods[r->a];
-    const JvmAttr* a = jvm_attr_find(&cf, m.code_attr_first, m.code_attr_count, JATTR_LINE_NUMBER_TABLE);
-    if (!a) return false;
+    if (r->a >= cf.attr_count) return false;
+    const JvmAttr* a = &cf.attrs[r->a];
+    if (a->owner_index >= cf.method_count) return false;
+    const JvmMember& m = cf.methods[a->owner_index];
     const u8* e = d + a->off + 2 + r->b * 4;
     switch (col) {
         case 0: class_name_of(src, ci, buf, cap); out->str = buf; return true;
-        case 1: method_label(&cf, d, r->a, buf, cap); out->str = buf; return true;
+        case 1: method_label(&cf, d, a->owner_index, buf, cap); out->str = buf; return true;
         case 2: out->num = ci->base + m.code_off + jvm_be16(e); return true;
         case 3: out->num = jvm_be16(e + 2); return true;
         default: return false;
@@ -752,14 +769,15 @@ bool local_cell(const MfSource* src, void* st, u32 row, u32 col, MfCell* out, ch
     const JvmClassInfo* ci = ci_of(st, r);
     const JvmClassFile& cf = ci->cf;
     const u8* d = class_bytes(src, ci);
-    const JvmMember& m = cf.methods[r->a];
-    const JvmAttr* a = jvm_attr_find(&cf, m.code_attr_first, m.code_attr_count, JATTR_LOCAL_VARIABLE_TABLE);
-    if (!a) return false;
+    if (r->a >= cf.attr_count) return false;
+    const JvmAttr* a = &cf.attrs[r->a];
+    if (a->owner_index >= cf.method_count) return false;
+    const JvmMember& m = cf.methods[a->owner_index];
     const u8* e = d + a->off + 2 + r->b * 10;
     char tmp[512];
     switch (col) {
         case 0: class_name_of(src, ci, buf, cap); out->str = buf; return true;
-        case 1: method_label(&cf, d, r->a, buf, cap); out->str = buf; return true;
+        case 1: method_label(&cf, d, a->owner_index, buf, cap); out->str = buf; return true;
         case 2: out->num = ci->base + m.code_off + jvm_be16(e); return true;
         case 3: out->num = jvm_be16(e + 2); return true;
         case 4: out->num = jvm_be16(e + 8); return true;

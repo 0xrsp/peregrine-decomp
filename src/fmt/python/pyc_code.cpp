@@ -28,8 +28,8 @@ bool py_decode(const PyOpTable* t, u32 ver, const u8* code, u32 n, u32 off, i64 
         if (n - off < 3) return false;
         out->size = 3;
         out->has_arg = true;
-        out->arg = (i64)(code[off + 1] | code[off + 2] << 8) | ext;
-        *next_ext = is_ext ? out->arg << 16 : 0;
+        out->arg = (i64)((u64)(code[off + 1] | code[off + 2] << 8) | (u64)ext);
+        *next_ext = is_ext ? (i64)(((u64)out->arg & 0xFFFFu) << 16) : 0;
         return true;
     }
     if (n - off < 2) return false;
@@ -38,8 +38,9 @@ bool py_decode(const PyOpTable* t, u32 ver, const u8* code, u32 n, u32 off, i64 
     out->size = size;
     if (has_arg) {
         out->has_arg = true;
-        out->arg = (i64)code[off + 1] | ext;
-        i64 e = is_ext ? out->arg << 8 : 0;
+        out->arg = (i64)((u64)code[off + 1] | (u64)ext);
+        u64 eu = is_ext ? (((u64)out->arg & 0xFFFFFFu) << 8) : 0;
+        i64 e = (i64)eu;
         if (ver >= 0x030B && e >= ((i64)1 << 31)) e -= (i64)1 << 32;       // dis: the oparg is a signed C int
         *next_ext = e;
     } else {
@@ -197,7 +198,7 @@ void co_lines_310(const u8* p, u32 n, i32 first, Vec<LineRange>* out) {
         const i8 ld = (i8)p[at + 1];
         at += 2;
         if (ld == -128) line = -1;
-        else { computed += ld; line = computed; }
+        else { computed = (i32)((u32)computed + (u32)(i32)ld); line = computed; }
     };
     while (at + 1 < n) {
         advance();
@@ -238,7 +239,7 @@ void co_lines_311(const u8* p, u32 n, i32 first, Vec<LineRange>* out) {
         if (code == 13 || code == 14) delta = scan_signed_varint(p, n, &q);
         else if (code == 11) delta = 1;
         else if (code == 12) delta = 2;
-        computed += delta;
+        computed = (i32)((u32)computed + (u32)delta);
         const i32 line = code == 15 ? -1 : computed;
         const u32 start = end;
         end += ((b & 7) + 1) * 2;
@@ -319,7 +320,7 @@ u32 py_exc_table(const PyMarshal* m, const PyCode* c, PyExcEntry* out, u32 cap) 
             if (at >= n) return false;
             b = p[at++];
             val = val << 6 | (b & 63);
-            if (val > 0x7FFFFFFF) val = 0x7FFFFFFF;
+            if (val > 0x3FFFFFFF) val = 0x3FFFFFFF;
         }
         *v = (u32)val;
         return true;
@@ -330,7 +331,7 @@ u32 py_exc_table(const PyMarshal* m, const PyCode* c, PyExcEntry* out, u32 cap) 
         if (count < cap) {
             PyExcEntry& e = out[count];
             e.start = start * 2;
-            e.end = start * 2 + len * 2;
+            e.end = (u64)start * 2 + (u64)len * 2 <= 0xFFFFFFFFull ? start * 2 + len * 2 : 0xFFFFFFFFu;
             e.target = target * 2;
             e.depth = dl >> 1;
             e.lasti = (dl & 1) != 0;
@@ -565,7 +566,7 @@ void py_dis_code(PyOut* o, const PyMarshal* m, u32 code_index, u32 ver) {
                 py_putf(o, "\n  L%u to L%u -> L%u [%u]%s", py_label_of(&labels, ex[i].start), py_label_of(&labels, ex[i].end),
                         py_label_of(&labels, ex[i].target), ex[i].depth, ex[i].lasti ? " lasti" : "");
             else
-                py_putf(o, "\n  %u to %u -> %u [%u]%s", ex[i].start, ex[i].end - 2, ex[i].target, ex[i].depth,
+                py_putf(o, "\n  %u to %u -> %u [%u]%s", ex[i].start, ex[i].end >= 2 ? ex[i].end - 2 : 0, ex[i].target, ex[i].depth,
                         ex[i].lasti ? " lasti" : "");
         }
     }

@@ -18,6 +18,7 @@ constexpr u32 IPT_MAX_CALLERS = 3;
 struct IptFunc {
     u8 state;                           // 0 unknown, 1 in progress, 2 decompiled (own types recorded)
     u8 callers_done;
+    u32 text_claim;                     // atomic bitmask for write-once text fields (0..7 ptype, 8..15 arg, 16 rtype)
     char ptype[IPT_PARAMS][IPT_TEXT];   // from the function's own decompilation (callees / prototypes)
     char arg_from_callers[IPT_PARAMS][IPT_TEXT];
     char rtype[IPT_TEXT];
@@ -28,6 +29,7 @@ struct DecompTypeCache {
     const Analysis* an;
     IptFunc* f;                         // per function (null in a view)
     u32 count;
+    bool shared;                        // true: shared across concurrent pool workers (write-once inl[] via CAS)
     DcInlineBody** inl;                 // callees prepared for inlining (inline.cpp), per function
     u32* wtick;                         // speculation: per function, the tick of the last write (decomp_types_track)
     u32 tick;
@@ -50,6 +52,12 @@ DecompTypeCache* decomp_types_new(const Analysis* a) {
     c->f = (IptFunc*)calloc(c->count ? c->count : 1, sizeof(IptFunc));
     c->inl = (DcInlineBody**)calloc(c->count ? c->count : 1, sizeof(DcInlineBody*));
     if (!c->f || !c->inl) { free(c->f); free(c->inl); free(c); return nullptr; }
+    return c;
+}
+
+DecompTypeCache* decomp_types_new_shared(const Analysis* a) {
+    DecompTypeCache* c = decomp_types_new(a);
+    if (c) c->shared = true;
     return c;
 }
 
@@ -76,11 +84,14 @@ static void wrote(DecompTypeCache* c, u32 func) {
     if (c->wtick) __atomic_store_n(&c->wtick[func], c->tick, __ATOMIC_RELEASE);
 }
 
-// First non-empty answer stays. Published with its first byte last: a view copies a text once that byte is set.
-static bool set_text(char* dst, const char* s) {
-    if (dst[0] || !s || !s[0]) return false;
+// First non-empty answer stays. Published with its first byte last: a view or peer worker copies/reads once that byte
+// is set. Atomic claim bit guarantees at most one writer in shared mode.
+static bool set_text(IptFunc* e, u32 bit, char* dst, const char* s) {
+    if (dc_observe(&dst[0]) || !s || !s[0]) return false;
     const size_t len = strlen(s);
     if (len >= IPT_TEXT) return false;
+    const u32 mask = 1u << bit;
+    if (__atomic_fetch_or(&e->text_claim, mask, __ATOMIC_ACQ_REL) & mask) return false;
     memcpy(dst + 1, s + 1, len);
     dc_publish(&dst[0], s[0]);
     return true;
@@ -184,7 +195,7 @@ static IptFunc* ent(DecompTypeCache* c, u32 func) {
 }
 
 const DcInlineBody* dc_types_body(DecompTypeCache* c, u32 func, u32 key) {
-    const DcInlineBody* b = c->inl[func];
+    const DcInlineBody* b = dc_observe(&c->inl[func]);
     if (c->base && !(c->over[func] & 2)) {
         b = dc_observe(&c->base->inl[func]);
         if (!b && c->spec) b = dc_observe(&c->spec->inl[func]);
@@ -192,13 +203,23 @@ const DcInlineBody* dc_types_body(DecompTypeCache* c, u32 func, u32 key) {
     return b && b->key == key ? b : nullptr;
 }
 
-bool dc_types_body_put(DecompTypeCache* c, u32 func, DcInlineBody* b) {
+bool dc_types_body_put(DecompTypeCache* c, u32 func, DcInlineBody** bp) {
+    DcInlineBody* b = *bp;
     if (c->base) {
         DcInlineBody* none = nullptr;
         if (c->spec && __atomic_compare_exchange_n(&c->spec->inl[func], &none, b, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
             return true;                        // the guesses keep it
         if (touch(c, func, 2)) c->inl[func] = b;
         return false;
+    }
+    if (c->shared) {
+        DcInlineBody* none = nullptr;
+        if (!__atomic_compare_exchange_n(&c->inl[func], &none, b, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
+            decomp_out_free(&b->out);
+            free(b);
+            *bp = none;
+        }
+        return true;
     }
     DcInlineBody* old = c->inl[func];
     dc_publish(&c->inl[func], b);
@@ -221,17 +242,19 @@ void dc_types_body_purge(DecompTypeCache* c, u32 key) {
 // Decompiles `func` with a nested decompiler; its emitter records the types into the cache.
 static void infer(Decompiler* d, u32 func) {
     DecompTypeCache* c = d->opt.types;
-    if (!c || func >= c->count || ent(c, func)->state || d->nest >= IPT_MAX_NEST) return;
+    if (!c || func >= c->count || d->nest >= IPT_MAX_NEST) return;
     if (d->an->funcs[func].insn_count > IPT_MAX_INSNS) return;
     IptFunc* e = ent(c, func);
-    dc_publish(&e->state, (u8)1);
+    if (dc_observe(&e->state)) return;
+    u8 expected = 0;
+    if (!__atomic_compare_exchange_n(&e->state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     Decompiler nd;
     if (decomp_init_nested(&nd, d, &d->opt)) {
         nd.tr_kind = DRK_INFER;
         decomp_function(&nd, func, DF_TYPES_ONLY, nd.tmp_out);
         decomp_free(&nd);
     }
-    if (e->state != 2) {
+    if (dc_observe(&e->state) != 2) {
         dc_publish(&e->state, (u8)2);
         wrote(c, func);
     }
@@ -240,8 +263,11 @@ static void infer(Decompiler* d, u32 func) {
 // A few direct callers: the argument types they pass.
 static void infer_callers(Decompiler* d, u32 func) {
     DecompTypeCache* c = d->opt.types;
-    if (!c || func >= c->count || ent(c, func)->callers_done || d->nest >= IPT_MAX_NEST) return;
-    dc_publish(&ent(c, func)->callers_done, (u8)1);
+    if (!c || func >= c->count || d->nest >= IPT_MAX_NEST) return;
+    IptFunc* e = ent(c, func);
+    if (dc_observe(&e->callers_done)) return;
+    u8 expected = 0;
+    if (!__atomic_compare_exchange_n(&e->callers_done, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     wrote(c, func);
     const Analysis* a = d->an;
     u32 first;
@@ -259,16 +285,22 @@ static void infer_callers(Decompiler* d, u32 func) {
 
 void decomp_types_begin(Decompiler* d, u32 func) {
     DecompTypeCache* c = d->opt.types;
-    if (c && func < c->count && !ent(c, func)->state)          // no nested decompile of itself
-        dc_publish(&ent(c, func)->state, (u8)1);
+    if (c && func < c->count) {
+        IptFunc* e = ent(c, func);
+        if (!dc_observe(&e->state)) {          // no nested decompile of itself
+            u8 expected = 0;
+            __atomic_compare_exchange_n(&e->state, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+    }
 }
 
 static const char* inferred_param(Decompiler* d, u32 func, u32 k) {
     DecompTypeCache* c = d->opt.types;
     infer(d, func);
-    if (ent(c, func)->ptype[k][0]) return ent(c, func)->ptype[k];
+    const IptFunc* e = ent(c, func);
+    if (dc_observe(&e->ptype[k][0])) return e->ptype[k];
     infer_callers(d, func);
-    return ent(c, func)->arg_from_callers[k];
+    return dc_observe(&e->arg_from_callers[k][0]) ? e->arg_from_callers[k] : "";
 }
 
 const char* decomp_inferred_param(Decompiler* d, u32 func, u32 k) {
@@ -287,7 +319,8 @@ const char* decomp_inferred_ret(Decompiler* d, u32 func) {
     if (d->tr)
         if (const char* t = dc_trace_fed_text(d, DEV_RET, func, 0)) return t;
     infer(d, func);
-    const char* t = ent(c, func)->rtype;
+    const IptFunc* e = ent(c, func);
+    const char* t = dc_observe(&e->rtype[0]) ? e->rtype : "";
     if (d->tr) dc_trace_text(d, DEV_RET, func, 0, t);
     return t;
 }
@@ -298,12 +331,12 @@ void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const
     IptFunc& e = *ent(c, func);
     bool changed = false;
     for (u32 k = 0; k < nparams && k < IPT_PARAMS; ++k) {
-        if (set_text(e.ptype[k], ptypes[k])) changed = true;
+        if (set_text(&e, k, e.ptype[k], ptypes[k])) changed = true;
         if (d->tr && ptypes[k] && ptypes[k][0]) dc_trace_text(d, DEV_REC_PARAM, func, k, ptypes[k]);
     }
-    if (set_text(e.rtype, rtype)) changed = true;
+    if (set_text(&e, 16, e.rtype, rtype)) changed = true;
     if (d->tr && rtype && rtype[0]) dc_trace_text(d, DEV_REC_RET, func, 0, rtype);
-    if (e.state != 2) {
+    if (dc_observe(&e.state) != 2) {
         dc_publish(&e.state, (u8)2);
         changed = true;
     }
@@ -314,7 +347,8 @@ void decomp_types_record(Decompiler* d, u32 func, u32 nparams, const char* const
 void decomp_types_record_arg(Decompiler* d, u32 callee, u32 k, const char* type) {
     DecompTypeCache* c = d->opt.types;
     if (!c || callee >= c->count || k >= IPT_PARAMS) return;
-    if (set_text(ent(c, callee)->arg_from_callers[k], type)) wrote(c, callee);
+    IptFunc* e = ent(c, callee);
+    if (set_text(e, 8 + k, e->arg_from_callers[k], type)) wrote(c, callee);
     if (d->tr && type && type[0]) dc_trace_text(d, DEV_REC_ARG, callee, k, type);
 }
 
@@ -325,12 +359,12 @@ void dc_types_apply(Decompiler* d, const DcEvent* e, const char* text) {
     IptFunc& f = *ent(c, e->func);
     bool changed = false;
     switch (e->kind) {
-        case DEV_REC_PARAM: changed = set_text(f.ptype[e->k], text); break;
-        case DEV_REC_RET: changed = set_text(f.rtype, text); break;
+        case DEV_REC_PARAM: changed = set_text(&f, e->k, f.ptype[e->k], text); break;
+        case DEV_REC_RET: changed = set_text(&f, 16, f.rtype, text); break;
         case DEV_REC_DONE:
-            if (f.state != 2) { dc_publish(&f.state, (u8)2); changed = true; }
+            if (dc_observe(&f.state) != 2) { dc_publish(&f.state, (u8)2); changed = true; }
             break;
-        case DEV_REC_ARG: changed = set_text(f.arg_from_callers[e->k], text); break;
+        case DEV_REC_ARG: changed = set_text(&f, 8 + e->k, f.arg_from_callers[e->k], text); break;
         default: break;
     }
     if (changed) wrote(c, e->func);

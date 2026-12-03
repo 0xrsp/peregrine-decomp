@@ -64,7 +64,7 @@ struct DcView {
 static SRWLOCK s_db_lock = SRWLOCK_INIT;
 static bool s_db_locked;                // the UI thread holds s_db_lock
 static std::atomic<bool> s_db_wanted;   // the UI thread waits for it: background threads stay away
-static thread_local Arena t_names;      // parameter names copied out of the database, reset before each top-level function
+static thread_local char t_proto_names[4096]; // parameter names copied out during worker_proto (decomp_proto_ref copies into memo arena)
 
 void ui_db_lock() {
     s_db_wanted.store(true, std::memory_order_relaxed);
@@ -87,6 +87,12 @@ void ui_db_lock_bg() {
 }
 
 void ui_db_unlock_bg() { ReleaseSRWLockExclusive(&s_db_lock); }
+void ui_db_lock_shared() {
+    while (s_db_wanted.load(std::memory_order_relaxed)) Sleep(0);
+    AcquireSRWLockShared(&s_db_lock);
+}
+void ui_db_unlock_shared() { ReleaseSRWLockShared(&s_db_lock); }
+bool ui_db_wanted() { return s_db_wanted.load(std::memory_order_relaxed); }
 void ui_db_wait(void* cv, u32 ms) { SleepConditionVariableSRW((CONDITION_VARIABLE*)cv, &s_db_lock, ms, 0); }
 
 // Worker: typed member paths under the database lock.
@@ -100,7 +106,7 @@ static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char
 static thread_local const Program* s_vars_prog;       // of the function being decompiled
 
 // Worker: tables of other programs (may analyse one of them, once): the project's under the database lock, else the DLL
-// next to the binary.
+// next to the binary. When there is no project (db->xtable == null), worker_table_local skips the lock entirely.
 static bool worker_table(void* db, Rva target, u32 off, char* name, u32 cap) {
     ui_db_lock_bg();
     const bool ok = db_decomp_table(db, target, off, name, cap);
@@ -108,16 +114,31 @@ static bool worker_table(void* db, Rva target, u32 off, char* name, u32 cap) {
     return ok || lib_table_member(s_vars_prog, target, off, name, cap);
 }
 
-// Worker: db_decomp_proto under the database lock; names are copied (the database's are valid until a type edit).
+static bool worker_table_local(void*, Rva target, u32 off, char* name, u32 cap) {
+    return lib_table_member(s_vars_prog, target, off, name, cap);
+}
+
+// Worker: db_decomp_proto under the database lock; names are copied into thread scratch (decomp_proto_ref immediately
+// copies them into its own memo arena).
 static bool worker_proto(void* db, Rva target, const char* name, DecompProto* out) {
     ui_db_lock_bg();
     const bool ok = db_decomp_proto(db, target, name, out);
-    if (ok)
+    if (ok) {
+        u32 used = 0;
         for (u32 i = 0; i < 16; ++i) {
             const char* n = out->arg_names[i];
             if (!n) continue;
-            out->arg_names[i] = t_names.base ? arena_strdup(&t_names, n, strlen(n)) : nullptr;
+            const u32 len = (u32)strlen(n);
+            if (used + len + 1 <= sizeof(t_proto_names)) {
+                char* copy = t_proto_names + used;
+                memcpy(copy, n, len + 1);
+                used += len + 1;
+                out->arg_names[i] = copy;
+            } else {
+                out->arg_names[i] = nullptr;
+            }
         }
+    }
     ui_db_unlock_bg();
     return ok;
 }
@@ -129,7 +150,7 @@ static thread_local char s_var_names[8192];
 static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
     u32 n = s_vars_prog ? program_debug_vars(s_vars_prog, func, out, cap) : 0;
     if (n > cap) n = cap;
-    ui_db_lock_bg();
+    ui_db_lock_shared();
     const Database* db = (const Database*)user;
     u32 used = 0;
     const Vec<UserRec>& t = db->tables[UT_STACKVAR];
@@ -152,7 +173,7 @@ static u32 worker_vars(void* user, Rva func, DebugVar* out, u32 cap) {
         }
         out[k].name = copy;
     }
-    ui_db_unlock_bg();
+    ui_db_unlock_shared();
     return n;
 }
 
@@ -167,11 +188,11 @@ static const char* worker_const_name(void* user, Rva insn, u8 operand, u64 value
     return n ? buf : nullptr;
 }
 
-// Worker: the user's inlining choices (UT_INLINE: `I` / Shift+I, set_inline) under the lock.
+// Worker: the user's inlining choices (UT_INLINE: `I` / Shift+I, set_inline) under the shared lock.
 static u8 worker_inline(void* user, Rva at, bool func) {
-    ui_db_lock_bg();
+    ui_db_lock_shared();
     const u8 c = db_decomp_inline(user, at, func);
-    ui_db_unlock_bg();
+    ui_db_unlock_shared();
     return c;
 }
 
@@ -188,15 +209,15 @@ static void unpack_opts(u32 v, DecompOptions* o) {
     o->inline_mode = (u8)((v >> 20) & 15);
 }
 
-// Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the lock;
-// the decompiler copies it right away.
+// Worker: the user's name of a decompiler variable by its key (UT_VARNAME, rename_var). Copied out under the shared
+// lock; the decompiler copies it right away.
 static thread_local char s_var_name[256];
 
 static const char* worker_var_name(void* user, Rva func, const char* key) {
-    ui_db_lock_bg();
+    ui_db_lock_shared();
     const char* n = db_var_name((const Database*)user, func, key);
     if (n) snprintf(s_var_name, sizeof(s_var_name), "%s", n);
-    ui_db_unlock_bg();
+    ui_db_unlock_shared();
     return n ? s_var_name : nullptr;
 }
 
@@ -271,36 +292,40 @@ static void result_clear(DcResult* r) {
     for (u32 i = 0; i < 3; ++i) r->il_lines[i].count = 0;
 }
 
-bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts) {
+bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, DecompSumCache* sums,
+                    u32 key, u32 opts) {
     DecompOptions opt = {};
     opt.types = types;
+    opt.sums = sums;
     unpack_opts(opts, &opt);
     opt.stamp = key;
+    opt.frozen = true;                  // pool rebuilds `dc` whenever `key` / `opts` changes, so cached protos stay valid
     if (db) {
+        ui_db_lock_shared();
+        const bool has_stackvars = db->tables[UT_STACKVAR].count != 0;
+        const bool has_varnames = db->tables[UT_VARNAME].count != 0;
+        const bool has_equates = db->tables[UT_EQUATE].count != 0;
+        const bool has_inlines = db->tables[UT_INLINE].count != 0;
+        const bool has_xtable = db->xtable != nullptr;
+        const bool has_fields = (an->prog && an->prog->il2 != nullptr) || db->tables[UT_TYPE].count != 0 ||
+                                db->tables[UT_PROTO].count != 0;
+        ui_db_unlock_shared();
         opt.proto = worker_proto;
-        opt.vars = worker_vars;
-        opt.var_name = worker_var_name;
-        opt.const_name = worker_const_name;
-        opt.const_user = db;
-        opt.inline_choice = worker_inline;
-        opt.field = worker_field;
-        opt.table = worker_table;
+        opt.vars = has_stackvars ? worker_vars : nullptr;
+        opt.var_name = has_varnames ? worker_var_name : nullptr;
+        opt.const_name = has_equates ? worker_const_name : nullptr;
+        opt.const_user = has_equates ? db : nullptr;
+        opt.inline_choice = has_inlines ? worker_inline : nullptr;
+        opt.field = has_fields ? worker_field : nullptr;
+        opt.table = has_xtable ? worker_table : worker_table_local;
         opt.user = db;
     }
     s_vars_prog = an->prog;
-    if (t_names.base) arena_reset(&t_names);
-    else arena_init(&t_names, 256 * MiB);
     return decomp_init(dc, an, &opt);
 }
 
-void decomp_ui_reset_scratch() {
-    if (t_names.base) arena_reset(&t_names);
-}
-
-void decomp_ui_thread_end() {
-    if (t_names.base) arena_free(&t_names);
-    t_names = {};
-}
+void decomp_ui_reset_scratch() {}
+void decomp_ui_thread_end() {}
 
 static void before_free(const Analysis* a) {
     find_before_free(a);

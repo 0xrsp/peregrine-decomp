@@ -108,11 +108,21 @@ static bool load_container_data(Image* img, const u8* data, u64 size, Arena* are
 }
 
 // A container (jar, apk, PYZ ...) whose members are bytecode modules opens as one bundle image.
+static u8 detect_bundle_container(const u8* d, u64 n) {
+    for (u32 i = 0; i < ct_format_count(); ++i) {
+        const CtFormatDesc* f = ct_format_at(i);
+        if (!f->detect || !f->list) continue;
+        if (f->kind == CT_AR || f->kind == CT_FAT || f->kind == CT_UEFI || f->kind == CT_OPTION_ROM) continue;
+        if (f->detect(d, n)) return f->kind;
+    }
+    return CT_NONE;
+}
+
 static bool try_bundle(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, bool* handled, char* err,
                        u32 err_cap) {
     *handled = false;
-    const u8 kind = container_detect(data, size);
-    if (kind == CT_NONE || kind == CT_AR || kind == CT_FAT || kind == CT_UEFI || kind == CT_OPTION_ROM) return false;
+    const u8 kind = detect_bundle_container(data, size);
+    if (kind == CT_NONE) return false;
     ContainerList list;
     char lerr[160];
     if (!container_list(data, size, arena, &list, lerr, sizeof(lerr)) || !vm_bundle_count(&list)) return false;

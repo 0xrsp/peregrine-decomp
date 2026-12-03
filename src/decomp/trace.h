@@ -138,8 +138,9 @@ void dc_types_apply(Decompiler* d, const DcEvent* e, const char* text);
 // Inlining bodies of the cache (inline.cpp): get / put one slot. The view keeps its own bodies in `own` (taken by
 // the trace at the end of the run).
 const DcInlineBody* dc_types_body(DecompTypeCache* c, u32 func, u32 key);
-// True when the cache keeps `b` (else the caller's trace owns it).
-bool dc_types_body_put(DecompTypeCache* c, u32 func, DcInlineBody* b);
+// True when the cache keeps `*bp` (else the caller's trace owns it). On a shared cache, adopts an existing entry if
+// another thread published first, freeing the duplicate and updating `*bp`.
+bool dc_types_body_put(DecompTypeCache* c, u32 func, DcInlineBody** bp);
 // Bodies made with other options (another command before this one) are dropped before workers start.
 void dc_types_body_purge(DecompTypeCache* c, u32 key);
 

@@ -2,26 +2,37 @@
 #include "app/ui.h"
 #include "core/timer.h"
 #include <windows.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace {
 
-constexpr u32 POOL_MAX_THREADS = 8;             // max worker threads in max-speed mode
+constexpr u32 POOL_MAX_THREADS = 16;            // max worker threads in max-speed mode
+constexpr u32 POOL_MAX_BG_THREADS = 8;          // max worker threads in background mode
+constexpr u32 POOL_BATCH_MAX = 8;               // max functions claimed per sweep batch
+constexpr u32 POOL_BATCH_INSNS = 512;           // instruction budget per sweep batch (keeps hot latency low)
 constexpr u64 POOL_TEXT_MAX = 1 * GiB;          // compact C text kept over all open files
 constexpr u64 POOL_OUT_MAX = 256 * MiB;         // full DecompOut kept over all open files (LRU)
 constexpr u64 POOL_WORKER_CODE = 16 * MiB;      // per-worker loaded x86 code cache budget
 constexpr u32 POOL_IL_MAX = 8;                  // functions keeping full IL text at once
-constexpr u32 WORKER_IDLE_MS = 5000;            // idle workers release Decompiler + TypeCache after 5 s
+constexpr u32 WORKER_IDLE_MS = 5000;            // idle workers release Decompiler after 5 s
 
-// Reduced-speed background pacing (worker 0 only, when no hot work and Ctrl+F is closed): ~25% of 1 core.
-constexpr f64 BG_BURST_S = 0.015;               // work burst before sleeping (15 ms)
-constexpr f64 BG_SLEEP_RATIO = 3.0;             // sleep = work * ratio (25% duty cycle)
-constexpr f64 BG_SLEEP_MAX_S = 0.250;           // cap sleep after a slow function (250 ms)
+// Background pacing only on 1-2 logical CPU machines (on 4+ CPUs, <= half the CPUs at LOWEST priority need no sleep).
+constexpr f64 BG_BURST_S = 0.025;
+constexpr f64 BG_SLEEP_RATIO = 1.0;
+constexpr f64 BG_SLEEP_MAX_S = 0.100;
 
 constexpr u32 HOT_CAP[DCPRIO_COUNT] = { 32, 64, 192, 256 };
 constexpr u32 HOT_MAX = 544;
+
+// Thread-safe shared IPT / inline / callee-summary caches per (analysis, key, opts) generation.
+struct DcPoolShared {
+    DecompTypeCache* types;
+    DecompSumCache* sums;
+    std::atomic<u32> refs;
+};
 
 struct DcPoolFunc {
     // Compact rendered C text for Ctrl+F search:
@@ -47,27 +58,52 @@ struct DcPoolWorker {
     u32 id;
     HANDLE thread;
     Decompiler dc;
-    DecompTypeCache* types;
-    const Analysis* an;                         // `dc` / `types` were built for this analysis; null = holds nothing
+    DcPoolShared* shared;                       // retained ref matching `dc`
+    const Analysis* an;                         // `dc` was built for this analysis; null = holds nothing
     u32 key;
     u32 opts;
     bool ok;
-    f64 last_work;                              // timer_now() when this worker last finished a job
-    f64 bg_work_acc;                            // worker 0: accumulated bg burst time (seconds)
-    f64 bg_resume_at;                           // worker 0: next time bg work may resume
+    bool prio_bg;                               // current OS thread priority is LOWEST (background) vs BELOW_NORMAL
+    f64 last_work;                              // timer_now() when this worker last finished a batch
+    f64 bg_work_acc;                            // 1-2 CPU fallback: accumulated bg burst time (seconds)
+    f64 bg_resume_at;                           // 1-2 CPU fallback: next time bg work may resume
 };
 
-struct DcPoolJob {
+struct DcPoolBatch {
     DcPoolStore* st;
     const Analysis* an;
     Database* db;
-    u32 func;
+    DcPoolShared* shared;                       // retained for the duration of the batch if fresh
     u32 key;
     u32 opts;
+    u32 count;
+    u32 funcs[POOL_BATCH_MAX];
     bool is_hot;
     bool need_il;
     bool is_refresh;
-    bool is_bg;                                 // reduced-speed background sweep job
+    bool is_bg;                                 // background sweep batch
+    bool has_db_text;                           // UT_NAME or UT_COMMENT non-empty when claimed
+    bool want_clone;                            // snapshot of whether to clone DecompOut
+};
+
+struct DcPoolDone {
+    u32 func;
+    bool processed;
+    bool ok;
+    u8* block;
+    u32 text_size;
+    u32 line_count, ref_count;
+    u32 sig;
+    u32 render_db_ver;
+    DecompOut* cloned;
+    u64 cloned_bytes;
+};
+
+struct DcPoolTrash {
+    DecompOut* outs[POOL_BATCH_MAX];
+    u32 out_count;
+    u8* blocks[POOL_BATCH_MAX];
+    u32 block_count;
 };
 
 }  // namespace
@@ -75,6 +111,7 @@ struct DcPoolJob {
 struct DcPoolStore {
     const Analysis* an;
     Session* ses;
+    DcPoolShared* shared;                       // shared IPT + summary caches for current (key, opts)
     u32 key;                                    // decomp_ui_key it was built with
     u32 opts;                                   // decomp_ui_opts()
     u32 db_version;
@@ -101,10 +138,14 @@ static CONDITION_VARIABLE s_cv = CONDITION_VARIABLE_INIT;
 static bool s_started, s_quit;
 static DcPoolWorker s_workers[POOL_MAX_THREADS];
 static u32 s_worker_count;
+static u32 s_bg_workers;                        // active workers in background mode
+static bool s_bg_throttle;                      // true only on <= 2 logical CPUs
 static u32 s_active_workers;
 static DcPoolStore s_stores[MAX_DOCS];
 static DcPoolStore* s_active;                   // active tab's store
 static const Analysis* s_drop;                  // analysis about to be freed
+static std::atomic<bool> s_stop_batch;          // true during before_free / shutdown: abort sweep batches early
+static std::atomic<u32> s_hot_epoch;            // bumped when hot work arrives or key resets: preempt sweep batches
 static u64 s_text_bytes;
 static u64 s_out_bytes;
 static u64 s_lru_clock;
@@ -119,6 +160,46 @@ static Rva s_frame_cursor;
 static u32 s_frame_hints[DCPRIO_COUNT][256];
 static u32 s_frame_hint_count[DCPRIO_COUNT];
 static u32 s_frame_il_func = NONE;
+
+// ---- shared cache refcounting ----------------------------------------------------------------------------------
+
+static DcPoolShared* shared_new(const Analysis* an) {
+    DcPoolShared* sh = (DcPoolShared*)calloc(1, sizeof(DcPoolShared));
+    if (!sh) return nullptr;
+    sh->types = decomp_types_new_shared(an);
+    sh->sums = decomp_sums_new(an);
+    sh->refs.store(1, std::memory_order_relaxed);
+    if (!sh->types || !sh->sums) {
+        decomp_types_free(sh->types);
+        decomp_sums_free(sh->sums);
+        free(sh);
+        return nullptr;
+    }
+    return sh;
+}
+
+static DcPoolShared* shared_retain(DcPoolShared* sh) {
+    if (sh) sh->refs.fetch_add(1, std::memory_order_relaxed);
+    return sh;
+}
+
+static void shared_release(DcPoolShared* sh) {
+    if (!sh) return;
+    if (sh->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        decomp_types_free(sh->types);
+        decomp_sums_free(sh->sums);
+        free(sh);
+    }
+}
+
+static void trash_free(DcPoolTrash* tr) {
+    for (u32 i = 0; i < tr->out_count; ++i) {
+        decomp_out_free(tr->outs[i]);
+        free(tr->outs[i]);
+    }
+    for (u32 i = 0; i < tr->block_count; ++i) free(tr->blocks[i]);
+    tr->out_count = tr->block_count = 0;
+}
 
 // ---- compact C text helpers (identical layout to find.cpp) -----------------------------------------------------
 
@@ -155,11 +236,23 @@ static u32 ct_sig(const Database* db, const Rva* refs, u32 nrefs, const DcPoolLi
 static void ct_render(const DecompOut* o, const Database* db, Rva start, Vec<DcPoolLine>* lines, Vec<Rva>* refs,
                       Vec<char>* text, Vec<u8>* kinds) {
     lines->count = refs->count = text->count = kinds->count = 0;
+    vec_reserve(lines, o->lines.count + 1);
+    const u32 est = o->pool.count + o->toks.count;
+    if (est) {
+        vec_reserve(text, est);
+        vec_reserve(kinds, est);
+    }
+    const bool has_names = db && db->tables[UT_NAME].count != 0;
+    const bool has_cmts = db && db->tables[UT_COMMENT].count != 0;
     auto put = [&](const char* s, u8 kind) {
-        for (; *s; ++s) {
-            vec_push(text, *s);
-            vec_push(kinds, kind);
-        }
+        const u32 n = (u32)strlen(s);
+        if (!n) return;
+        const u32 pos = text->count;
+        if (!vec_reserve(text, pos + n) || !vec_reserve(kinds, pos + n)) return;
+        memcpy(text->data + pos, s, n);
+        memset(kinds->data + pos, kind, n);
+        text->count = pos + n;
+        kinds->count = pos + n;
     };
     for (u32 i = 0; i < o->lines.count; ++i) {
         const DecompLine& ln = o->lines.data[i];
@@ -170,11 +263,12 @@ static void ct_render(const DecompOut* o, const Database* db, Rva start, Vec<DcP
             const char* s = decomp_tok_text(o, &t);
             if (decomp_ui_token_names_address(t)) {
                 vec_push(refs, (Rva)t.ref);
-                if (const char* n = db ? db_user_name(db, t.ref) : nullptr) s = n;
+                if (has_names)
+                    if (const char* n = db_user_name(db, t.ref)) s = n;
             }
             put(s, t.kind);
         }
-        const char* c = db && ln.lo != RVA_NONE && ln.lo != start ? db_comment_at(db, ln.lo, CMT_DECOMP) : nullptr;
+        const char* c = has_cmts && ln.lo != RVA_NONE && ln.lo != start ? db_comment_at(db, ln.lo, CMT_DECOMP) : nullptr;
         for (u32 k = i > 256 ? i - 256 : 0; c && k < i; ++k)
             if (o->lines.data[k].lo == ln.lo) c = nullptr;
         if (!c) continue;
@@ -184,23 +278,42 @@ static void ct_render(const DecompOut* o, const Database* db, Rva start, Vec<DcP
     vec_push(lines, DcPoolLine{ text->count, RVA_NONE });
 }
 
+// Packs compact C text vectors into one flat heap block (called off-lock by workers).
+static u8* ct_pack(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text, const Vec<u8>& kinds,
+                   u32* out_size) {
+    *out_size = 0;
+    if (!lines.count) return nullptr;
+    const u64 size = (u64)lines.count * sizeof(DcPoolLine) + (u64)refs.count * sizeof(Rva) + (u64)text.count * 2ull;
+    if (size >= 0x7FFFFFFF) return nullptr;
+    u8* b = (u8*)malloc((size_t)size);
+    if (!b) return nullptr;
+    memcpy(b, lines.data, lines.count * sizeof(DcPoolLine));
+    Rva* rdst = (Rva*)(b + (u64)lines.count * sizeof(DcPoolLine));
+    if (refs.count) memcpy(rdst, refs.data, refs.count * sizeof(Rva));
+    char* tdst = (char*)(rdst + refs.count);
+    if (text.count) memcpy(tdst, text.data, text.count);
+    u8* kdst = (u8*)tdst + text.count;
+    if (kinds.count) memcpy(kdst, kinds.data, kinds.count);
+    *out_size = (u32)size;
+    return b;
+}
+
+static void ct_install_packed(DcPoolFunc* t, u8* block, u32 size, u32 line_count, u32 ref_count, u32 sig) {
+    ct_drop(t);
+    if (!block) return;
+    t->block = block;
+    t->text_size = size;
+    t->line_count = line_count;
+    t->ref_count = ref_count;
+    t->sig = sig;
+    s_text_bytes += size;
+}
+
 static void ct_install(DcPoolFunc* t, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
                        const Vec<u8>& kinds, u32 sig) {
-    ct_drop(t);
-    if (!lines.count) return;
-    const u64 size = (u64)lines.count * sizeof(DcPoolLine) + (u64)refs.count * sizeof(Rva) + (u64)text.count * 2ull;
-    u8* b = size < 0x7FFFFFFF ? (u8*)malloc((size_t)size) : nullptr;
-    if (!b) return;
-    t->block = b;
-    t->text_size = (u32)size;
-    t->line_count = lines.count - 1;
-    t->ref_count = refs.count;
-    t->sig = sig;
-    memcpy(b, lines.data, lines.count * sizeof(DcPoolLine));
-    if (refs.count) memcpy(ct_refs(*t), refs.data, refs.count * sizeof(Rva));
-    if (text.count) memcpy((char*)ct_text(*t), text.data, text.count);
-    if (kinds.count) memcpy((u8*)ct_kinds(*t), kinds.data, kinds.count);
-    s_text_bytes += size;
+    u32 size = 0;
+    u8* b = ct_pack(lines, refs, text, kinds, &size);
+    ct_install_packed(t, b, size, lines.count ? lines.count - 1 : 0, refs.count, sig);
 }
 
 // ---- compact DecompOut cloning & LRU eviction ------------------------------------------------------------------
@@ -350,6 +463,7 @@ static void store_free(DcPoolStore* st) {
         }
         free(st->funcs);
     }
+    shared_release(st->shared);
     free(st->hot_mark);
     vec_free(&st->order);
     vec_free(&st->out_events);
@@ -374,9 +488,11 @@ static DcPoolStore* store_get_or_create(Session* s) {
     const u32 n = s->an->func_count;
     empty->funcs = (DcPoolFunc*)calloc(n, sizeof(DcPoolFunc));
     empty->hot_mark = (u32*)calloc(n, sizeof(u32));
-    if (!empty->funcs || !empty->hot_mark) {
+    empty->shared = shared_new(s->an);
+    if (!empty->funcs || !empty->hot_mark || !empty->shared) {
         free(empty->funcs);
         free(empty->hot_mark);
+        shared_release(empty->shared);
         *empty = {};
         return nullptr;
     }
@@ -396,6 +512,9 @@ static DcPoolStore* store_get_or_create(Session* s) {
 static void store_key_reset(DcPoolStore* st, u32 key, u32 opts) {
     st->key = key;
     st->opts = opts;
+    shared_release(st->shared);
+    st->shared = shared_new(st->an);
+    s_hot_epoch.fetch_add(1, std::memory_order_release);
     ++st->out_gen;
     st->out_events.count = 0;
     for (u32 f = 0; f < st->count; ++f) {
@@ -426,8 +545,8 @@ static void store_requeue_one(DcPoolStore* st, u32 f) {
 
 static void worker_release(DcPoolWorker* w) {       // called WITHOUT the database lock
     if (w->ok) decomp_free(&w->dc);
-    if (w->types) decomp_types_free(w->types);
-    w->types = nullptr;
+    shared_release(w->shared);
+    w->shared = nullptr;
     w->ok = false;
 }
 
@@ -468,13 +587,16 @@ static u32 pick_sweep(DcPoolStore* st) {
     return NONE;
 }
 
-// Picks the next job for worker `w` under the database lock. Sets `*wait_ms` when no job is ready now.
-static bool pick_job(DcPoolWorker* w, DcPoolJob* out, u32* wait_ms) {
+// Picks the next job (or sweep batch) for worker `w` under the database lock. Sets `*wait_ms` when no job is ready now.
+static bool pick_batch(DcPoolWorker* w, DcPoolBatch* out, u32* wait_ms) {
     *wait_ms = w->an ? WORKER_IDLE_MS : INFINITE;
     DcPoolStore* st = s_active;
-    if (!st || !st->an || st->an == s_drop || !st->funcs) return false;
+    if (!st || !st->an || st->an == s_drop || !st->funcs || !st->shared) return false;
 
-    auto claim = [&](u32 f, bool is_hot, bool need_il, bool is_bg) -> bool {
+    const Database* db = &st->ses->db;
+    const bool has_db_text = db->tables[UT_NAME].count != 0 || db->tables[UT_COMMENT].count != 0;
+
+    auto claim_one = [&](u32 f, bool is_hot, bool need_il, bool is_bg) -> bool {
         DcPoolFunc& fn = st->funcs[f];
         const bool is_refresh = fn.state != DPS_TODO;
         if (is_refresh) {
@@ -484,129 +606,189 @@ static bool pick_job(DcPoolWorker* w, DcPoolJob* out, u32* wait_ms) {
             --st->todo;
             ++st->running;
         }
-        *out = DcPoolJob{ st, st->an, &st->ses->db, f, st->key, st->opts, is_hot, need_il, is_refresh, is_bg };
+        *out = DcPoolBatch{};
+        out->st = st;
+        out->an = st->an;
+        out->db = &st->ses->db;
+        out->shared = st->shared;
+        out->key = st->key;
+        out->opts = st->opts;
+        out->count = 1;
+        out->funcs[0] = f;
+        out->is_hot = is_hot;
+        out->need_il = need_il;
+        out->is_refresh = is_refresh;
+        out->is_bg = is_bg;
+        out->has_db_text = has_db_text;
+        out->want_clone = is_hot || need_il || s_out_bytes < POOL_OUT_MAX;
+        return true;
+    };
+
+    auto claim_sweep = [&](bool is_bg) -> bool {
+        const u32 first = pick_sweep(st);
+        if (first == NONE) return false;
+        *out = DcPoolBatch{};
+        out->st = st;
+        out->an = st->an;
+        out->db = &st->ses->db;
+        out->shared = st->shared;
+        out->key = st->key;
+        out->opts = st->opts;
+        out->is_bg = is_bg;
+        out->has_db_text = has_db_text;
+        out->want_clone = s_out_bytes < POOL_OUT_MAX;
+        u32 insns = 0;
+        u32 f = first;
+        for (;;) {
+            DcPoolFunc& fn = st->funcs[f];
+            fn.state = DPS_RUNNING;
+            --st->todo;
+            ++st->running;
+            out->funcs[out->count++] = f;
+            insns += st->an->funcs[f].insn_count;
+            if (out->count >= POOL_BATCH_MAX || insns >= POOL_BATCH_INSNS) break;
+            f = pick_sweep(st);
+            if (f == NONE) break;
+        }
         return true;
     };
 
     // 1. IL panel request (priority 0, max speed, any worker).
-    if (il_func_pending(st)) return claim(st->il_func, true, true, false);
+    if (il_func_pending(st)) return claim_one(st->il_func, true, true, false);
 
     // 2. Hot functions: immediate, visible, ±3 scroll screens, clickable on screen (max speed, any worker).
     for (u32 i = 0; i < st->hot_count; ++i) {
         const u32 f = st->hot[i];
-        if (f < st->count && hot_func_pending(st, f)) return claim(f, true, f == st->il_func, false);
+        if (f < st->count && hot_func_pending(st, f)) return claim_one(f, true, f == st->il_func, false);
     }
 
     // 3. Ctrl+F open: sweep all functions at max speed across all workers.
-    if (s_find_open && s_find_an == st->an) {
-        const u32 f = pick_sweep(st);
-        if (f != NONE) return claim(f, false, false, false);
-        return false;
-    }
+    if (s_find_open && s_find_an == st->an) return claim_sweep(false);
 
-    // 4. Reduced-speed background sweep: worker 0 only, final analysis only, duty-cycled.
-    if (w->id == 0 && !st->is_preview && st->todo && s_text_bytes < POOL_TEXT_MAX) {
-        const f64 now = timer_now();
-        if (now < w->bg_resume_at) {
-            const f64 rem_ms = (w->bg_resume_at - now) * 1000.0;
-            *wait_ms = rem_ms < 1.0 ? 1u : (u32)rem_ms + 1u;
-            return false;
+    // 4. Background sweep: up to half the logical CPUs (max 8) at LOWEST priority, final analysis only.
+    if (w->id < s_bg_workers && !st->is_preview && st->todo && s_text_bytes < POOL_TEXT_MAX) {
+        if (s_bg_throttle) {
+            const f64 now = timer_now();
+            if (now < w->bg_resume_at) {
+                const f64 rem_ms = (w->bg_resume_at - now) * 1000.0;
+                *wait_ms = rem_ms < 1.0 ? 1u : (u32)rem_ms + 1u;
+                return false;
+            }
         }
-        const u32 f = pick_sweep(st);
-        if (f != NONE) return claim(f, false, false, true);
+        return claim_sweep(true);
     }
     return false;
 }
 
-static void publish_job(const DcPoolJob& job, const DecompOut* scratch, bool ok, DecompOut* cloned, u64 cloned_bytes,
-                        Vec<DcPoolLine>* lines, Vec<Rva>* refs, Vec<char>* text, Vec<u8>* kinds) {
-    DcPoolStore* st = job.st;
-    if (st->an != job.an || !st->funcs) {
-        if (cloned) { decomp_out_free(cloned); free(cloned); }
+static void trash_push_out(DcPoolTrash* tr, DecompOut* o) {
+    if (!o) return;
+    if (tr->out_count < ARRAY_COUNT(tr->outs)) {
+        tr->outs[tr->out_count++] = o;
+    } else {
+        decomp_out_free(o);
+        free(o);
+    }
+}
+
+static void trash_push_block(DcPoolTrash* tr, u8* b) {
+    if (!b) return;
+    if (tr->block_count < ARRAY_COUNT(tr->blocks)) tr->blocks[tr->block_count++] = b;
+    else free(b);
+}
+
+static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, DcPoolTrash* tr) {
+    DcPoolStore* st = batch.st;
+    if (st->an != batch.an || !st->funcs) {
+        trash_push_out(tr, r->cloned);
+        trash_push_block(tr, r->block);
         return;
     }
-    DcPoolFunc& fn = st->funcs[job.func];
-    const bool stale = st->key != job.key;
-    if (job.is_refresh) {
+    DcPoolFunc& fn = st->funcs[r->func];
+    const bool stale = st->key != batch.key;
+    if (batch.is_refresh) {
         fn.refreshing = 0;
-        if (stale || !ok || !cloned) {
-            if (cloned) { decomp_out_free(cloned); free(cloned); }
+        if (!r->processed || stale || !r->ok || !r->cloned) {
+            trash_push_out(tr, r->cloned);
+            trash_push_block(tr, r->block);
             return;
         }
-        if (job.is_hot || job.need_il) evict_outs(cloned_bytes);
-        if (fn.out) drop_out(st, job.func, false);
-        fn.out = cloned;
-        fn.out_bytes = cloned_bytes;
+        if (batch.is_hot || batch.need_il) evict_outs(r->cloned_bytes);
+        if (fn.out) drop_out(st, r->func, false);
+        fn.out = r->cloned;
+        fn.out_bytes = r->cloned_bytes;
         fn.out_stamp = ++s_lru_clock;
-        fn.out_key = job.key;
-        s_out_bytes += cloned_bytes;
-        if (job.need_il) {
+        fn.out_key = batch.key;
+        s_out_bytes += r->cloned_bytes;
+        if (batch.need_il) {
             fn.has_il = 1;
-            fn.il_key = job.key;
+            fn.il_key = batch.key;
             fn.il_stamp = s_lru_clock;
             ++s_il_count;
-            evict_old_il(st, job.func);
+            evict_old_il(st, r->func);
         }
-        push_out_event(st, job.func);
+        push_out_event(st, r->func);
         return;
     }
 
     --st->running;
-    if (stale) {
+    if (!r->processed || stale) {
         fn.state = DPS_TODO;
         ++st->todo;
-        if (cloned) { decomp_out_free(cloned); free(cloned); }
+        trash_push_out(tr, r->cloned);
+        trash_push_block(tr, r->block);
         return;
     }
 
-    // Compact C text for Ctrl+F search.
+    // Compact C text for Ctrl+F search (already packed off-lock).
     const Database* db = &st->ses->db;
     bool text_ok = false;
-    if (ok && lines->count) {
-        const u32 sig = ct_sig(db, refs->data, refs->count, lines->data, lines->count - 1);
-        if (sig != 2166136261u) ct_render(scratch, db, st->an->funcs[job.func].start, lines, refs, text, kinds);
-        ct_install(&fn, *lines, *refs, *text, *kinds, sig);
-        text_ok = fn.block != nullptr;
+    if (r->ok && r->block) {
+        const bool db_clean = (!batch.has_db_text && !db->tables[UT_NAME].count && !db->tables[UT_COMMENT].count) ||
+                              (batch.has_db_text && r->render_db_ver == db->version);
+        const u32 sig = db_clean ? r->sig : 0u;
+        ct_install_packed(&fn, r->block, r->text_size, r->line_count, r->ref_count, sig);
+        if (!db_clean) st->sync = 0;
+        text_ok = true;
     } else {
+        trash_push_block(tr, r->block);
         ct_drop(&fn);
     }
 
     // Full DecompOut for C listing / Decompiler / IL panel.
-    if (ok && cloned) {
-        const bool keep = job.is_hot || job.need_il || s_out_bytes + cloned_bytes <= POOL_OUT_MAX;
+    if (r->ok && r->cloned) {
+        const bool keep = batch.is_hot || batch.need_il || s_out_bytes + r->cloned_bytes <= POOL_OUT_MAX;
         if (keep) {
-            if (job.is_hot || job.need_il) evict_outs(cloned_bytes);
-            if (fn.out) drop_out(st, job.func, false);
-            fn.out = cloned;
-            fn.out_bytes = cloned_bytes;
+            if (batch.is_hot || batch.need_il) evict_outs(r->cloned_bytes);
+            if (fn.out) drop_out(st, r->func, false);
+            fn.out = r->cloned;
+            fn.out_bytes = r->cloned_bytes;
             fn.out_stamp = ++s_lru_clock;
-            fn.out_key = job.key;
-            s_out_bytes += cloned_bytes;
-            if (job.need_il) {
+            fn.out_key = batch.key;
+            s_out_bytes += r->cloned_bytes;
+            if (batch.need_il) {
                 fn.has_il = 1;
-                fn.il_key = job.key;
+                fn.il_key = batch.key;
                 fn.il_stamp = s_lru_clock;
                 ++s_il_count;
-                evict_old_il(st, job.func);
+                evict_old_il(st, r->func);
             }
-            push_out_event(st, job.func);
+            push_out_event(st, r->func);
         } else {
-            decomp_out_free(cloned);
-            free(cloned);
+            trash_push_out(tr, r->cloned);
         }
     } else {
-        if (cloned) { decomp_out_free(cloned); free(cloned); }
-        if (!ok && fn.out) drop_out(st, job.func, true);
+        trash_push_out(tr, r->cloned);
+        if (!r->ok && fn.out) drop_out(st, r->func, true);
     }
 
-    if (ok && text_ok) {
+    if (r->ok && text_ok) {
         fn.state = DPS_DONE;
         ++st->done;
     } else {
         fn.state = DPS_FAILED;
         ++st->failed;
     }
-    vec_push(&st->order, job.func);
+    vec_push(&st->order, r->func);
 }
 
 static DWORD WINAPI pool_worker_main(void* param) {
@@ -616,12 +798,15 @@ static DWORD WINAPI pool_worker_main(void* param) {
     Vec<Rva> refs = {};
     Vec<char> text = {};
     Vec<u8> kinds = {};
+    DcPoolDone done[POOL_BATCH_MAX];
+    DcPoolTrash trash = {};
 
     ui_db_lock_bg();
     for (;;) {
         const bool must_drop = w->an && (s_quit || w->an == s_drop || !s_active || s_active->an != w->an);
         if (must_drop) {
             ui_db_unlock_bg();
+            trash_free(&trash);
             worker_release(w);
             ui_db_lock_bg();
             w->an = nullptr;
@@ -630,9 +815,15 @@ static DWORD WINAPI pool_worker_main(void* param) {
         }
         if (s_quit) break;
 
-        DcPoolJob job = {};
+        DcPoolBatch batch = {};
         u32 wait_ms = INFINITE;
-        if (!pick_job(w, &job, &wait_ms)) {
+        if (!pick_batch(w, &batch, &wait_ms)) {
+            if (trash.out_count || trash.block_count) {
+                ui_db_unlock_bg();
+                trash_free(&trash);
+                ui_db_lock_bg();
+                continue;
+            }
             if (w->an && wait_ms == WORKER_IDLE_MS && timer_now() - w->last_work >= (f64)WORKER_IDLE_MS * 0.001) {
                 ui_db_unlock_bg();
                 worker_release(w);
@@ -645,36 +836,70 @@ static DWORD WINAPI pool_worker_main(void* param) {
             continue;
         }
 
-        const bool fresh = w->an != job.an || w->key != job.key || w->opts != job.opts;
-        w->an = job.an;                         // decomp_pool_before_free waits for this to become null
-        w->key = job.key;
-        w->opts = job.opts;
+        const bool fresh = w->an != batch.an || w->key != batch.key || w->opts != batch.opts || w->shared != batch.shared;
+        DcPoolShared* next_shared = fresh ? shared_retain(batch.shared) : nullptr;
+        w->an = batch.an;                         // decomp_pool_before_free waits for this to become null
+        w->key = batch.key;
+        w->opts = batch.opts;
         ++s_active_workers;
-        const bool want_clone = job.is_hot || job.need_il || s_out_bytes < POOL_OUT_MAX;
         ui_db_unlock_bg();
+
+        trash_free(&trash);
+        if (batch.is_bg != w->prio_bg) {
+            SetThreadPriority(GetCurrentThread(), batch.is_bg ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
+            w->prio_bg = batch.is_bg;
+        }
 
         const f64 t0 = timer_now();
         if (fresh) {
             worker_release(w);
-            w->types = decomp_types_new(job.an);
-            w->ok = decomp_ui_init(&w->dc, job.an, job.db, w->types, job.key, job.opts);
+            w->shared = next_shared;
+            w->ok = w->shared &&
+                    decomp_ui_init(&w->dc, batch.an, batch.db, w->shared->types, w->shared->sums, batch.key, batch.opts);
             if (w->ok) w->dc.code_budget = POOL_WORKER_CODE;
         }
-        decomp_ui_reset_scratch();
-        const u32 flags = job.need_il ? (u32)(DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL) : 0u;
-        const bool ok = w->ok && decomp_function(&w->dc, job.func, flags, &scratch);
-        if (ok && !job.is_refresh) ct_render(&scratch, nullptr, job.an->funcs[job.func].start, &lines, &refs, &text, &kinds);
-        u64 cloned_bytes = 0;
-        DecompOut* cloned = ok && want_clone ? out_clone_compact(&scratch, job.need_il, &cloned_bytes) : nullptr;
+
+        const u32 flags = batch.need_il ? (u32)(DF_IL_LIFTED | DF_IL_SSA | DF_IL_FINAL) : 0u;
+        const u32 start_epoch = s_hot_epoch.load(std::memory_order_relaxed);
+        for (u32 i = 0; i < batch.count; ++i) {
+            DcPoolDone& r = done[i];
+            r = {};
+            r.func = batch.funcs[i];
+            if (i > 0 && (s_stop_batch.load(std::memory_order_relaxed) ||
+                          (!batch.is_hot && s_hot_epoch.load(std::memory_order_relaxed) != start_epoch)))
+                continue;
+            r.processed = true;
+            decomp_ui_reset_scratch();
+            r.ok = w->ok && decomp_function(&w->dc, r.func, flags, &scratch);
+            if (r.ok && !batch.is_refresh) {
+                const Rva start = batch.an->funcs[r.func].start;
+                if (batch.has_db_text) {
+                    ui_db_lock_shared();
+                    r.render_db_ver = batch.db->version;
+                    ct_render(&scratch, batch.db, start, &lines, &refs, &text, &kinds);
+                    r.sig = lines.count ? ct_sig(batch.db, refs.data, refs.count, lines.data, lines.count - 1) : 0u;
+                    ui_db_unlock_shared();
+                } else {
+                    ct_render(&scratch, nullptr, start, &lines, &refs, &text, &kinds);
+                    r.sig = 2166136261u;
+                }
+                if (lines.count) {
+                    r.block = ct_pack(lines, refs, text, kinds, &r.text_size);
+                    r.line_count = lines.count - 1;
+                    r.ref_count = refs.count;
+                }
+            }
+            if (r.ok && batch.want_clone) r.cloned = out_clone_compact(&scratch, batch.need_il, &r.cloned_bytes);
+        }
         const f64 now = timer_now();
         const f64 dt = now - t0;
 
         ui_db_lock_bg();
         --s_active_workers;
         w->last_work = now;
-        publish_job(job, &scratch, ok, cloned, cloned_bytes, &lines, &refs, &text, &kinds);
+        for (u32 i = 0; i < batch.count; ++i) publish_one(batch, &done[i], &trash);
 
-        if (job.is_bg) {
+        if (batch.is_bg && s_bg_throttle) {
             w->bg_work_acc += dt;
             if (w->bg_work_acc >= BG_BURST_S) {
                 f64 slp = w->bg_work_acc * BG_SLEEP_RATIO;
@@ -687,11 +912,18 @@ static DWORD WINAPI pool_worker_main(void* param) {
             w->bg_resume_at = 0.0;
         }
 
-        WakeAllConditionVariable(&s_cv);
-        const bool notify_ui = job.is_hot || job.need_il;
-        if (notify_ui) session_notify();
+        // Only wake waiters that actually care (before_free / Ctrl+F scan_thread); avoids waking idle background workers.
+        if (s_drop || (s_find_open && s_find_an == batch.an)) WakeAllConditionVariable(&s_cv);
+        if (batch.is_hot || batch.need_il) session_notify();
+        if (ui_db_wanted()) {
+            ui_db_unlock_bg();
+            trash_free(&trash);
+            Sleep(0);
+            ui_db_lock_bg();
+        }
     }
     ui_db_unlock_bg();
+    trash_free(&trash);
 
     decomp_out_free(&scratch);
     vec_free(&lines);
@@ -706,12 +938,18 @@ static void ensure_started() {
     if (s_started) return;
     s_started = true;
     s_quit = false;
+    s_stop_batch.store(false, std::memory_order_relaxed);
     decomp_ui_hook();
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     const u32 cpus = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
-    u32 n = cpus <= 2 ? 1 : cpus <= 4 ? cpus - 1 : cpus / 2;
+    u32 n = cpus <= 2 ? 1 : cpus <= 4 ? cpus - 1 : cpus - 2;
     if (n > POOL_MAX_THREADS) n = POOL_MAX_THREADS;
+    u32 bg = cpus <= 2 ? 1 : cpus / 2;
+    if (bg > POOL_MAX_BG_THREADS) bg = POOL_MAX_BG_THREADS;
+    if (bg > n) bg = n;
+    s_bg_workers = bg;
+    s_bg_throttle = cpus <= 2;
     for (u32 i = 0; i < n; ++i) {
         s_workers[i] = {};
         s_workers[i].id = i;
@@ -720,6 +958,7 @@ static void ensure_started() {
         SetThreadPriority(s_workers[i].thread, THREAD_PRIORITY_BELOW_NORMAL);
         ++s_worker_count;
     }
+    if (s_bg_workers > s_worker_count) s_bg_workers = s_worker_count;
 }
 
 // ---- UI thread API ---------------------------------------------------------------------------------------------
@@ -812,8 +1051,9 @@ void decomp_pool_frame_end() {
     const u32 hp = count_hot_pending(st);
     const bool prev_max = s_max_speed;
     s_max_speed = hp > 0 || (s_find_open && s_find_an == st->an);
+    if (hp > 0 && !prev_max) s_hot_epoch.fetch_add(1, std::memory_order_release);
     if (hp > 0 || (s_max_speed && !prev_max)) wake = true;
-    if (!st->is_preview && st->todo && s_text_bytes < POOL_TEXT_MAX && s_active_workers == 0) wake = true;
+    if (!st->is_preview && st->todo && s_text_bytes < POOL_TEXT_MAX && s_active_workers < s_bg_workers) wake = true;
     if (wake) WakeAllConditionVariable(&s_cv);
 }
 
@@ -1001,6 +1241,7 @@ void decomp_pool_before_free(const Analysis* a) {
     const bool held = ui_db_held();
     if (!held) ui_db_lock();
     s_drop = a;
+    s_stop_batch.store(true, std::memory_order_release);
     if (s_active && s_active->an == a) s_active = nullptr;
     if (s_find_an == a) { s_find_an = nullptr; s_find_open = false; }
     WakeAllConditionVariable(&s_cv);
@@ -1013,6 +1254,7 @@ void decomp_pool_before_free(const Analysis* a) {
     for (DcPoolStore& st : s_stores)
         if (st.an == a) store_free(&st);
     s_drop = nullptr;
+    s_stop_batch.store(s_quit, std::memory_order_release);
     if (!held) ui_db_unlock();
 }
 
@@ -1021,6 +1263,7 @@ void decomp_pool_shutdown() {
     const bool held = ui_db_held();
     if (!held) ui_db_lock();
     s_quit = true;
+    s_stop_batch.store(true, std::memory_order_release);
     s_active = nullptr;
     s_find_open = false;
     s_find_an = nullptr;
@@ -1032,6 +1275,7 @@ void decomp_pool_shutdown() {
         s_workers[i] = {};
     }
     s_worker_count = 0;
+    s_bg_workers = 0;
     s_active_workers = 0;
     for (DcPoolStore& st : s_stores) store_free(&st);
     vec_free(&s_sync_lines);
@@ -1041,6 +1285,7 @@ void decomp_pool_shutdown() {
     s_text_bytes = s_out_bytes = 0;
     s_il_count = 0;
     s_started = false;
+    s_stop_batch.store(false, std::memory_order_relaxed);
     if (held) ui_db_lock();
 }
 

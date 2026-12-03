@@ -2,10 +2,12 @@
 // The find bar's search (Ctrl+F in a listing; UI: find_ui.cpp, matching: find_text.h). It searches what the listing
 // shows, as text: every line of the disassembly, or (C on) the C of every function.
 //
-// Threads: a scan thread formats and matches listing lines / matches C text in slices of about a millisecond, and a
-// pool of decompiler threads fills the C text in the background, nearest functions first. Everything here is guarded
-// by the database lock (ui_db_lock, held by the UI thread while it runs), except the decompiling itself; hits can be
-// read by the UI thread at any time. C text is kept per analysis, so closing the bar or switching tabs loses nothing.
+// Threads: a coordinator thread dispatches parallel scan waves over the job pool (under a shared DB reader lock,
+// yielding immediately when the UI thread needs a frame), formatting / matching listing lines (accelerated by a
+// per-chunk trigram Bloom filter built during the first pass) or scanning contiguous C text with SIMD; a pool of
+// decompiler threads fills the C text in the background, nearest functions first. State updates are guarded by the
+// database lock (ui_db_lock, held by the UI thread while it runs), so hits can be read by the UI thread at any time.
+// C text and the listing Bloom filter are kept per analysis, so closing the bar or switching queries stays fast.
 #include "app/find_text.h"
 #include "app/session.h"
 

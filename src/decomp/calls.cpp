@@ -83,7 +83,13 @@ const DecompProto* decomp_proto_ref(Decompiler* d, Rva target) {
         if (ok && out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
     }
     if (!ok) m->arena.used -= sizeof(DecompProto);      // the last allocation: no proto is the shared answer
-    else ++m->npos;
+    else {
+        // Keep string pointers inside the memo's arena so cached prototypes stay valid across functions (frozen).
+        if (out->name) out->name = arena_strdup(&m->arena, out->name, strlen(out->name));
+        for (u32 i = 0; i < 16; ++i)
+            if (out->arg_names[i]) out->arg_names[i] = arena_strdup(&m->arena, out->arg_names[i], strlen(out->arg_names[i]));
+        ++m->npos;
+    }
     slot->target = target;
     slot->p = ok ? out : nullptr;
     ++m->pcount;
@@ -843,12 +849,50 @@ static void shared_publish(Decompiler* d, u32 func, const FuncSummary* s, u32 fi
     if (!__atomic_compare_exchange_n(&d->spec->shared[func], &none, m, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) ar->used = mark;
 }
 
-// A worker takes a finished summary from the main thread's table.
+// ---- shared summary cache across concurrent worker pools (decomp.h DecompSumCache) ----
+
+struct DecompSumCache {
+    u32 count;
+    FuncSummary* entries;               // per function; state == 2 published with release
+    u8* claim;                          // per function; 0 -> 1 atomic CAS before writing entries[f]
+};
+
+DecompSumCache* decomp_sums_new(const Analysis* a) {
+    if (!a) return nullptr;
+    DecompSumCache* s = (DecompSumCache*)calloc(1, sizeof(DecompSumCache));
+    if (!s) return nullptr;
+    const u32 n = a->func_count ? a->func_count : 1;
+    s->count = a->func_count;
+    s->entries = (FuncSummary*)calloc(n, sizeof(FuncSummary));
+    s->claim = (u8*)calloc(n, 1);
+    if (!s->entries || !s->claim) {
+        decomp_sums_free(s);
+        return nullptr;
+    }
+    return s;
+}
+
+void decomp_sums_free(DecompSumCache* s) {
+    if (!s) return;
+    free(s->entries);
+    free(s->claim);
+    free(s);
+}
+
+// A worker takes a finished summary from the main thread's table or a shared pool summary cache.
 static bool pull_summary(Decompiler* d, u32 func) {
     const FuncSummary* b = d->spec && d->spec->base ? &d->spec->base[func] : nullptr;
-    if (!b || dc_observe(&b->state) != 2) return false;
-    d->sums[func] = *b;
-    return true;
+    if (b && dc_observe(&b->state) == 2) {
+        d->sums[func] = *b;
+        return true;
+    }
+    if (const DecompSumCache* sc = d->opt.sums) {
+        if (func < sc->count && dc_observe(&sc->entries[func].state) == 2) {
+            d->sums[func] = sc->entries[func];
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool have_summary(Decompiler* d, u32 func) { return d->sums[func].state || pull_summary(d, func); }
@@ -883,6 +927,17 @@ static const FuncSummary* summary_get(Decompiler* d, u32 func) {
             code_release(d, &c);
         }
         if (framed) shared_publish(d, func, s, first);
+        if (DecompSumCache* sc = d->opt.sums) {
+            if (func < sc->count) {
+                u8 expected = 0;
+                if (__atomic_compare_exchange_n(&sc->claim[func], &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+                    FuncSummary pub = *s;
+                    pub.state = 1;
+                    sc->entries[func] = pub;
+                    dc_publish(&sc->entries[func].state, (u8)2);
+                }
+            }
+        }
     }
     if (framed) {
         r->frames.count -= 2;

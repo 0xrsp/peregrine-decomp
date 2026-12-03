@@ -9,13 +9,14 @@ namespace {
 constexpr i32 SP_UNKNOWN = 0x7FFFFFFF;
 
 struct SpCache {
-    const Analysis* an;
-    u32 func;
-    Vec<i32> block_sp;      // sp - entry sp at each block start of the function (SP_UNKNOWN: not reached)
+    const Analysis* an = nullptr;
+    u32 func = NONE;
+    Vec<i32> block_sp = {}; // sp - entry sp at each block start of the function (SP_UNKNOWN: not reached)
+    ~SpCache() { vec_free(&block_sp); }
 };
 }  // namespace
 
-static SpCache s_sp = { nullptr, NONE, {} };
+static thread_local SpCache s_sp;
 
 // Effect of one instruction on sp (entry relative); `fp` = frame register value - entry sp (or SP_UNKNOWN).
 static i32 sp_step(const X86Ins& in, i32 sp, u8 fp_reg, i32 fp, u32 ptr) {

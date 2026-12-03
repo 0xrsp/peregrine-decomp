@@ -10,6 +10,7 @@
 // function on x64); unbounded tables run while entries stay valid.
 #include "analysis/internal.h"
 #include "arch/x86_ops.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 
 static constexpr u32 MAX_PATH = 40;
@@ -680,10 +681,47 @@ static bool update_refs(Builder* b) {
         if (i < from && in.flow == FLOW_JMP && in.target != RVA_NONE && !vec_push(dst, JccRef{ in.target, in.rva, i })) return false;
     }
     jumped->count = 0;
-    for (u32 i = from; i < b->insns.count; ++i) {
-        const Insn& in = b->insns.data[i];
-        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE && !vec_push(dst, JccRef{ in.target, in.rva, i }))
-            return false;
+    const u32 span = b->insns.count > from ? b->insns.count - from : 0;
+    const u32 threads = job_threads(16);
+    if (threads > 1 && span >= 65536) {
+        const u32 parts = threads < 16 ? threads : 16;
+        u32 counts[16] = {}, offs[16] = {};
+        const Insn* insns = b->insns.data;
+        job_for(parts, 1, parts, [&](u32 p0, u32 p1) {
+            for (u32 p = p0; p < p1; ++p) {
+                const u32 ilo = from + (u32)((u64)span * p / parts);
+                const u32 ihi = from + (u32)((u64)span * (p + 1) / parts);
+                u32 c = 0;
+                for (u32 i = ilo; i < ihi; ++i)
+                    c += (insns[i].flow == FLOW_JCC || insns[i].flow == FLOW_JMP) && insns[i].target != RVA_NONE;
+                counts[p] = c;
+            }
+        });
+        u32 added = 0;
+        for (u32 p = 0; p < parts; ++p) { offs[p] = dst->count + added; added += counts[p]; }
+        if (added) {
+            if (!vec_reserve(dst, dst->count + added)) return false;
+            JccRef* out = dst->data;
+            job_for(parts, 1, parts, [&](u32 p0, u32 p1) {
+                for (u32 p = p0; p < p1; ++p) {
+                    const u32 ilo = from + (u32)((u64)span * p / parts);
+                    const u32 ihi = from + (u32)((u64)span * (p + 1) / parts);
+                    u32 w = offs[p];
+                    for (u32 i = ilo; i < ihi; ++i) {
+                        const Insn& in = insns[i];
+                        if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE)
+                            out[w++] = JccRef{ in.target, in.rva, i };
+                    }
+                }
+            });
+            dst->count += added;
+        }
+    } else {
+        for (u32 i = from; i < b->insns.count; ++i) {
+            const Insn& in = b->insns.data[i];
+            if ((in.flow == FLOW_JCC || in.flow == FLOW_JMP) && in.target != RVA_NONE && !vec_push(dst, JccRef{ in.target, in.rva, i }))
+                return false;
+        }
     }
     b->d.sw_refs_insns = b->insns.count;
     const u32 add = dst->count - old;

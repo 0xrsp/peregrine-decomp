@@ -194,9 +194,11 @@ static void dc_init(Builder* b) {
 
 static constexpr u32 DC_INDEX_BITS = 27;
 
-static bool dc_store(Builder* b, u32 part, u32* slot, const Insn& in) {
+static inline bool dc_store(Builder* b, u32 part, u32* slot, const Insn& in) {
     Vec<Insn>* v = &b->dc_parts[part];
-    if (v->count >= (1u << DC_INDEX_BITS) - 1 || !vec_push(v, in)) return false;
+    if (v->count >= (1u << DC_INDEX_BITS) - 1) return false;
+    if (v->count < v->cap) v->data[v->count++] = in;
+    else if (!vec_push(v, in)) return false;
     *slot = ((part << DC_INDEX_BITS) | (v->count - 1)) + 1;
     return true;
 }
@@ -651,11 +653,11 @@ static void slice_worker(void* arg) {
 }
 
 static bool run_worklist_parallel(Builder* b) {
-    const u32 max_t = job_threads(8);
+    const u32 max_t = job_threads(16);
     const u32 span = b->dc_hi - b->dc_lo;
     if (max_t < 2 || span < 65536) return true;
-    SliceCtx ctx[8] = {};
-    Rva cuts[9];
+    SliceCtx ctx[16] = {};
+    Rva cuts[17];
     cuts[0] = b->dc_lo;
     for (u32 t = 1; t < max_t; ++t) cuts[t] = (b->dc_lo + (Rva)((u64)span * t / max_t)) & ~63u;
     cuts[max_t] = b->dc_hi;
@@ -686,14 +688,14 @@ static bool run_worklist_parallel(Builder* b) {
         vec_push(&ctx[s].work, r);
     }
     b->work.count = 0;
-    Job handles[8] = {};
+    Job handles[16] = {};
     for (u32 i = 1; i < parts; ++i) job_start(&handles[i], slice_worker, &ctx[i]);
     slice_worker(&ctx[0]);
     for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
 
     bool ok = !cancelled(b);
     u64 total_insns = b->insns.count;
-    u32 bases[8];
+    u32 bases[16];
     for (u32 i = 0; i < parts; ++i) {
         if (ctx[i].oom) ok = false;
         bases[i] = (u32)total_insns;
@@ -702,7 +704,7 @@ static bool run_worklist_parallel(Builder* b) {
     if (ok && total_insns <= 0x7FFFFFFFu && vec_reserve(&b->insns, (u32)total_insns + 1024)) {
         // Copy sorted slices into b->insns in parallel.
         struct CopySlice { Insn* dst; const Insn* src; u32 n; };
-        CopySlice cs[8];
+        CopySlice cs[16];
         for (u32 i = 0; i < parts; ++i)
             cs[i] = { b->insns.data + bases[i], ctx[i].insns->data, ctx[i].insns->count };
         auto copy_fn = [](void* p) {
@@ -1001,6 +1003,41 @@ static void seed_data_pointers(Builder* b) {
     // .pdata entry to name them).
     if (img->format != FMT_PE || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) return;
     const u32 ninsns = b->insns.count;
+    const u32 threads = job_threads(16);
+    if (img->arch == ARCH_X64 && threads > 1 && ninsns >= 65536) {
+        const u32 parts = threads < 16 ? threads : 16;
+        Vec<Rva> cand[16] = {};
+        const Insn* insns = b->insns.data;
+        const u8* bytes = b->bytes;
+        job_for(parts, 1, parts, [&](u32 p0, u32 p1) {
+            for (u32 p = p0; p < p1; ++p) {
+                const u32 ilo = (u32)((u64)ninsns * p / parts);
+                const u32 ihi = (u32)((u64)ninsns * (p + 1) / parts);
+                ExecRange lex = {};
+                Vec<Rva>& dst = cand[p];
+                for (u32 i = ilo; i < ihi; ++i) {
+                    const Insn& in = insns[i];
+                    if (in.mnemonic != ZYDIS_MNEMONIC_LEA || in.target == RVA_NONE) continue;
+                    const Rva t = in.target;
+                    if (!in_exec_fast(img, &lex, t) || (bytes[t] & (BF_CODE_TAIL | BF_DATA))) continue;
+                    const RtFunc* rt = image_rtfunc_at(img, t);
+                    if (rt && rt->begin != t) continue;
+                    const bool decoded = (bytes[t] & BF_CODE) != 0;
+                    if (!x86_prologue(img, t) && !after_padding(img, t) && (decoded || !plausible_code(b, t))) continue;
+                    vec_push(&dst, t);
+                }
+            }
+        });
+        for (u32 p = 0; p < parts; ++p) {
+            for (u32 k = 0; k < cand[p].count; ++k) {
+                const Rva t = cand[p].data[k];
+                add_seed(b, t, FN_DATA_PTR);
+                if (!(b->bytes[t] & BF_CODE)) push_work(b, t);
+            }
+            vec_free(&cand[p]);
+        }
+        return;
+    }
     for (u32 i = 0; i < ninsns; ++i) {
         const Insn& in = b->insns.data[i];
         Rva t = RVA_NONE;

@@ -1,5 +1,6 @@
 #include "analysis/names.h"
 #include "analysis/crypto.h"
+#include "core/jobs.h"
 #include "core/sort.h"
 #include "sig/sig.h"
 #include <stdlib.h>
@@ -119,11 +120,48 @@ u32 names_match(NameIndex* x, const char* query, u32* out, u32 max) {
 
     // Key: score | kind | length | entry index, so one radix sort gives the ranking.
     x->scratch.count = 0;
-    for (u32 i = 0; i < x->entries.count; ++i) {
-        const NameEntry& e = x->entries.data[i];
-        const u32 score = match_score(x, e, q, qlen);
-        if (score > 3) continue;
-        vec_push(&x->scratch, ((u64)score << 56) | ((u64)e.kind << 48) | ((u64)e.len << 32) | i);
+    const u32 count = x->entries.count;
+    const u32 threads = job_threads(16);
+    constexpr u32 BLOCK = 2048;
+    if (threads > 1 && count >= BLOCK * 2) {
+        const u32 nblocks = (count + BLOCK - 1) / BLOCK;
+        Vec<u64>* parts = (Vec<u64>*)calloc(nblocks, sizeof(Vec<u64>));
+        if (parts) {
+            job_for(nblocks, 1, threads, [&](u32 lo_b, u32 hi_b) {
+                for (u32 bk = lo_b; bk < hi_b; ++bk) {
+                    const u32 ilo = bk * BLOCK;
+                    const u32 ihi = count - ilo < BLOCK ? count : ilo + BLOCK;
+                    Vec<u64>& dst = parts[bk];
+                    for (u32 i = ilo; i < ihi; ++i) {
+                        const NameEntry& e = x->entries.data[i];
+                        const u32 score = match_score(x, e, q, qlen);
+                        if (score > 3) continue;
+                        vec_push(&dst, ((u64)score << 56) | ((u64)e.kind << 48) | ((u64)e.len << 32) | i);
+                    }
+                }
+            });
+            u32 total = 0;
+            for (u32 bk = 0; bk < nblocks; ++bk) total += parts[bk].count;
+            if (vec_reserve(&x->scratch, total)) {
+                for (u32 bk = 0; bk < nblocks; ++bk) {
+                    if (parts[bk].count) {
+                        memcpy(x->scratch.data + x->scratch.count, parts[bk].data, (size_t)parts[bk].count * sizeof(u64));
+                        x->scratch.count += parts[bk].count;
+                    }
+                    vec_free(&parts[bk]);
+                }
+            } else {
+                for (u32 bk = 0; bk < nblocks; ++bk) vec_free(&parts[bk]);
+            }
+            free(parts);
+        }
+    } else {
+        for (u32 i = 0; i < count; ++i) {
+            const NameEntry& e = x->entries.data[i];
+            const u32 score = match_score(x, e, q, qlen);
+            if (score > 3) continue;
+            vec_push(&x->scratch, ((u64)score << 56) | ((u64)e.kind << 48) | ((u64)e.len << 32) | i);
+        }
     }
     const u32 n = x->scratch.count;
     u64* tmp = (u64*)malloc((size_t)(n ? n : 1) * sizeof(u64));

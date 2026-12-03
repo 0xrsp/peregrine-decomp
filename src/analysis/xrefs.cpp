@@ -75,7 +75,11 @@ struct XrefPos {                        // sort record for the (to, from) order
 struct KindJob {
     const Builder* b;
     u8* kinds;                          // per instruction
+    Xref* out;                          // destination slice for pass 1
     u32 first, end;
+    u32 count;                          // xrefs found in [first, end)
+    u32 offset;                         // prefix sum of counts
+    u8 pass;                            // 0 = compute kinds & count, 1 = fill out[offset..]
 };
 }  // namespace
 
@@ -83,25 +87,68 @@ static bool has_xref(const Image* img, const Insn& in) { return in.target != RVA
 
 // Memory access kinds decode the instruction again: spread over jobs, one instruction range each.
 static void kind_range(void* p) {
-    const KindJob* j = (const KindJob*)p;
+    KindJob* j = (KindJob*)p;
     const Image* img = j->b->img;
+    const Insn* insns = j->b->insns.data;
+    if (j->pass == 0) {
+        u32 cnt = 0;
+        for (u32 i = j->first; i < j->end; ++i) {
+            const Insn& in = insns[i];
+            if (has_xref(img, in)) {
+                j->kinds[i] = code_xref_kind(img, in);
+                ++cnt;
+            }
+            if ((i & 0xFFFF) == 0 && cancelled(j->b)) return;
+        }
+        j->count = cnt;
+        return;
+    }
+    Xref* dst = j->out + j->offset;
+    // Zero first so struct padding bytes stay deterministic (hashed and cached by an_cache).
+    if (j->count) memset(dst, 0, (size_t)j->count * sizeof(Xref));
+    u32 k = 0;
     for (u32 i = j->first; i < j->end; ++i) {
-        const Insn& in = j->b->insns.data[i];
-        if (has_xref(img, in)) j->kinds[i] = code_xref_kind(img, in);
-        if ((i & 0xFFFF) == 0 && cancelled(j->b)) return;
+        const Insn& in = insns[i];
+        if (has_xref(img, in)) {
+            dst[k].from = in.rva;
+            dst[k].to = in.target;
+            dst[k].kind = j->kinds[i];
+            ++k;
+        }
     }
 }
 
-static bool insn_kinds(const Builder* b, u8* kinds) {
+static bool insn_xrefs(Builder* b) {
     const u32 n = b->insns.count;
-    u32 parts = n < 100000 ? 1 : job_threads(8);
-    KindJob jobs[8];
-    Job handles[8] = {};
-    for (u32 i = 0; i < parts; ++i) jobs[i] = { b, kinds, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts) };
+    const Image* img = b->img;
+    u8* kinds = (u8*)malloc(n ? n : 1);
+    if (!kinds) return false;
+    const u32 parts = n < 100000 ? 1 : job_threads(16);
+    KindJob jobs[16];
+    Job handles[16] = {};
+    for (u32 i = 0; i < parts; ++i)
+        jobs[i] = { b, kinds, nullptr, (u32)((u64)n * i / parts), (u32)((u64)n * (i + 1) / parts), 0, 0, 0 };
     for (u32 i = 1; i < parts; ++i) job_start(&handles[i], kind_range, &jobs[i]);
     kind_range(&jobs[0]);
     for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
-    return !cancelled(b);
+    if (cancelled(b)) { free(kinds); return false; }
+    u32 total = 0;
+    for (u32 i = 0; i < parts; ++i) {
+        jobs[i].offset = total;
+        total += jobs[i].count;
+    }
+    const u32 reserve = total + b->cases.count + img->reloc_count + 256;
+    if (!vec_reserve(&b->xrefs, reserve)) { free(kinds); return false; }
+    for (u32 i = 0; i < parts; ++i) {
+        jobs[i].out = b->xrefs.data;
+        jobs[i].pass = 1;
+    }
+    for (u32 i = 1; i < parts; ++i) job_start(&handles[i], kind_range, &jobs[i]);
+    kind_range(&jobs[0]);
+    for (u32 i = 1; i < parts; ++i) job_wait(&handles[i]);
+    b->xrefs.count = total;
+    free(kinds);
+    return true;
 }
 
 // Sorts the xrefs by (to, from) without duplicates (a site seen as a memory operand and as a relocation keeps the
@@ -155,18 +202,10 @@ static bool sort_xrefs(Builder* b, u32 sorted) {
 bool build_xrefs(Builder* b) {
     const Image* img = b->img;
     b->xrefs.count = 0;
-    u8* kinds = (u8*)malloc(b->insns.count ? b->insns.count : 1);
-    if (!kinds) return false;
-    bool ok = insn_kinds(b, kinds);
-    for (u32 i = 0; i < b->insns.count && ok; ++i) {
-        const Insn& in = b->insns.data[i];
-        if (has_xref(img, in)) ok = vec_push(&b->xrefs, Xref{ in.rva, in.target, kinds[i] });
-    }
-    free(kinds);
-    if (!ok) return false;
+    if (!insn_xrefs(b)) return false;
     u32 sorted = b->xrefs.count;
     for (u32 i = 1; i < sorted; ++i)
-        if (b->xrefs.data[i - 1].from >= b->xrefs.data[i].from) sorted = 0;
+        if (b->xrefs.data[i - 1].from >= b->xrefs.data[i].from) { sorted = 0; break; }
     if (!add_imm_xrefs(b)) return false;
     for (u32 i = 0; i < b->cases.count; ++i)
         if (!vec_push(&b->xrefs, Xref{ b->cases.data[i].jmp, b->cases.data[i].target, XREF_JUMP })) return false;

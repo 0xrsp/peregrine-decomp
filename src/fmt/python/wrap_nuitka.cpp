@@ -117,8 +117,14 @@ static bool scan_blob(const u8* d, u64 n, bool wide, u64* at, NkToc* toc) {
 static bool has_marker(const u8* d, u64 n) {
     static const char m[] = "NUITKA_ONEFILE_PARENT";
     const u64 k = sizeof(m) - 1;
-    for (u64 i = 0; i + k <= n; ++i)
-        if (d[i] == 'N' && !memcmp(d + i, m, k)) return true;
+    if (n < k) return false;
+    const u8* end = d + n - k + 1;
+    for (const u8* q = d; q < end;) {
+        q = (const u8*)memchr(q, 'N', (size_t)(end - q));
+        if (!q) return false;
+        if (!memcmp(q, m, k)) return true;
+        ++q;
+    }
     return false;
 }
 

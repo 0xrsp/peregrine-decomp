@@ -87,6 +87,8 @@ struct Regex {
     Vec<ReInst> prog;
     Vec<u8> classes;    // 32-byte bitmaps
     u8 first[32];       // bytes that can start a match (valid when !nullable)
+    BytePattern prefix; // literal / case-folded prefix for AVX2 prefiltering (len == 0 when none)
+    i16 single_first;   // >= 0 when `first` has a single byte set, -1 otherwise
     bool nullable;      // can match the empty string (no first-byte skipping)
 };
 

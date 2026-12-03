@@ -336,14 +336,16 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
 - **User edits** happen on the UI thread (or the MCP thread) under one small mutex on the user tables, then
   queue an incremental re-analysis of the affected functions (rename / comment need none).
 - GUI (as built): the UI thread owns the Database and holds the database lock (`ui_db_lock`) while it runs; the
-  shared background decompile pool (`app/decomp_pool.*`) runs up to 8 worker threads (`THREAD_PRIORITY_BELOW_NORMAL`,
-  each with its own `Decompiler` + `DecompTypeCache`) taking `ui_db_lock_bg()` for database lookups so the UI thread
-  is never starved. Workers run at max speed while prioritized functions (cursor, hover preview, visible listing,
-  functions within ±3 scroll screens, and clickable functions on screen across listings/decompiler/lists/graphs) are
-  pending or while Ctrl+F is open, and drop to a single duty-cycled worker (~25% of one core) in the background for the
-  rest of a final analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB)
-  are shared across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI
-  thread.
+  shared background decompile pool (`app/decomp_pool.*`) runs up to 16 worker threads (`cpus - 2`,
+  `THREAD_PRIORITY_BELOW_NORMAL`, sharing a per-generation lock-free `DecompTypeCache` and `DecompSumCache` across
+  workers with `DecompOptions.frozen` prototype caching and skipped empty-table callbacks) taking `ui_db_lock_bg()` /
+  `ui_db_lock_shared()` for database lookups so the UI thread is never starved. Workers claim sweep jobs in small
+  instruction-capped batches (up to 8 functions / 512 instructions) and pack compact C text off-lock. All workers run
+  at max speed while prioritized functions (cursor, hover preview, visible listing, functions within ±3 scroll screens,
+  and clickable functions on screen across listings/decompiler/lists/graphs) are pending or while Ctrl+F is open, and
+  drop to up to half the logical CPUs (max 8) at `THREAD_PRIORITY_LOWEST` in the background for the rest of a final
+  analysis. Results (compact C text for Ctrl+F up to 1 GiB, interactive `DecompOut` LRU up to 256 MiB) are shared
+  across the Decompiler panel, IL panel, C listing, hover previews and Ctrl+F. MCP requests run on the UI thread.
 - Formatter / decoder: `ZydisDecoder` and `ZydisFormatter` are initialized once and only read afterwards,
   so they are shared by all threads.
 
@@ -3139,6 +3141,11 @@ hashimp fixtures. Deadlock client.dll (58 MB, 185 k functions) has no walker: it
 - **Find bar** (2026-12-02, release, 16 threads): formatting a listing line 1.0 µs, matching it 0.1 µs; shell32's
   32 695 functions decompiled and searched in ~15 s, 41 MB of text, 1.2 GB working set meanwhile, 250 MB after;
   deadlock.exe's 761 functions in ~1 s. Panels take 0.6–4 ms per frame while typing.
+  - Parallelized scan + SIMD anchor prefilter + per-chunk trigram Bloom filter (512 B/chunk, 64 MiB cap) + `search_text`
+    fast format (`cpp_x64_o2.exe`, 80 750 lines, 340 chunks): single-thread format+match 624 ns → 300 ns/line (full
+    format 542 → 319 ns); cold parallel scan + Bloom build 3.34 ms (~15x); warm parallel Bloom scan 0.09 ms (miss,
+    340/340 chunks skipped) to 0.61–2.33 ms (hits). C-mode scans contiguous function text with AVX2 `find_in_lines` in
+    parallel waves with linear O(H) hit merges instead of per-function `memmove`.
 - Pointer tables (2026-12-02): tier0.dll has SDL3 (155 functions), ole32 (8, two sites) and oleaut32 (11): 170 lookups
   before, 356 with them. engine2's SDL start-up function reads as SDL calls; `--project` takes 2.6 s, tier0's analysis
   included.

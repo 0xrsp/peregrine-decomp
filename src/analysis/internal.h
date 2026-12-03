@@ -68,13 +68,13 @@ struct Builder {
     Rva* fn_starts;
     u32 fn_page_count;
     Vec<Insn> insns_spare;            // build_cfg: the other buffer of the instruction sort
-    Vec<Insn> slice_insns[8];         // discover: persistent per-slice buffers (reused across rounds)
-    Vec<Insn> slice_tmp[8];           // discover: per-slice L2 sort scratch
+    Vec<Insn> slice_insns[16];        // discover: persistent per-slice buffers (reused across rounds)
+    Vec<Insn> slice_tmp[16];          // discover: per-slice L2 sort scratch
     u32 insns_sorted_prefix;          // discover: insns[0 .. insns_sorted_prefix) are already sorted by rva
     Vec<Block> blocks_spare;          // build_cfg: the other buffers of the block reordering
     Vec<Edge> edges_spare;
-    Vec<Block> block_parts[8];        // build_cfg: blocks of each job's instruction range
-    Vec<Edge> edge_parts[8];          // build_cfg: edges of each job's block range
+    Vec<Block> block_parts[16];       // build_cfg: blocks of each job's instruction range
+    Vec<Edge> edge_parts[16];         // build_cfg: edges of each job's block range
     Arena scratch;                    // build_cfg: per-round temporaries (reset every round, pages kept)
 
     DepthState d;                     // switch tables, EH, RTTI, frames, labels (depth_internal.h)

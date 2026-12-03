@@ -150,7 +150,8 @@ u32 gap_seed(Builder* b) {
             while (e < hi && !claimed(b, e)) ++e;
             // Unclaimed run [i, e).
             Rva pos = i;
-            bool term = pos == lo || after_terminator(b, lo, pos);
+            // Compute after_terminator lazily: almost every unclaimed run begins with int3/nop padding and never uses `term`.
+            i8 term = pos == lo ? 1 : -1;       // -1 = unknown, 0 = false, 1 = true
             while (pos < e) {
                 bool padded = false;
                 while (pos < e) {
@@ -161,18 +162,23 @@ u32 gap_seed(Builder* b) {
                 }
                 if (pos >= e) break;
                 const bool aligned_after_pad = padded && !(pos & 15);
-                const bool start_ok = (aligned_after_pad || (!padded && term && strong_prologue(img, pos))) &&
-                                      !image_rtfunc_at(img, pos);
+                bool start_ok = false;
+                if (aligned_after_pad) {
+                    start_ok = !image_rtfunc_at(img, pos);
+                } else if (!padded && term != 0 && strong_prologue(img, pos) && !image_rtfunc_at(img, pos)) {
+                    if (term < 0) term = after_terminator(b, lo, pos) ? 1 : 0;
+                    start_ok = term != 0;
+                }
                 const Rva end = start_ok ? check_region(b, pos, e) : 0;
                 if (end) {
                     add_seed(b, pos, FN_GAP);
                     push_work(b, pos);
                     ++added;
                     pos = end;
-                    term = true;
+                    term = 1;
                 } else {
                     pos = (pos + 16) & ~15u;            // next possible aligned start
-                    term = false;
+                    term = 0;
                 }
             }
             i = e;

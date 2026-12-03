@@ -90,6 +90,7 @@ struct DecompOptions {
     DecompConstFn const_name;       // names for immediates (user equates), called with const_user
     void* const_user;
     struct DecompTypeCache* types;  // interprocedural types (decomp_types_new), null = per-function prototypes only
+    struct DecompSumCache* sums;    // thread-safe shared callee summaries (decomp_sums_new), null = per-Decompiler only
     void* user;                     // passed to proto / name / inline_choice
     bool no_idioms;                 // keep magic divisions / cookie checks (debugging)
     // Variable names: null = program_debug_vars (the program's PDB); set to layer user names on top.
@@ -257,7 +258,14 @@ const char* decomp_name(Decompiler* d, Rva rva, bool func, char* buf, u32 cap);
 // type libraries) always win. Not thread-safe: one decompile at a time per cache.
 struct DecompTypeCache;
 DecompTypeCache* decomp_types_new(const Analysis* a);
+// Thread-safe variant for concurrent worker pools (all workers sharing it must use the same DecompOptions key).
+DecompTypeCache* decomp_types_new_shared(const Analysis* a);
 void decomp_types_free(DecompTypeCache* c);
+
+// Thread-safe shared callee summary table across concurrent worker pools (calls.cpp).
+struct DecompSumCache;
+DecompSumCache* decomp_sums_new(const Analysis* a);
+void decomp_sums_free(DecompSumCache* s);
 // Inferred C type text of parameter k / the return value of function `func` ("" when unknown).
 const char* decomp_inferred_param(Decompiler* d, u32 func, u32 k);
 const char* decomp_inferred_ret(Decompiler* d, u32 func);

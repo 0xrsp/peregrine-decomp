@@ -6,10 +6,11 @@
 // - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by POOL_OUT_MAX LRU).
 //
 // Scheduling has two speeds:
-// - Max speed (all workers, no throttle): while there are pending priority ("hot") functions — cursor, hover preview,
-//   visible screen, functions within a few scroll screens, and clickable functions on screen — OR while Ctrl+F is open.
-// - Reduced-speed background (1 worker, duty-cycled): when idle of hot work and Ctrl+F is closed, quietly decompiles
-//   the remaining functions of the active session's final analysis without pinning the CPU.
+// - Max speed (all workers, BELOW_NORMAL priority): while there are pending priority ("hot") functions — cursor, hover
+//   preview, visible screen, functions within a few scroll screens, and clickable functions on screen — OR while Ctrl+F
+//   is open.
+// - Background (half the logical CPUs up to 8 workers, LOWEST priority): when idle of hot work and Ctrl+F is closed,
+//   decompiles the remaining functions of the active session's final analysis in the background without starving the UI.
 //
 // Guarded by the GUI database lock (ui_db_lock, held by the UI thread throughout each frame), so pointers returned
 // to the UI thread stay valid for the rest of the frame.

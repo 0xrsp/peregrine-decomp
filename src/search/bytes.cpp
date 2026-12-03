@@ -1,9 +1,12 @@
 // Byte pattern compiler and scanner. The scanner filters candidates with two "anchor" bytes of the pattern
 // (32 positions per step with AVX2, memchr / a byte loop otherwise) and verifies the whole masked pattern.
 #include "search/internal.h"
+#include "core/jobs.h"
+#include <atomic>
 #include <intrin.h>
 #include <immintrin.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void search_result_free(SearchResult* r) {
@@ -217,22 +220,84 @@ TARGET_AVX2 static u32 scan_avx2(const BytePattern* p, const u8* data, u64 size,
     pick_anchors(p, &a0, &a1);
     const u64 last = size - p->len;                     // last candidate start
     const u32 reach = (a0 > a1 ? a0 : a1) + 32;         // bytes read past a candidate start per step
-    const __m256i m0 = _mm256_set1_epi8((char)p->mask[a0]), v0 = _mm256_set1_epi8((char)p->value[a0]);
-    const __m256i m1 = _mm256_set1_epi8((char)p->mask[a1]), v1 = _mm256_set1_epi8((char)p->value[a1]);
+    const __m256i v0 = _mm256_set1_epi8((char)p->value[a0]);
+    const __m256i v1 = _mm256_set1_epi8((char)p->value[a1]);
     u32 n = 0;
     u64 i = start;
-    while (n < max && i + reach <= size) {
-        const __m256i d0 = _mm256_loadu_si256((const __m256i*)(data + i + a0));
-        const __m256i d1 = _mm256_loadu_si256((const __m256i*)(data + i + a1));
-        const __m256i e = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(d0, m0), v0),
-                                           _mm256_cmpeq_epi8(_mm256_and_si256(d1, m1), v1));
-        u32 bits = (u32)_mm256_movemask_epi8(e);
+    auto drain = [&](u32 bits, u64 base) {
         while (bits && n < max) {
-            const u64 c = i + (u64)_tzcnt_u32(bits);
+            const u64 c = base + (u64)_tzcnt_u32(bits);
             bits &= bits - 1;
             if (c <= last && verify(p, data + c)) out[n++] = c;
         }
-        i += 32;
+    };
+    if (p->mask[a0] == 0xFF && p->mask[a1] == 0xFF) {
+        if (a0 == a1) {
+            while (n < max && i + reach + 32 <= size) {
+                const __m256i e0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a0)), v0);
+                const __m256i e1 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + 32 + a0)), v0);
+                if (!_mm256_testz_si256(_mm256_or_si256(e0, e1), _mm256_set1_epi8(-1))) {
+                    drain((u32)_mm256_movemask_epi8(e0), i);
+                    drain((u32)_mm256_movemask_epi8(e1), i + 32);
+                }
+                i += 64;
+            }
+            while (n < max && i + reach <= size) {
+                const __m256i e0 = _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a0)), v0);
+                const u32 bits = (u32)_mm256_movemask_epi8(e0);
+                if (bits) drain(bits, i);
+                i += 32;
+            }
+        } else {
+            while (n < max && i + reach + 32 <= size) {
+                const __m256i e0 = _mm256_and_si256(
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a0)), v0),
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a1)), v1));
+                const __m256i e1 = _mm256_and_si256(
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + 32 + a0)), v0),
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + 32 + a1)), v1));
+                const __m256i any = _mm256_or_si256(e0, e1);
+                if (!_mm256_testz_si256(any, any)) {
+                    drain((u32)_mm256_movemask_epi8(e0), i);
+                    drain((u32)_mm256_movemask_epi8(e1), i + 32);
+                }
+                i += 64;
+            }
+            while (n < max && i + reach <= size) {
+                const __m256i e = _mm256_and_si256(
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a0)), v0),
+                    _mm256_cmpeq_epi8(_mm256_loadu_si256((const __m256i*)(data + i + a1)), v1));
+                const u32 bits = (u32)_mm256_movemask_epi8(e);
+                if (bits) drain(bits, i);
+                i += 32;
+            }
+        }
+    } else {
+        const __m256i m0 = _mm256_set1_epi8((char)p->mask[a0]);
+        const __m256i m1 = _mm256_set1_epi8((char)p->mask[a1]);
+        while (n < max && i + reach + 32 <= size) {
+            const __m256i e0 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)(data + i + a0)), m0), v0),
+                _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)(data + i + a1)), m1), v1));
+            const __m256i e1 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)(data + i + 32 + a0)), m0), v0),
+                _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_loadu_si256((const __m256i*)(data + i + 32 + a1)), m1), v1));
+            const __m256i any = _mm256_or_si256(e0, e1);
+            if (!_mm256_testz_si256(any, any)) {
+                drain((u32)_mm256_movemask_epi8(e0), i);
+                drain((u32)_mm256_movemask_epi8(e1), i + 32);
+            }
+            i += 64;
+        }
+        while (n < max && i + reach <= size) {
+            const __m256i d0 = _mm256_loadu_si256((const __m256i*)(data + i + a0));
+            const __m256i d1 = _mm256_loadu_si256((const __m256i*)(data + i + a1));
+            const __m256i e = _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(d0, m0), v0),
+                                               _mm256_cmpeq_epi8(_mm256_and_si256(d1, m1), v1));
+            const u32 bits = (u32)_mm256_movemask_epi8(e);
+            if (bits) drain(bits, i);
+            i += 32;
+        }
     }
     if (n < max && i <= last) n = scan_scalar_range(p, data, i, last, a0, out, n, max);
     return n;
@@ -268,11 +333,55 @@ bool search_bytes(const Program* prog, const BytePattern* pat, const SearchOpts*
     Vec<ByteRange> ranges = {};
     search_ranges(&prog->img, o, &ranges);
     const u8* mem = prog->img.mem;
-    u64 offs[256];
+    constexpr u64 PAR_CHUNK = 256 * 1024;
+    const u32 threads = job_threads(16);
     for (u32 ri = 0; ri < ranges.count && !sink.full; ++ri) {
         const ByteRange br = ranges.data[ri];
         const u8* base = mem + br.begin;
         const u64 size = br.end - br.begin;
+        if (size < pat->len) continue;
+        const u64 start_end = size - pat->len + 1;
+        const u32 rem = sink.max > r->hits.count ? sink.max - r->hits.count : 0;
+        const u32 need = rem < 0xFFFFFFFFu ? rem + 1 : 0xFFFFFFFFu;
+        if (threads > 1 && start_end >= PAR_CHUNK * 2) {
+            const u32 nblocks = (u32)((start_end + PAR_CHUNK - 1) / PAR_CHUNK);
+            Vec<Rva>* parts = (Vec<Rva>*)calloc(nblocks, sizeof(Vec<Rva>));
+            if (parts) {
+                std::atomic<u32> cut{ nblocks };
+                job_for(nblocks, 1, threads, [&](u32 lo_b, u32 hi_b) {
+                    u64 offs[256];
+                    for (u32 bk = lo_b; bk < hi_b; ++bk) {
+                        if (bk >= cut.load(std::memory_order_relaxed)) break;
+                        const u64 blo = (u64)bk * PAR_CHUNK;
+                        const u64 bhi = blo + PAR_CHUNK < start_end ? blo + PAR_CHUNK : start_end;
+                        const u64 slice_size = (bhi - blo) + pat->len - 1;
+                        u64 at = 0;
+                        Vec<Rva>& dst = parts[bk];
+                        while (dst.count < need) {
+                            if (bk >= cut.load(std::memory_order_relaxed)) break;
+                            const u32 want = need - dst.count < ARRAY_COUNT(offs) ? need - dst.count : ARRAY_COUNT(offs);
+                            const u32 n = pattern_scan(pat, base + blo, slice_size, at, offs, want);
+                            for (u32 k = 0; k < n; ++k) vec_push(&dst, br.begin + (Rva)(blo + offs[k]));
+                            if (n < want) break;
+                            at = offs[n - 1] + 1;
+                        }
+                        if (dst.count >= need) {
+                            u32 cur = cut.load(std::memory_order_relaxed);
+                            while (bk + 1 < cur && !cut.compare_exchange_weak(cur, bk + 1, std::memory_order_relaxed)) {}
+                        }
+                    }
+                });
+                for (u32 bk = 0; bk < nblocks && !sink.full; ++bk)
+                    for (u32 k = 0; k < parts[bk].count; ++k) {
+                        const Rva rva = parts[bk].data[k];
+                        if (!sink_add(&sink, rva, pat->len, 0, HIT_BYTES, rva)) break;
+                    }
+                for (u32 bk = 0; bk < nblocks; ++bk) vec_free(&parts[bk]);
+                free(parts);
+                continue;
+            }
+        }
+        u64 offs[256];
         u64 at = 0;
         for (;;) {
             const u32 n = pattern_scan(pat, base, size, at, offs, ARRAY_COUNT(offs));

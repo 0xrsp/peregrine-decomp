@@ -4,6 +4,7 @@
 #include "fmt/vm/vm_format.h"
 #include "core/arena.h"
 #include "core/json.h"
+#include "search/search.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -99,6 +100,14 @@ bool node_pe_version(CtProbeIn* in, char* out, u32 cap) {
 
 const u8* node_memmem(const u8* p, u64 n, const char* needle, u32 len) {
     if (!len || n < len) return nullptr;
+    if (n >= 4096 && len >= 2 && len <= PATTERN_MAX) {
+        BytePattern pat = {};
+        pat.len = len;
+        memcpy(pat.value, needle, len);
+        memset(pat.mask, 0xFF, len);
+        u64 off;
+        return pattern_scan(&pat, p, n, 0, &off, 1) ? p + off : nullptr;
+    }
     const u8 first = (u8)needle[0];
     const u8* end = p + n - len + 1;
     for (const u8* q = p; q < end;) {

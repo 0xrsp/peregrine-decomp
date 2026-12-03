@@ -252,9 +252,9 @@ static bool split_blocks(Builder* b) {
     const u32 n = b->insns.count;
     b->blocks.count = 0;
     b->edges.count = 0;
-    const u32 parts = n < 100000 ? 1 : job_threads(8);
-    SplitJob jobs[8];
-    Job handles[8] = {};
+    const u32 parts = n < 100000 ? 1 : job_threads(16);
+    SplitJob jobs[16];
+    Job handles[16] = {};
     auto run = [&](u8 pass) {
         for (u32 i = 0; i < parts; ++i) jobs[i].pass = pass;
         for (u32 i = 1; i < parts; ++i) job_start(&handles[i], split_range, &jobs[i]);
@@ -341,7 +341,8 @@ static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry) 
     const u8* bytes = b->bytes;
     owner[entry] = func;
     stack->count = 0;
-    vec_push(stack, entry);
+    if (stack->count < stack->cap) stack->data[stack->count++] = entry;
+    else vec_push(stack, entry);
     while (stack->count) {
         const u32 bi = stack->data[--stack->count];
         const Block& blk = blocks[bi];
@@ -377,10 +378,6 @@ struct SortKey {
     u64 key;
     u32 index;
 };
-struct CallRef {
-    Rva target;
-    u32 insn;
-};
 }  // namespace
 
 // Every block gets an owner: functions claim in address order, then .pdata chunks go to their root function and
@@ -400,6 +397,7 @@ static u32* assign_blocks(Builder* b) {
     memcpy(seeds, b->seeds.data, (size_t)ns * sizeof(Seed));
     radix_sort(seeds, seeds + ns, ns, [](const Seed& s) { return s.rva; });
     b->funcs.count = 0;
+    vec_reserve(&b->funcs, ns + 256);
     for (u32 i = 0; i < ns; ++i) {
         const Seed& s = seeds[i];
         if (b->funcs.count && b->funcs.data[b->funcs.count - 1].start == s.rva) {
@@ -488,8 +486,8 @@ static bool reorder(Builder* b, const u32* owner) {
     Vec<Edge>* edges = &b->edges_spare;
     u32* first_edge = arena_push_array_raw<u32>(sa, (u64)nb + 1);
     if (!first_edge) return false;
-    constexpr u32 RB = 1u << 14;
-    job_for(nb, RB, 8, [&](u32 lo, u32 hi) {
+    constexpr u32 RB = 4096;
+    job_for(nb, RB, 16, [&](u32 lo, u32 hi) {
         for (u32 nbi = lo; nbi < hi; ++nbi) {
             const u32 obi = order[nbi];
             const Block& ob = b->blocks.data[obi];
@@ -506,7 +504,7 @@ static bool reorder(Builder* b, const u32* owner) {
     }
     first_edge[nb] = ne;
     edges->count = ne;
-    job_for(nb, RB, 8, [&](u32 lo, u32 hi) {
+    job_for(nb, RB, 16, [&](u32 lo, u32 hi) {
         // Zeroed first, then set by field: the padding is hashed and cached as bytes too.
         memset(edges->data + first_edge[lo], 0, (size_t)(first_edge[hi] - first_edge[lo]) * sizeof(Edge));
         for (u32 nbi = lo; nbi < hi; ++nbi) {
@@ -528,12 +526,21 @@ static bool reorder(Builder* b, const u32* owner) {
                 ed.kind = oe.kind;
             }
             blk.edge_count = (u16)(n - blk.first_edge);
-            for (u32 k = 0; k < blk.insn_count; ++k) b->insns.data[blk.first_insn + k].block = nbi;
             blocks[nbi] = blk;
         }
     });
+    // Stamp insns[].block in original block order (monotonically increasing first_insn = sequential writes to b->insns).
+    job_for(nb, RB, 16, [&](u32 lo, u32 hi) {
+        Insn* ins = b->insns.data;
+        const Block* obs = b->blocks.data;
+        for (u32 obi = lo; obi < hi; ++obi) {
+            const u32 nbi = bmap[obi];
+            const u32 f0 = obs[obi].first_insn, cnt = obs[obi].insn_count;
+            for (u32 k = 0; k < cnt; ++k) ins[f0 + k].block = nbi;
+        }
+    });
     // `at` now holds each function's end block (the counting sort advanced it).
-    job_for(nf, 4096, 8, [&](u32 lo, u32 hi) {
+    job_for(nf, 2048, 16, [&](u32 lo, u32 hi) {
         for (u32 f = lo; f < hi; ++f) {
             Func& fn = funcs[f];
             const u32 bs = f ? at[f - 1] : 0, be = at[f];
@@ -619,79 +626,36 @@ static void infer_noreturn(Builder* b) {
     const Insn* insns = b->insns.data;
     u8* returns = (u8*)calloc(nf ? nf : 1, 1);
     if (!returns) return;
-    // forced: 1 = some call is followed by padding, 2 = some call is followed by code only its return reaches (the
-    // next instruction in the same block, past a `nop` / lone int3 MSVC puts after calls: clang ends a failing
-    // `__security_check_cookie` path with int3 too)
+    // forced bitmask: bit 0 (1) = some call is followed by padding, bit 1 (2) = some call is followed by code only its
+    // return reaches (next instruction in the same block, past a `nop` / lone int3). Order-independent: forced noreturn
+    // iff bit 0 is set and bit 1 is not.
     u8* forced = (u8*)calloc(nf ? nf : 1, 1);
     if (!forced) { free(returns); return; }
-    auto is_call = [](const Insn& in) { return (in.flow == FLOW_CALL || in.flow == FLOW_CALL_NORET) && in.target != RVA_NONE; };
-    auto visit = [&](u32 i, u32 g) {        // the call insns[i] to function g
-        const Insn& in = insns[i];
-        if (g == NONE || forced[g] == 2) return;
-        if (call_before_padding(b, in)) { forced[g] = 1; return; }
-        if (in.flow != FLOW_CALL) return;
-        u32 j = i + 1;
-        while (j < b->insns.count && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
-               insns[j].len == 1 && insns[j].block == in.block &&
-               (b->img->mem[insns[j].rva] == 0x90 || b->img->mem[insns[j].rva] == 0xCC))
-            ++j;
-        if (j < b->insns.count && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
-            insns[j].flow != FLOW_TRAP)
-            forced[g] = 2;
-    };
-    // Only the order of the calls to one callee matters (its first decisive call): grouped by target, in instruction
-    // order inside a group, the callees are found by walking the sorted functions alongside.
-    const u32 ni = b->insns.count;
-    const u32 cparts = ni < 65536 ? 1 : job_threads(8);
-    u32 ccount[8] = {}, coff[8] = {};
-    if (cparts > 1) {
-        job_for(cparts, 1, cparts, [&](u32 t, u32) {
-            const u32 lo = (u32)((u64)ni * t / cparts), hi = (u32)((u64)ni * (t + 1) / cparts);
-            u32 c = 0;
-            for (u32 i = lo; i < hi; ++i) c += is_call(insns[i]);
-            ccount[t] = c;
-        });
-    } else {
-        for (u32 i = 0; i < ni; ++i) ccount[0] += is_call(insns[i]);
-    }
-    u32 nc = 0;
-    for (u32 t = 0; t < cparts; ++t) { coff[t] = nc; nc += ccount[t]; }
-    CallRef* calls = arena_push_array_raw<CallRef>(&b->scratch, (u64)nc * 2 + 2);
-    if (calls) {
-        if (cparts > 1) {
-            job_for(cparts, 1, cparts, [&](u32 t, u32) {
-                const u32 lo = (u32)((u64)ni * t / cparts), hi = (u32)((u64)ni * (t + 1) / cparts);
-                u32 w = coff[t];
-                for (u32 i = lo; i < hi; ++i)
-                    if (is_call(insns[i])) calls[w++] = { insns[i].target, i };
-            });
-        } else {
-            u32 w = 0;
-            for (u32 i = 0; i < ni; ++i)
-                if (is_call(insns[i])) calls[w++] = { insns[i].target, i };
+    job_for(b->insns.count, 16384, 16, [&](u32 lo, u32 hi) {
+        const u32 nins = b->insns.count;
+        const u8* mem = b->img->mem;
+        for (u32 i = lo; i < hi; ++i) {
+            const Insn& in = insns[i];
+            if ((in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET) || in.target == RVA_NONE) continue;
+            const u32 g = func_start_at(b, in.target);
+            if (g == NONE) continue;
+            const u8 cur = __atomic_load_n(&forced[g], __ATOMIC_RELAXED);
+            if (cur & 2) continue;
+            if (call_before_padding(b, in)) {
+                if (!(cur & 1)) __atomic_fetch_or(&forced[g], (u8)1, __ATOMIC_RELAXED);
+                continue;
+            }
+            if (in.flow != FLOW_CALL) continue;
+            u32 j = i + 1;
+            while (j < nins && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
+                   insns[j].len == 1 && insns[j].block == in.block &&
+                   (mem[insns[j].rva] == 0x90 || mem[insns[j].rva] == 0xCC))
+                ++j;
+            if (j < nins && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
+                insns[j].flow != FLOW_TRAP)
+                __atomic_fetch_or(&forced[g], (u8)2, __ATOMIC_RELAXED);
         }
-        radix_sort(calls, calls + nc, nc, [](const CallRef& c) { return c.target; });
-        // On jobs: a callee's calls all go to the job holding its first one (callees are independent).
-        job_for(nc, 1u << 14, 8, [&](u32 lo, u32 hi) {
-            while (lo < hi && lo && calls[lo].target == calls[lo - 1].target) ++lo;
-            while (hi < nc && hi > lo && calls[hi].target == calls[hi - 1].target) ++hi;
-            if (lo >= hi) return;
-            u32 f = 0, fh = nf;
-            while (f < fh) {
-                const u32 mid = (f + fh) / 2;
-                if (funcs[mid].start < calls[lo].target) f = mid + 1;
-                else fh = mid;
-            }
-            for (u32 k = lo; k < hi; ++k) {
-                const Rva t = calls[k].target;
-                while (f < nf && funcs[f].start < t) ++f;
-                visit(calls[k].insn, f < nf && funcs[f].start == t ? f : NONE);
-            }
-        });
-    } else {
-        for (u32 i = 0; i < b->insns.count; ++i)
-            if (is_call(insns[i])) visit(i, func_start_at(b, insns[i].target));
-    }
+    });
     for (u32 f = 0; f < nf; ++f) forced[f] = forced[f] == 1;
     // Is `rva` the start of one of function f's own blocks?
     auto own_block = [&](u32 f, Rva rva) {

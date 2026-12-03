@@ -202,6 +202,21 @@ TypeTable* db_types(Database* db) {
     return &s->table;
 }
 
+void db_types_warm(Database* db) {
+    if (!db) return;
+    db_types(db);
+    const Vec<UserRec>& dt = db->tables[UT_DATATYPE];
+    for (u32 i = 0; i < dt.count; ++i) db_type_at(db, dt.data[i].rva, nullptr);
+    const Vec<UserRec>& eq = db->tables[UT_EQUATE];
+    for (u32 i = 0; i < eq.count; ++i) {
+        const char* name = db_str(db, eq.data[i].v0);
+        if (!name[0]) continue;
+        char full[300];
+        snprintf(full, sizeof(full), "enum %s", name);
+        if (!db_find_type(db, full)) db_find_type(db, name);
+    }
+}
+
 const char* db_types_stable_str(Database* db, u32 off) {
     DbTypes* s = db->types;
     if (!s || !s->table_ok || !off || off >= s->table.pool.count) return nullptr;

@@ -6,6 +6,7 @@
 #include "fmt/ct.h"
 #include "core/arena.h"
 #include "core/decompress.h"
+#include "search/search.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -41,15 +42,17 @@ struct Rd {
 
 // Header offset from the marker in the apphost (0 / not found: not a bundle).
 u64 find_header(const u8* d, u64 n) {
-    for (u64 i = 8; i + 32 <= n; ++i) {
-        const u8* q = (const u8*)memchr(d + i, MARKER[0], n - i - 31);
-        if (!q) return 0;
-        i = (u64)(q - d);
-        if (!memcmp(q, MARKER, 32)) {
-            u64 off;
-            memcpy(&off, q - 8, 8);
-            return off && off < n ? off : 0;
-        }
+    if (n < 40) return 0;
+    BytePattern pat = {};
+    pat.len = 32;
+    memcpy(pat.value, MARKER, 32);
+    memset(pat.mask, 0xFF, 32);
+    u64 at = 8, hit;
+    while (at + 32 <= n && pattern_scan(&pat, d, n, at, &hit, 1)) {
+        u64 off;
+        memcpy(&off, d + hit - 8, 8);
+        if (off && off < n) return off;
+        at = hit + 1;
     }
     return 0;
 }

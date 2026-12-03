@@ -3,7 +3,9 @@
 // looks the anchor up at each offset and compares the whole pattern on a hit. Code: immediates and large
 // displacements of each function's instructions are looked up in the sorted constant list.
 #include "analysis/crypto.h"
+#include "core/jobs.h"
 #include "core/vec.h"
+#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,33 +116,88 @@ bool build_patterns(CryptoPatternSet* ps) {
     return true;
 }
 
-void free_patterns(CryptoPatternSet* ps) {
-    for (u32 i = 0; i < ps->pats.count; ++i) free(ps->pats.data[i].bytes);
-    vec_free(&ps->pats);
-    free(ps->buckets);
+bool scan_data_slice(const Image* img, const CryptoPatternSet* ps, u64 seg_lo, u64 seg_hi, u64 p_lo, u64 p_hi,
+                     Vec<CryptoHit>* out) {
+    const u8* mem = img->mem;
+    const u32* buckets = ps->buckets;
+    const u32 mask = ps->mask;
+    const CryptoPattern* pats = ps->pats.data;
+    for (u64 p = p_lo; p < p_hi; ++p) {
+        u64 key;
+        memcpy(&key, mem + p, 8);
+        for (u32 i = buckets[anchor_hash(key, mask)]; i != NONE; i = pats[i].next) {
+            const CryptoPattern& pt = pats[i];
+            if (p < seg_lo + pt.anchor) continue;
+            const u64 start = p - pt.anchor;
+            if (start + pt.len > seg_hi || memcmp(mem + start, pt.bytes, pt.len)) continue;
+            const CryptoSig& sg = SIGS[pt.sig];
+            CryptoHit h = { (Rva)start, pt.len, sg.label, sg.algorithm, NONE, sg.count, CRYPTO_DATA, pt.width, pt.big_endian };
+            if (!vec_push(out, h)) return false;
+        }
+    }
+    return true;
 }
 
 bool scan_data(const Image* img, const CryptoPatternSet* ps, Vec<CryptoHit>* out) {
+    constexpr u64 CHUNK = 256 * 1024;
+    struct Slice { u64 seg_lo, seg_hi, p_lo, p_hi; };
+    Vec<Slice> slices = {};
     for (u32 s = 0; s < img->seg_count; ++s) {
         const Segment& seg = img->segs[s];
         const u64 lo = seg.rva;
         u64 hi = lo + (seg.file_size < seg.vsize ? seg.file_size : seg.vsize);
         if (hi > img->mem_size) hi = img->mem_size;
-        for (u64 p = lo; p + 8 <= hi; ++p) {
-            u64 key;
-            memcpy(&key, img->mem + p, 8);
-            for (u32 i = ps->buckets[anchor_hash(key, ps->mask)]; i != NONE; i = ps->pats.data[i].next) {
-                const CryptoPattern& pt = ps->pats.data[i];
-                if (p < lo + pt.anchor) continue;
-                const u64 start = p - pt.anchor;
-                if (start + pt.len > hi || memcmp(img->mem + start, pt.bytes, pt.len)) continue;
-                const CryptoSig& sg = SIGS[pt.sig];
-                CryptoHit h = { (Rva)start, pt.len, sg.label, sg.algorithm, NONE, sg.count, CRYPTO_DATA, pt.width, pt.big_endian };
-                if (!vec_push(out, h)) return false;
-            }
+        if (hi < lo + 8) continue;
+        const u64 end = hi - 7;
+        for (u64 p = lo; p < end; p += CHUNK) {
+            const u64 pe = end - p < CHUNK ? end : p + CHUNK;
+            vec_push(&slices, Slice{ lo, hi, p, pe });
         }
     }
-    return true;
+    const u32 ns = slices.count;
+    const u32 threads = job_threads(8);
+    if (threads > 1 && ns >= 2) {
+        Vec<CryptoHit>* parts = (Vec<CryptoHit>*)calloc(ns, sizeof(Vec<CryptoHit>));
+        if (parts) {
+            bool ok = true;
+            job_for(ns, 1, threads, [&](u32 lo_s, u32 hi_s) {
+                for (u32 i = lo_s; i < hi_s; ++i) {
+                    const Slice& sl = slices.data[i];
+                    if (!scan_data_slice(img, ps, sl.seg_lo, sl.seg_hi, sl.p_lo, sl.p_hi, &parts[i]))
+                        __atomic_store_n(&ok, false, __ATOMIC_RELAXED);
+                }
+            });
+            for (u32 i = 0; i < ns; ++i) {
+                for (u32 k = 0; ok && k < parts[i].count; ++k)
+                    if (!vec_push(out, parts[i].data[k])) ok = false;
+                vec_free(&parts[i]);
+            }
+            free(parts);
+            vec_free(&slices);
+            return ok;
+        }
+    }
+    bool ok = true;
+    for (u32 i = 0; i < ns && ok; ++i) {
+        const Slice& sl = slices.data[i];
+        ok = scan_data_slice(img, ps, sl.seg_lo, sl.seg_hi, sl.p_lo, sl.p_hi, out);
+    }
+    vec_free(&slices);
+    return ok;
+}
+
+static INIT_ONCE s_pats_once = INIT_ONCE_STATIC_INIT;
+static CryptoPatternSet s_pats;
+static bool s_pats_ok;
+
+static BOOL CALLBACK init_pats_cb(PINIT_ONCE, PVOID, PVOID*) {
+    s_pats_ok = build_patterns(&s_pats);
+    return TRUE;
+}
+
+const CryptoPatternSet* shared_patterns() {
+    InitOnceExecuteOnce(&s_pats_once, init_pats_cb, nullptr, nullptr);
+    return s_pats_ok ? &s_pats : nullptr;
 }
 
 int cmp_hit(const void* x, const void* y) {
@@ -292,9 +349,8 @@ bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
 u32 crypto_signature_count() { return (u32)ARRAY_COUNT(SIGS); }
 
 void crypto_scan_data(CryptoDataScan* s) {
-    CryptoPatternSet ps = {};
-    s->ok = build_patterns(&ps) && scan_data(s->img, &ps, &s->hits);
-    free_patterns(&ps);
+    const CryptoPatternSet* ps = shared_patterns();
+    s->ok = ps && scan_data(s->img, ps, &s->hits);
 }
 
 void crypto_scan_code(const Analysis* a, CryptoDataScan* s) {

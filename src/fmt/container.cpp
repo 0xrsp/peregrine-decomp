@@ -255,9 +255,16 @@ bool zip_extract(const ContainerList* list, u32 index, Arena* arena, u64 cap, co
 
 static bool uefi_detect(const u8* d, u64 n) {
     if (uefi_is_volume(d, n) || uefi_is_capsule(d, n)) return true;
-    if (n > 64 * MiB) return false;
-    for (u64 p = 0; p + 0x48 <= n; p += 8)
-        if (d[p + 40] == '_' && uefi_is_volume(d + p, n - p)) return true;
+    if (n > 64 * MiB || n < 0x48) return false;
+    // Volumes have signature "_FVH" at offset +40 on an 8-byte aligned base: jump straight to '_' via memchr.
+    const u64 end = n - 0x48 + 41;
+    for (u64 q = 40; q < end;) {
+        const u8* hit = (const u8*)memchr(d + q, '_', (size_t)(end - q));
+        if (!hit) return false;
+        const u64 at = (u64)(hit - d);
+        if (at >= 40 && ((at - 40) & 7) == 0 && uefi_is_volume(d + at - 40, n - (at - 40))) return true;
+        q = at + 1;
+    }
     return false;
 }
 

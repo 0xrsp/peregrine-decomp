@@ -924,11 +924,15 @@ static void draw_status_bar() {
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
     if (ImGui::BeginViewportSideBar("##status", ImGui::GetMainViewport(), ImGuiDir_Down, h, flags)) {
         if (ImGui::BeginMenuBar()) {
+            const f32 base_y = ImGui::GetCursorPosY();
             const Session* s = ui_ses();
             if (s && session_busy(s)) {
                 const AnalysisProgress& pr = s->progress;
-                theme_progress(session_progress(s), floorf(ImGui::GetFontSize() * 0.45f), ImGui::GetFontSize() * 8.0f);
+                const f32 bar_h = floorf(ImGui::GetFontSize() * 0.45f);
+                ImGui::SetCursorPosY(base_y + floorf((h - bar_h) * 0.5f));
+                theme_progress(session_progress(s), bar_h, ImGui::GetFontSize() * 8.0f);
                 ImGui::SameLine();
+                ImGui::SetCursorPosY(base_y);
                 ImGui::Text("%s: %s (round %u, %u instructions)  %.1f s",
                             session_is_preview(s) ? "Preview — analyzing" : "Analyzing",
                             session_phase(s), pr.round.load(), pr.insns.load(), timer_now() - s->started);
@@ -984,24 +988,24 @@ static void draw_status_bar() {
                 if (x < min_x) x = min_x;
                 ImGui::SameLine(x);
                 if (show_dc) {
-                    const f32 text_y = ImGui::GetCursorPosY();
+                    ImGui::SetCursorPosY(base_y);
                     ImGui::TextDisabled("%s", dc_txt);
                     const bool txt_hov = ImGui::IsItemHovered();
                     ImGui::SameLine();
-                    ImGui::SetCursorPosY(text_y + floorf((ImGui::GetTextLineHeight() - bar_h) * 0.5f));
+                    ImGui::SetCursorPosY(base_y + floorf((h - bar_h) * 0.5f));
                     theme_progress((f32)dc_done / (f32)ds.total, bar_h, bar_w);
                     const bool bar_hov = ImGui::IsItemHovered();
                     if (txt_hov || bar_hov) {
                         char fail_note[48] = "";
                         if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
                         ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C, %.1f MB tokens",
-                                          dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low CPU)",
+                                          dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low priority)",
                                           ds.active_workers, ds.active_workers == 1 ? "" : "s",
                                           (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.out_bytes / (1024.0 * 1024.0));
                     }
                     if (show_zoom) {
                         ImGui::SameLine(0.0f, fs * 1.5f);
-                        ImGui::SetCursorPosY(text_y);
+                        ImGui::SetCursorPosY(base_y);
                     }
                 }
                 if (show_zoom) ImGui::TextDisabled("%s", zoom_txt);

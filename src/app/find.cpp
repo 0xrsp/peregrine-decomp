@@ -1,16 +1,39 @@
 #include "app/find.h"
 #include "app/decomp_pool.h"
 #include "app/ui.h"
+#include "core/jobs.h"
+#include "core/sort.h"
 #include "core/timer.h"
+#include "db/db_types.h"
+#include "search/search.h"
 #include <windows.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace {
 
-constexpr f64 SLICE = 0.0015;               // seconds the scan thread holds the database lock
-constexpr u32 STR_TEXT = 16384;             // a string item's full text (its line shows the first 300 characters)
+constexpr f64 SLICE = 0.003;                    // target seconds per parallel wave (stops earlier on ui_db_wanted)
+constexpr u32 STR_TEXT = 16384;                 // a string item's full text (its line shows the first 300 characters)
+constexpr u32 SCAN_MAX_THREADS = 16;            // max parallel workers per scan wave
+constexpr u64 BLOOM_BUDGET = 64 * MiB;          // cap for per-chunk trigram Bloom index
+constexpr u32 BLOOM_BLOCK_BYTES = FIND_BLOOM_WORDS * sizeof(u64);
+constexpr u32 BLOOM_MAX_BLOCKS = (u32)(BLOOM_BUDGET / BLOOM_BLOCK_BYTES);
+constexpr u32 C_WAVE_FUNCS = 1024;              // max functions per C scan wave
+
+// Per-chunk trigram Bloom index for the active listing layout; built lazily during the first scan.
+struct BloomIndex {
+    const Analysis* an;
+    const ListingIndex* lix;
+    const void* chunks;
+    u32 chunk_count;
+    u32 db_version;
+    u32 chunks_per_block;
+    u32 block_count;
+    u64* bits;                                  // block_count * FIND_BLOOM_WORDS u64s
+    u8* ready;                                  // block_count bytes: 0 = not built, 1 = built
+};
 
 struct Scan {
     bool active;
@@ -21,23 +44,42 @@ struct Scan {
     // Listing: the layout the lines were counted with.
     const ListingIndex* lix;
     const void* chunks;
-    u32 line_count, db_version;
-    u32 pos;                                // next line, or next entry of `from` / DcPoolStore.order
-    bool refine;                            // only filter the previous query's hits (`from`)
-    bool quiet;                             // a rescan after an edit: the old hits stay until it is done
+    u32 chunk_count, line_count, db_version;
+    u32 block_pos;                              // listing full scan: next Bloom block
+    u32 pos;                                    // listing line progress, or next entry of `from` / DcPoolStore.order
+    bool refine;                                // only filter the previous query's hits (`from`)
+    bool quiet;                                 // a rescan after an edit: the old hits stay until it is done
     bool done;
     u32 more, next_more;
     Vec<FindHit> hits, next, from;
+};
+
+struct WorkerBuf {
+    Vec<FindHit> hits;
+    Vec<u32> line_hits;
+    char* str_buf;                              // STR_TEXT scratch for long strings
+    u32 more;
+};
+
+struct WaveScratch {
+    WorkerBuf workers[SCAN_MAX_THREADS];
+    Vec<FindHit> hits, sort_tmp, merged;
+    Vec<u32> funcs, funcs_tmp;
+    Vec<u8> byte_chunks;                        // 1 per chunk that contains a raw byte match
+    u32 byte_gen;
+    bool has_byte_chunks;
+    u32 wave_more;
 };
 
 }  // namespace
 
 static bool s_started, s_quit, s_open;
 static HANDLE s_scan_thread;
-static Session* s_find_ses;                 // session the find bar was last updated for
-static const Analysis* s_c_an;              // analysis being C-searched (null when C mode is off or bar closed)
+static Session* s_find_ses;                     // session the find bar was last updated for
+static const Analysis* s_c_an;                  // analysis being C-searched (null when C mode is off or bar closed)
+static u32 s_scan_gen;                          // bumped whenever a scan starts, changes, stops, or clears
 static Scan s_scan;
-static ListingCacheEntry* s_cache;          // the scan thread's own generated lines
+static BloomIndex s_bloom;
 
 // ---- hits -----------------------------------------------------------------------------------------------------
 
@@ -53,65 +95,454 @@ static u32 lower_bound(const Vec<FindHit>& v, const FindHit& key) {
     return lo;
 }
 
-static void add_hit(const FindHit& h) {
-    Scan& j = s_scan;
-    Vec<FindHit>* v = j.quiet ? &j.next : &j.hits;
-    if (v->count < FIND_HITS_MAX) vec_push(v, h);
-    else ++(j.quiet ? j.next_more : j.more);
+static u64 hit_sort_key(const FindHit& h) { return ((u64)h.func << 32) | h.line; }
+
+static void sort_hits(Vec<FindHit>* v, Vec<FindHit>* tmp) {
+    if (v->count < 2) return;
+    if (!vec_reserve(tmp, v->count)) return;
+    radix_sort(v->data, tmp->data, v->count, hit_sort_key);
 }
 
-// ---- scanning ---------------------------------------------------------------------------------------------------
+static void collect_worker_hits(WaveScratch* sc, u32 nw, u32 hit_cap) {
+    u32 total = 0;
+    u32 more = 0;
+    for (u32 t = 0; t < nw; ++t) {
+        total += sc->workers[t].hits.count;
+        more += sc->workers[t].more;
+    }
+    sc->hits.count = 0;
+    if (total && vec_reserve(&sc->hits, total)) {
+        for (u32 t = 0; t < nw; ++t) {
+            const Vec<FindHit>& wh = sc->workers[t].hits;
+            if (!wh.count) continue;
+            memcpy(sc->hits.data + sc->hits.count, wh.data, (size_t)wh.count * sizeof(FindHit));
+            sc->hits.count += wh.count;
+        }
+        sort_hits(&sc->hits, &sc->sort_tmp);
+        if (sc->hits.count > hit_cap) {
+            more += sc->hits.count - hit_cap;
+            sc->hits.count = hit_cap;
+        }
+    } else if (total) {
+        more += total;
+    }
+    sc->wave_more = more;
+}
+
+static void wave_scratch_free(WaveScratch* sc) {
+    for (u32 t = 0; t < SCAN_MAX_THREADS; ++t) {
+        vec_free(&sc->workers[t].hits);
+        vec_free(&sc->workers[t].line_hits);
+        free(sc->workers[t].str_buf);
+        sc->workers[t].str_buf = nullptr;
+    }
+    vec_free(&sc->hits);
+    vec_free(&sc->sort_tmp);
+    vec_free(&sc->merged);
+    vec_free(&sc->funcs);
+    vec_free(&sc->funcs_tmp);
+    vec_free(&sc->byte_chunks);
+    *sc = {};
+}
+
+// ---- bloom index ----------------------------------------------------------------------------------------------
+
+static void bloom_free(BloomIndex* b) {
+    free(b->bits);
+    free(b->ready);
+    *b = {};
+}
+
+static void bloom_ensure(BloomIndex* b, const Analysis* an, const ListingIndex* lix, u32 db_version) {
+    if (b->an == an && b->lix == lix && b->chunks == lix->chunks && b->chunk_count == lix->chunk_count &&
+        b->db_version == db_version)
+        return;
+    bloom_free(b);
+    b->an = an;
+    b->lix = lix;
+    b->chunks = lix->chunks;
+    b->chunk_count = lix->chunk_count;
+    b->db_version = db_version;
+    if (!lix->chunk_count) return;
+    u32 cpb = (lix->chunk_count + BLOOM_MAX_BLOCKS - 1) / BLOOM_MAX_BLOCKS;
+    if (!cpb) cpb = 1;
+    const u32 nb = (lix->chunk_count + cpb - 1) / cpb;
+    b->chunks_per_block = cpb;
+    b->block_count = nb;
+    b->bits = (u64*)calloc((size_t)nb * FIND_BLOOM_WORDS, sizeof(u64));
+    b->ready = (u8*)calloc(nb, 1);
+    if (!b->bits || !b->ready) {
+        free(b->bits);
+        free(b->ready);
+        b->bits = nullptr;
+        b->ready = nullptr;
+    }
+}
+
+// ---- scanning helpers (read-only under shared DB lock) --------------------------------------------------------
 
 static bool listing_current(const Scan& j) {
     const ListingIndex* ix = j.ses->lix;
-    return ix && ix == j.lix && ix->chunks == j.chunks && ix->line_count == j.line_count && ix->db_version == j.db_version &&
-           j.ses->db.version == j.db_version;
+    return ix && ix == j.lix && ix->chunks == j.chunks && ix->chunk_count == j.chunk_count &&
+           ix->line_count == j.line_count && ix->db_version == j.db_version && j.ses->db.version == j.db_version;
 }
 
-// A whole string item: its line only shows the start. Escapes as the line has them.
-static bool long_string_matches(const Scan& j, Rva r) {
-    const u32 s = an_string_at(j.an, r);
-    if (s == NONE || j.an->strings[s].len < 280) return false;
-    static char text[STR_TEXT];             // (the lock is held)
-    const u32 n = an_string_text(j.an, s, text, sizeof(text));
-    for (u32 at = 0; at < n; at += 3500)    // the matcher looks at 4096 characters
-        if (find_in_line(&j.q, text + at, n - at)) return true;
-    return false;
+static bool long_string_check(const Analysis* an, const FindQuery* q, Rva r, u64* bloom_bits, char* str_buf) {
+    if (!str_buf) return false;
+    const u32 s = an_string_at(an, r);
+    if (s == NONE || an->strings[s].len < 280) return false;
+    const u32 n = an_string_text(an, s, str_buf, STR_TEXT);
+    bool hit = false;
+    for (u32 at = 0; at < n; at += 3500) {
+        if (bloom_bits) find_bloom_add_line(bloom_bits, str_buf + at, n - at);
+        if (!hit && find_in_line(q, str_buf + at, n - at)) hit = true;
+        if (hit && !bloom_bits) return true;
+    }
+    return hit;
 }
 
-static bool line_matches(ListingIndex* ix, const LsLine& ln) {
-    const Scan& j = s_scan;
+static bool match_line(ListingIndex* ix, const FindQuery* q, const LsLine& ln, bool check_bytes, u64* bloom_bits,
+                       LsLineText* t, char* str_buf) {
     if (ln.kind == LK_BLANK || ln.kind == LK_RULE) return false;
-    static LsLineText t;                    // (the lock is held)
     ListingFormat fmt = {};
     fmt.show_bytes = true;
-    listing_format(ix, &ln, &fmt, &t);
-    if (find_in_line(&j.q, t.text, t.len)) return true;
-    if (ln.kind == LK_STRING && long_string_matches(j, ln.rva)) return true;
-    const Image* img = &j.an->prog->img;
-    return j.q.byte_count && lk_is_item(ln.kind) && ln.kind != LK_UNINIT && find_in_bytes(&j.q, img->mem, (u32)img->mem_size, ln.rva, ln.size);
+    fmt.search_text = true;
+    listing_format(ix, &ln, &fmt, t);
+    if (bloom_bits) find_bloom_add_line(bloom_bits, t->text, t->len);
+    bool hit = find_in_line(q, t->text, t->len);
+    if (ln.kind == LK_STRING && (bloom_bits || !hit)) {
+        if (long_string_check(ix->an, q, ln.rva, bloom_bits, str_buf)) hit = true;
+    }
+    if (!hit && check_bytes && lk_is_item(ln.kind) && ln.kind != LK_UNINIT) {
+        const Image* img = &ix->an->prog->img;
+        hit = find_in_bytes(q, img->mem, (u32)img->mem_size, ln.rva, ln.size);
+    }
+    return hit;
 }
 
-static void scan_listing(f64 until) {
-    Scan& j = s_scan;
-    if (!listing_current(j)) return;        // the UI thread restarts it with the new layout
-    ListingIndex ix = *j.ses->lix;          // the same lines through this thread's own cache
-    ix.cache = s_cache;
-    const u32 total = j.refine ? j.from.count : j.line_count;
-    for (u32 n = 0; j.pos < total; ++n) {
-        if ((n & 31) == 31 && timer_now() > until) break;
-        if (j.refine) {
-            const FindHit h = j.from.data[j.pos++];
-            if (line_matches(&ix, h.ln)) add_hit(h);
-            continue;
-        }
-        const LsLine* l = listing_line(&ix, j.pos);
-        if (!l) { j.pos = total; break; }
-        const LsLine ln = *l;
-        if (line_matches(&ix, ln)) add_hit(FindHit{ NONE, j.pos, ln.rva, ln });
-        ++j.pos;
+// Pre-marks which listing chunks hold at least one raw byte-pattern match using AVX2 pattern_scan.
+static void build_byte_chunks(const ListingIndex* lix, const FindQuery* q, WaveScratch* sc, u32 gen) {
+    if (!q->byte_count) { sc->has_byte_chunks = false; return; }
+    if (sc->has_byte_chunks && sc->byte_gen == gen && sc->byte_chunks.count == lix->chunk_count) return;
+    sc->byte_gen = gen;
+    sc->has_byte_chunks = false;
+    if (!lix->chunk_count || !vec_reserve(&sc->byte_chunks, lix->chunk_count)) return;
+    sc->byte_chunks.count = lix->chunk_count;
+    memset(sc->byte_chunks.data, 0, lix->chunk_count);
+
+    BytePattern bp = {};
+    bp.len = q->byte_count < PATTERN_MAX ? q->byte_count : PATTERN_MAX;
+    for (u32 i = 0; i < bp.len; ++i) {
+        bp.mask[i] = q->mask[i];
+        bp.value[i] = q->bytes[i] & q->mask[i];
     }
-    if (j.pos < total) return;
+    const Image* img = &lix->an->prog->img;
+    const ListingChunk* chunks = lix->chunks;
+    const u32 nc = lix->chunk_count;
+    u64 offs[64];
+    for (u32 ri = 0; ri < lix->range_count; ++ri) {
+        const ListingRange& rg = lix->ranges[ri];
+        if (rg.init_end <= rg.start || rg.start >= img->mem_size) continue;
+        const u32 init_end = rg.init_end < img->mem_size ? rg.init_end : img->mem_size;
+        const u64 scan_end = (u64)init_end + bp.len - 1 < img->mem_size ? (u64)init_end + bp.len - 1 : img->mem_size;
+        if (scan_end <= rg.start || scan_end - rg.start < bp.len) continue;
+        const u8* base = img->mem + rg.start;
+        const u64 size = scan_end - rg.start;
+        u64 at = 0;
+        while (at < (u64)(init_end - rg.start)) {
+            const u32 n = pattern_scan(&bp, base, size, at, offs, ARRAY_COUNT(offs));
+            if (!n) break;
+            u64 next_at = offs[n - 1] + 1;
+            for (u32 k = 0; k < n; ++k) {
+                const Rva rva = rg.start + (Rva)offs[k];
+                if (rva >= init_end) { next_at = init_end - rg.start; break; }
+                u32 lo = 0, hi = nc;
+                while (hi - lo > 1) {
+                    const u32 mid = (lo + hi) / 2;
+                    if (chunks[mid].start <= rva) lo = mid;
+                    else hi = mid;
+                }
+                sc->byte_chunks.data[lo] = 1;
+                // Jump past the rest of this already-marked chunk so dense hits (e.g. "00 00") stay O(chunks).
+                if (lo + 1 < nc && chunks[lo + 1].range == ri && chunks[lo + 1].start > rg.start) {
+                    const u64 skip = chunks[lo + 1].start - rg.start;
+                    if (skip > next_at) { next_at = skip; break; }
+                } else {
+                    next_at = init_end - rg.start;
+                    break;
+                }
+            }
+            at = next_at;
+        }
+    }
+    sc->has_byte_chunks = true;
+}
+
+// ---- parallel wave: listing full scan -------------------------------------------------------------------------
+
+namespace {
+struct ListingWave {
+    const ListingIndex* lix;
+    const FindQuery* q;
+    BloomIndex* bloom;
+    const u8* byte_chunks;
+    u32 start_block;
+    u32 block_count;
+    u32 step;
+    u32 hit_cap;
+    f64 deadline;
+    std::atomic<u32>* next;
+    WorkerBuf* buf;
+};
+}  // namespace
+
+static void listing_wave_worker(void* arg) {
+    ListingWave* w = (ListingWave*)arg;
+    WorkerBuf* wb = w->buf;
+    wb->hits.count = 0;
+    wb->more = 0;
+    if (!wb->str_buf) wb->str_buf = (char*)malloc(STR_TEXT);
+    ListingIndex local = *w->lix;
+    local.cache = nullptr;
+    local.stamp = 0;
+    LsLine lines[LISTING_CHUNK_MAX];
+    LsLineText t;
+    const BloomIndex* bm = w->bloom;
+    const u32 cpb = bm->chunks_per_block ? bm->chunks_per_block : 1;
+    const u32 nc = local.chunk_count;
+    const FindQuery* q = w->q;
+
+    for (;;) {
+        if (ui_db_wanted() || timer_now() > w->deadline) break;
+        const u32 lo = w->next->fetch_add(w->step, std::memory_order_relaxed);
+        if (lo >= w->block_count) break;
+        const u32 hi = w->block_count - lo < w->step ? w->block_count : lo + w->step;
+        for (u32 off = lo; off < hi; ++off) {
+            const u32 b = w->start_block + off;
+            const u32 c_lo = b * cpb;
+            const u32 c_hi = c_lo + cpb < nc ? c_lo + cpb : nc;
+            const bool have_bloom = bm->bits && bm->ready && bm->ready[b];
+            const bool build_bloom = bm->bits && bm->ready && !bm->ready[b];
+            if (have_bloom && q->bloom_count && !find_bloom_may_match(q, bm->bits + (size_t)b * FIND_BLOOM_WORDS)) {
+                bool any_byte = false;
+                if (q->byte_count) {
+                    if (!w->byte_chunks) any_byte = true;
+                    else for (u32 c = c_lo; c < c_hi; ++c) if (w->byte_chunks[c]) { any_byte = true; break; }
+                }
+                if (!any_byte) continue;
+            }
+            u64* bbits = build_bloom ? bm->bits + (size_t)b * FIND_BLOOM_WORDS : nullptr;
+            for (u32 c = c_lo; c < c_hi; ++c) {
+                const u32 n = listing_chunk_fill(&local, c, lines);
+                const u32 first_line = local.chunks[c].first_line;
+                const bool check_bytes = q->byte_count && (!w->byte_chunks || w->byte_chunks[c]);
+                for (u32 i = 0; i < n; ++i) {
+                    const LsLine& ln = lines[i];
+                    if (match_line(&local, q, ln, check_bytes, bbits, &t, wb->str_buf)) {
+                        if (wb->hits.count < w->hit_cap) vec_push(&wb->hits, FindHit{ NONE, first_line + i, ln.rva, ln });
+                        else ++wb->more;
+                    }
+                }
+            }
+            if (build_bloom) bm->ready[b] = 1;
+        }
+    }
+}
+
+static u32 run_wave_listing(const ListingIndex* lix, const FindQuery* q, BloomIndex* bloom, WaveScratch* sc,
+                            u32 start_block, u32 hit_cap, u32 gen) {
+    if (start_block >= bloom->block_count) return 0;
+    build_byte_chunks(lix, q, sc, gen);
+    const u32 rem = bloom->block_count - start_block;
+    const bool warm = bloom->ready && bloom->ready[start_block] && q->bloom_count > 0;
+    const u32 batch = rem < (warm ? 16384u : 256u) ? rem : (warm ? 16384u : 256u);
+    const u32 step = warm ? 32u : 1u;
+    const u32 units = (batch + step - 1) / step;
+    u32 nw = job_threads(SCAN_MAX_THREADS);
+    if (nw > units) nw = units;
+    if (!nw) nw = 1;
+
+    std::atomic<u32> next{ 0 };
+    const f64 deadline = timer_now() + SLICE;
+    ListingWave waves[SCAN_MAX_THREADS];
+    Job jobs[SCAN_MAX_THREADS];
+    const u8* bchunks = sc->has_byte_chunks ? sc->byte_chunks.data : nullptr;
+    for (u32 t = 0; t < nw; ++t)
+        waves[t] = { lix, q, bloom, bchunks, start_block, batch, step, hit_cap, deadline, &next, &sc->workers[t] };
+    for (u32 t = 1; t < nw; ++t) job_start(&jobs[t], listing_wave_worker, &waves[t]);
+    listing_wave_worker(&waves[0]);
+    for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);
+
+    collect_worker_hits(sc, nw, hit_cap);
+    const u32 done = next.load(std::memory_order_relaxed);
+    return done < batch ? done : batch;
+}
+
+// ---- parallel wave: listing refine ----------------------------------------------------------------------------
+
+namespace {
+struct RefineWave {
+    const ListingIndex* lix;
+    const FindQuery* q;
+    const FindHit* from;
+    u32 start;
+    u32 count;
+    u32 hit_cap;
+    f64 deadline;
+    std::atomic<u32>* next;
+    WorkerBuf* buf;
+};
+}  // namespace
+
+static void refine_wave_worker(void* arg) {
+    RefineWave* w = (RefineWave*)arg;
+    WorkerBuf* wb = w->buf;
+    wb->hits.count = 0;
+    wb->more = 0;
+    if (!wb->str_buf) wb->str_buf = (char*)malloc(STR_TEXT);
+    ListingIndex local = *w->lix;
+    local.cache = nullptr;
+    local.stamp = 0;
+    LsLineText t;
+    constexpr u32 STEP = 64;
+    for (;;) {
+        if (ui_db_wanted() || timer_now() > w->deadline) break;
+        const u32 lo = w->next->fetch_add(STEP, std::memory_order_relaxed);
+        if (lo >= w->count) break;
+        const u32 hi = w->count - lo < STEP ? w->count : lo + STEP;
+        for (u32 i = lo; i < hi; ++i) {
+            const FindHit& h = w->from[w->start + i];
+            if (match_line(&local, w->q, h.ln, w->q->byte_count != 0, nullptr, &t, wb->str_buf)) {
+                if (wb->hits.count < w->hit_cap) vec_push(&wb->hits, h);
+                else ++wb->more;
+            }
+        }
+    }
+}
+
+static u32 run_wave_refine(const ListingIndex* lix, const FindQuery* q, const FindHit* from, u32 from_count,
+                           u32 start, WaveScratch* sc, u32 hit_cap) {
+    if (start >= from_count) return 0;
+    const u32 rem = from_count - start;
+    const u32 batch = rem < 4096u ? rem : 4096u;
+    const u32 units = (batch + 63u) / 64u;
+    u32 nw = job_threads(SCAN_MAX_THREADS);
+    if (nw > units) nw = units;
+    if (!nw) nw = 1;
+
+    std::atomic<u32> next{ 0 };
+    const f64 deadline = timer_now() + SLICE;
+    RefineWave waves[SCAN_MAX_THREADS];
+    Job jobs[SCAN_MAX_THREADS];
+    for (u32 t = 0; t < nw; ++t)
+        waves[t] = { lix, q, from, start, batch, hit_cap, deadline, &next, &sc->workers[t] };
+    for (u32 t = 1; t < nw; ++t) job_start(&jobs[t], refine_wave_worker, &waves[t]);
+    refine_wave_worker(&waves[0]);
+    for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);
+
+    collect_worker_hits(sc, nw, hit_cap);
+    const u32 done = next.load(std::memory_order_relaxed);
+    return done < batch ? done : batch;
+}
+
+// ---- parallel wave: C code scan -------------------------------------------------------------------------------
+
+namespace {
+struct CWave {
+    const DcPoolStore* st;
+    const Analysis* an;
+    const FindQuery* q;
+    const u32* funcs;
+    u32 count;
+    u32 step;
+    std::atomic<u32>* next;
+    WorkerBuf* buf;
+};
+}  // namespace
+
+static void c_wave_worker(void* arg) {
+    CWave* w = (CWave*)arg;
+    WorkerBuf* wb = w->buf;
+    wb->hits.count = 0;
+    wb->more = 0;
+    for (;;) {
+        const u32 lo = w->next->fetch_add(w->step, std::memory_order_relaxed);
+        if (lo >= w->count) break;
+        const u32 hi = w->count - lo < w->step ? w->count : lo + w->step;
+        for (u32 idx = lo; idx < hi; ++idx) {
+            const u32 f = w->funcs[idx];
+            const DcPoolLine* ln = nullptr;
+            const char* text = nullptr;
+            u32 line_count = 0;
+            if (!decomp_pool_store_text(w->st, f, &ln, &line_count, &text, nullptr) || !line_count) continue;
+            if (!vec_reserve(&wb->line_hits, line_count)) continue;
+            const u32 text_len = ln[line_count].off;
+            const u32 nh = find_in_lines(w->q, text, text_len, ln, sizeof(DcPoolLine), line_count, wb->line_hits.data, line_count);
+            if (!nh) continue;
+            const Rva start = w->an->funcs[f].start;
+            for (u32 k = 0; k < nh; ++k) {
+                const u32 li = wb->line_hits.data[k];
+                if (wb->hits.count < FIND_HITS_MAX)
+                    vec_push(&wb->hits, FindHit{ f, li, ln[li].lo != RVA_NONE ? ln[li].lo : start, {} });
+                else
+                    ++wb->more;
+            }
+        }
+    }
+}
+
+static u32 run_wave_c(const DcPoolStore* st, const Analysis* an, const FindQuery* q, u32 start_pos, WaveScratch* sc) {
+    u32 norder = 0;
+    const u32* order = decomp_pool_store_order(st, &norder);
+    if (start_pos >= norder) return 0;
+    const u32 rem = norder - start_pos;
+    const u32 batch = rem < C_WAVE_FUNCS ? rem : C_WAVE_FUNCS;
+
+    // Deduplicate and sort function ids for this wave (also prepares O(N) merge on commit).
+    sc->funcs.count = 0;
+    if (!vec_reserve(&sc->funcs, batch) || !vec_reserve(&sc->funcs_tmp, batch)) return 0;
+    memcpy(sc->funcs.data, order + start_pos, (size_t)batch * sizeof(u32));
+    sc->funcs.count = batch;
+    radix_sort_u32(sc->funcs.data, sc->funcs_tmp.data, sc->funcs.count);
+    u32 uniq = 0;
+    for (u32 i = 0; i < sc->funcs.count; ++i)
+        if (!uniq || sc->funcs.data[i] != sc->funcs.data[uniq - 1]) sc->funcs.data[uniq++] = sc->funcs.data[i];
+    sc->funcs.count = uniq;
+
+    const u32 step = uniq >= 64 ? 8u : 1u;
+    const u32 units = (uniq + step - 1) / step;
+    u32 nw = job_threads(SCAN_MAX_THREADS);
+    if (nw > units) nw = units;
+    if (!nw) nw = 1;
+
+    std::atomic<u32> next{ 0 };
+    CWave waves[SCAN_MAX_THREADS];
+    Job jobs[SCAN_MAX_THREADS];
+    for (u32 t = 0; t < nw; ++t) waves[t] = { st, an, q, sc->funcs.data, uniq, step, &next, &sc->workers[t] };
+    for (u32 t = 1; t < nw; ++t) job_start(&jobs[t], c_wave_worker, &waves[t]);
+    c_wave_worker(&waves[0]);
+    for (u32 t = 1; t < nw; ++t) job_wait(&jobs[t]);
+
+    collect_worker_hits(sc, nw, FIND_HITS_MAX);
+    return batch;
+}
+
+// ---- commits (under exclusive DB lock) ------------------------------------------------------------------------
+
+static void append_listing_hits(Scan& j, const WaveScratch& sc) {
+    Vec<FindHit>* v = j.quiet ? &j.next : &j.hits;
+    u32* more = j.quiet ? &j.next_more : &j.more;
+    *more += sc.wave_more;
+    const u32 room = v->count < FIND_HITS_MAX ? FIND_HITS_MAX - v->count : 0;
+    const u32 take = sc.hits.count < room ? sc.hits.count : room;
+    if (take && vec_reserve(v, v->count + take)) {
+        memcpy(v->data + v->count, sc.hits.data, (size_t)take * sizeof(FindHit));
+        v->count += take;
+    }
+    if (sc.hits.count > take) *more += sc.hits.count - take;
+}
+
+static void finish_listing_scan(Scan& j) {
     j.done = true;
     vec_free(&j.from);
     if (!j.quiet) return;
@@ -123,46 +554,73 @@ static void scan_listing(f64 until) {
     j.quiet = false;
 }
 
-// The hits of one function replace the ones it had (it may have been decompiled again).
-static void scan_func(const DcPoolStore* st, u32 f, Vec<FindHit>* found) {
+static void commit_wave_listing(u32 advanced, const WaveScratch& sc) {
     Scan& j = s_scan;
-    const u32 a = lower_bound(j.hits, FindHit{ f, 0, 0, {} });
-    u32 b = a;
-    while (b < j.hits.count && j.hits.data[b].func == f) ++b;
-    found->count = 0;
-    const DcPoolLine* ln = nullptr;
-    const char* text = nullptr;
-    u32 line_count = 0;
-    if (decomp_pool_store_text(st, f, &ln, &line_count, &text, nullptr)) {
-        const Rva start = j.an->funcs[f].start;
-        for (u32 i = 0; i < line_count; ++i)
-            if (find_in_line(&j.q, text + ln[i].off, ln[i + 1].off - ln[i].off))
-                vec_push(found, FindHit{ f, i, ln[i].lo != RVA_NONE ? ln[i].lo : start, {} });
+    append_listing_hits(j, sc);
+    j.block_pos += advanced;
+    const u32 cpb = s_bloom.chunks_per_block ? s_bloom.chunks_per_block : 1;
+    const u32 next_chunk = j.block_pos * cpb;
+    if (j.block_pos >= s_bloom.block_count || next_chunk >= j.chunk_count) {
+        j.pos = j.line_count;
+        finish_listing_scan(j);
+    } else {
+        j.pos = j.lix->chunks[next_chunk].first_line;
     }
-    u32 n = found->count;
-    const u32 rest = j.hits.count - (b - a);
-    if (rest + n > FIND_HITS_MAX) {
-        j.more += rest + n - FIND_HITS_MAX;
-        n = FIND_HITS_MAX - rest;
-    }
-    if (!vec_reserve(&j.hits, rest + n)) return;
-    memmove(j.hits.data + a + n, j.hits.data + b, (size_t)(j.hits.count - b) * sizeof(FindHit));
-    if (n) memcpy(j.hits.data + a, found->data, n * sizeof(FindHit));
-    j.hits.count = rest + n;
 }
 
-static void scan_c(DcPoolStore* st, f64 until, Vec<FindHit>* found) {
+static void commit_wave_refine(u32 advanced, const WaveScratch& sc) {
     Scan& j = s_scan;
-    if (decomp_pool_store_sync(st, until)) return;
-    if (!j.active) { j.done = true; return; }
+    append_listing_hits(j, sc);
+    j.pos += advanced;
+    if (j.pos >= j.from.count) finish_listing_scan(j);
+}
+
+// Linear O(old + new) merge: drops old hits belonging to functions in sorted `sc.funcs` and merges `sc.hits`.
+static void commit_wave_c(const DcPoolStore* st, u32 advanced, WaveScratch* sc) {
+    Scan& j = s_scan;
+    j.pos += advanced;
+    j.more += sc->wave_more;
+    if (sc->funcs.count) {
+        const u32 old_n = j.hits.count;
+        const u32 new_n = sc->hits.count;
+        const u32 cap = old_n + new_n < FIND_HITS_MAX ? old_n + new_n : FIND_HITS_MAX;
+        sc->merged.count = 0;
+        if (vec_reserve(&sc->merged, cap)) {
+            u32 oi = 0, ni = 0, fi = 0;
+            const FindHit* old_d = j.hits.data;
+            const FindHit* new_d = sc->hits.data;
+            const u32* fn = sc->funcs.data;
+            const u32 nf = sc->funcs.count;
+            auto skip_replaced = [&]() {
+                while (oi < old_n) {
+                    const u32 f = old_d[oi].func;
+                    while (fi < nf && fn[fi] < f) ++fi;
+                    if (fi < nf && fn[fi] == f) ++oi;
+                    else break;
+                }
+            };
+            skip_replaced();
+            while (oi < old_n || ni < new_n) {
+                const bool take_new = oi >= old_n || (ni < new_n && hit_before(new_d[ni], old_d[oi]));
+                const FindHit h = take_new ? new_d[ni++] : old_d[oi++];
+                if (!take_new) skip_replaced();
+                if (sc->merged.count < FIND_HITS_MAX) sc->merged.data[sc->merged.count++] = h;
+                else ++j.more;
+            }
+            const Vec<FindHit> swap = j.hits;
+            j.hits = sc->merged;
+            sc->merged = swap;
+        }
+    }
     u32 norder = 0;
-    const u32* order = decomp_pool_store_order(st, &norder);
-    while (j.pos < norder && timer_now() < until) scan_func(st, order[j.pos++], found);
+    decomp_pool_store_order(st, &norder);
     j.done = j.pos >= norder && !decomp_pool_store_sync_pending(st);
 }
 
+// ---- coordinator thread ---------------------------------------------------------------------------------------
+
 static DWORD WINAPI scan_thread(void*) {
-    Vec<FindHit> found = {};
+    WaveScratch sc = {};
     ui_db_lock_bg();
     while (!s_quit) {
         Scan& j = s_scan;
@@ -173,15 +631,73 @@ static DWORD WINAPI scan_thread(void*) {
         const bool more_c = j.active && j.c && st && s_c_an == j.an && j.pos < norder;
         const bool work = s_open && (sync || more_c || (j.active && !j.done && (j.c ? st != nullptr && s_c_an == j.an : listing_current(j))));
         if (!work) { decomp_pool_wait_cv(100); continue; }        // 100 ms: the listing catches up on the UI thread
-        const f64 until = timer_now() + SLICE;
-        if (j.c || !j.active) scan_c(st, until, &found);
-        else scan_listing(until);
+
+        if (sync) {
+            if (decomp_pool_store_sync(st, timer_now() + SLICE)) {
+                ui_db_unlock_bg();
+                Sleep(0);
+                ui_db_lock_bg();
+                continue;
+            }
+            if (!j.active) { j.done = true; continue; }
+            if (j.c) decomp_pool_store_order(st, &norder);
+        }
+
+        if (j.c) {
+            if (!j.active || !st || s_c_an != j.an) continue;
+            if (j.pos >= norder) { j.done = !decomp_pool_store_sync_pending(st); continue; }
+        } else {
+            if (!j.active || j.done || !listing_current(j)) continue;
+            if (!j.refine) {
+                bloom_ensure(&s_bloom, j.an, j.ses->lix, j.db_version);
+                if (!s_bloom.block_count) { j.pos = j.line_count; finish_listing_scan(j); continue; }
+            }
+        }
+
+        // Snapshot wave inputs under exclusive lock, then run parallel workers under a single shared reader lock.
+        const u32 gen = s_scan_gen;
+        const bool is_c = j.c;
+        const bool is_refine = !is_c && j.refine;
+        const FindQuery q = j.q;
+        const Analysis* an = j.an;
+        const ListingIndex lix_copy = !is_c ? *j.ses->lix : ListingIndex{};
+        const u32 start_pos = is_c ? j.pos : is_refine ? j.pos : j.block_pos;
+        const Vec<FindHit>* target = j.quiet ? &j.next : &j.hits;
+        const u32 hit_cap = is_c ? FIND_HITS_MAX : (target->count < FIND_HITS_MAX ? FIND_HITS_MAX - target->count : 0);
+
         ui_db_unlock_bg();
-        Sleep(0);
+        ui_db_lock_shared();
+
+        bool valid = !s_quit && s_open && s_scan_gen == gen && s_scan.active;
+        if (valid && !is_c) valid = listing_current(s_scan);
+        if (valid && is_c) valid = s_c_an == an && decomp_pool_store_of(an) == st;
+
+        u32 advanced = 0;
+        sc.hits.count = 0;
+        sc.funcs.count = 0;
+        sc.wave_more = 0;
+        if (valid) {
+            if (is_c) advanced = run_wave_c(st, an, &q, start_pos, &sc);
+            else if (is_refine) advanced = run_wave_refine(&lix_copy, &q, s_scan.from.data, s_scan.from.count, start_pos, &sc, hit_cap);
+            else advanced = run_wave_listing(&lix_copy, &q, &s_bloom, &sc, start_pos, hit_cap, gen);
+        }
+
+        ui_db_unlock_shared();
         ui_db_lock_bg();
+
+        if (!s_quit && valid && s_scan_gen == gen && s_scan.active && (is_c ? s_c_an == an : listing_current(s_scan))) {
+            if (is_c) commit_wave_c(st, advanced, &sc);
+            else if (is_refine) commit_wave_refine(advanced, sc);
+            else commit_wave_listing(advanced, sc);
+        }
+        if (ui_db_wanted()) {
+            ui_db_unlock_bg();
+            Sleep(0);
+            ui_db_lock_bg();
+        }
     }
     ui_db_unlock_bg();
-    vec_free(&found);
+    wave_scratch_free(&sc);
     return 0;
 }
 
@@ -189,8 +705,6 @@ static DWORD WINAPI scan_thread(void*) {
 
 static void start() {
     if (s_started) return;
-    s_cache = (ListingCacheEntry*)malloc(LISTING_CACHE * sizeof(ListingCacheEntry));
-    if (!s_cache) return;
     s_started = true;
     s_quit = false;
     s_scan_thread = CreateThread(nullptr, 0, scan_thread, nullptr, 0, nullptr);
@@ -198,14 +712,11 @@ static void start() {
 }
 
 static void scan_clear() {
+    ++s_scan_gen;
     vec_free(&s_scan.hits);
     vec_free(&s_scan.next);
     vec_free(&s_scan.from);
     s_scan = {};
-}
-
-static void cache_reset() {
-    for (u32 i = 0; i < LISTING_CACHE; ++i) { s_cache[i].chunk = NONE; s_cache[i].stamp = 0; }
 }
 
 // Every hit of `q` is a hit of the finished search: typing on only filters.
@@ -258,7 +769,9 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
         if (st) decomp_pool_store_reset_order(st);      // scan every already-decompiled function once
     }
     if (any && !c && s->lix->db_version == s->db.version && (!same || !listing_current(j))) {
+        db_types_warm(&s->db);
         if (same) {                         // the listing changed: again, keeping the old hits meanwhile
+            ++s_scan_gen;
             j.quiet = j.quiet || j.done || j.hits.count != 0;
             j.next.count = 0;
             j.next_more = 0;
@@ -267,11 +780,12 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
         }
         j.lix = s->lix;
         j.chunks = s->lix->chunks;
+        j.chunk_count = s->lix->chunk_count;
         j.line_count = s->lix->line_count;
         j.db_version = s->db.version;
+        j.block_pos = 0;
         j.pos = 0;
         j.done = false;
-        cache_reset();
         wake = true;
     }
     if (wake || !same) decomp_pool_wake();
@@ -280,6 +794,7 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
 void find_stop() {
     s_open = false;
     s_c_an = nullptr;
+    ++s_scan_gen;
     decomp_pool_set_find(nullptr, false, RVA_NONE);
     decomp_pool_wake();
 }
@@ -347,6 +862,7 @@ void find_before_free(const Analysis* a) {
     const bool held = ui_db_held();
     if (!held) ui_db_lock();
     if (s_scan.an == a) scan_clear();
+    if (s_bloom.an == a) bloom_free(&s_bloom);
     if (s_c_an == a) s_c_an = nullptr;
     if (s_find_ses && s_find_ses->an == a) s_find_ses = nullptr;
     decomp_pool_wake();
@@ -361,14 +877,14 @@ void find_shutdown() {
     s_open = false;
     s_c_an = nullptr;
     s_find_ses = nullptr;
+    ++s_scan_gen;
     decomp_pool_set_find(nullptr, false, RVA_NONE);
     decomp_pool_wake();
     ui_db_unlock();
     WaitForSingleObject(s_scan_thread, INFINITE);
     CloseHandle(s_scan_thread);
     scan_clear();
-    free(s_cache);
-    s_cache = nullptr;
+    bloom_free(&s_bloom);
     s_started = false;
     if (held) ui_db_lock();
 }

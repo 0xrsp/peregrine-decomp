@@ -194,11 +194,11 @@ static bool item_expanded(const ListingIndex* ix, Rva r) {
 
 // db_data_lines of the typed item at r, cached for the last item (formatting asks once per field line).
 static const DataLine* typed_lines(const ListingIndex* ix, Rva r, u32* count) {
-    static DataLine lines[LISTING_FIELD_LINES + 1];
-    static const Database* c_db;
-    static const Analysis* c_an;
-    static u32 c_ver, c_n;
-    static Rva c_rva = RVA_NONE;
+    static thread_local DataLine lines[LISTING_FIELD_LINES + 1];
+    static thread_local const Database* c_db;
+    static thread_local const Analysis* c_an;
+    static thread_local u32 c_ver, c_n;
+    static thread_local Rva c_rva = RVA_NONE;
     if (!ix->db) { *count = 0; return lines; }
     if (c_db != ix->db || c_an != ix->an || c_ver != ix->db->version || c_rva != r) {
         const u32 n = db_data_lines((Database*)ix->db, ix->an, r, lines, LISTING_FIELD_LINES + 1);
@@ -266,7 +266,7 @@ static u32 item_lines(const Walker* w, const ListingRange* rg, Rva r, Item it, L
         if (ends_flow(a->insns[w->insn].flow)) emit(LK_BLANK, 1);
     }
     if (it.kind == LK_TYPED && item_expanded(w->ix, r)) {      // its fields
-        static DataLine one[1];
+        DataLine one[1];
         const u32 nf = db_data_lines((Database*)db, a, r, one, 0);
         for (u32 i = 1; i < nf && i <= LISTING_FIELD_LINES; ++i) {
             if (out) out[n] = { r, it.size, LK_FIELD, 0, (u16)i };
@@ -701,13 +701,8 @@ bool listing_recount(ListingIndex* ix, bool full) {
 
 // ---- lookups ---------------------------------------------------------------------------------------
 
-static ListingCacheEntry* chunk_lines(ListingIndex* ix, u32 c) {
-    ListingCacheEntry* victim = &ix->cache[0];
-    for (u32 i = 0; i < LISTING_CACHE; ++i) {
-        ListingCacheEntry* e = &ix->cache[i];
-        if (e->chunk == c) { e->stamp = ++ix->stamp; return e; }
-        if (victim->chunk != NONE && (e->chunk == NONE || e->stamp < victim->stamp)) victim = e;
-    }
+u32 listing_chunk_fill(const ListingIndex* ix, u32 c, LsLine* out) {
+    if (c >= ix->chunk_count) return 0;
     const ListingChunk& ch = ix->chunks[c];
     const ListingRange& rg = ix->ranges[ch.range];
     Walker w;
@@ -717,10 +712,21 @@ static ListingCacheEntry* chunk_lines(ListingIndex* ix, u32 c) {
     for (Rva r = ch.start; n < ch.line_count && r < rg.end;) {
         const Item it = next_item(&w, &rg, r);
         const u32 k = item_lines(&w, &rg, r, it, tmp);
-        for (u32 i = 0; i < k && n < ch.line_count; ++i) victim->lines[n++] = tmp[i];
+        for (u32 i = 0; i < k && n < ch.line_count; ++i) out[n++] = tmp[i];
         r += it.size;
     }
-    while (n < ch.line_count) victim->lines[n++] = { ch.start, 0, LK_BLANK, 0, 0 };     // never: the walk is deterministic
+    while (n < ch.line_count) out[n++] = { ch.start, 0, LK_BLANK, 0, 0 };     // never: the walk is deterministic
+    return n;
+}
+
+static ListingCacheEntry* chunk_lines(ListingIndex* ix, u32 c) {
+    ListingCacheEntry* victim = &ix->cache[0];
+    for (u32 i = 0; i < LISTING_CACHE; ++i) {
+        ListingCacheEntry* e = &ix->cache[i];
+        if (e->chunk == c) { e->stamp = ++ix->stamp; return e; }
+        if (victim->chunk != NONE && (e->chunk == NONE || e->stamp < victim->stamp)) victim = e;
+    }
+    listing_chunk_fill(ix, c, victim->lines);
     victim->chunk = c;
     victim->stamp = ++ix->stamp;
     return victim;
@@ -1076,6 +1082,8 @@ u8 listing_reg_family(const char* s, u32 len) {
 
 // ---- formatting ------------------------------------------------------------------------------------
 
+static constexpr char HEX_UPPER[16] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F' };
+
 static void put(LsLineText* t, const char* s, u32 n, u8 kind, Rva ref = RVA_NONE, u8 family = 0) {
     if (t->len + 1 >= LINE_TEXT_MAX) return;
     if (n > LINE_TEXT_MAX - 1 - t->len) n = LINE_TEXT_MAX - 1 - t->len;
@@ -1084,6 +1092,28 @@ static void put(LsLineText* t, const char* s, u32 n, u8 kind, Rva ref = RVA_NONE
     if (kind != 0xFF && t->tok_count < LINE_TOKS_MAX) t->toks[t->tok_count++] = { (u16)t->len, (u16)n, kind, family, 0xFF, 0, ref };
     t->len += n;
     t->text[t->len] = 0;
+}
+
+static void put_hex_padded(LsLineText* t, u64 v, u32 digits, u8 kind, Rva ref = RVA_NONE) {
+    char buf[20];
+    u32 n = 0;
+    u64 x = v;
+    do { buf[n++] = HEX_UPPER[x & 15]; x >>= 4; } while (x && n < 16);
+    while (n < digits && n < 16) buf[n++] = '0';
+    for (u32 i = 0; i < n / 2; ++i) { const char c = buf[i]; buf[i] = buf[n - 1 - i]; buf[n - 1 - i] = c; }
+    put(t, buf, n, kind, ref);
+}
+
+static void put_hex_0x(LsLineText* t, u64 v, u32 min_digits, u8 kind, Rva ref = RVA_NONE) {
+    char buf[22];
+    buf[0] = '0';
+    buf[1] = 'x';
+    u32 n = 0;
+    u64 x = v;
+    do { buf[2 + n++] = HEX_UPPER[x & 15]; x >>= 4; } while (x && n < 16);
+    while (n < min_digits && n < 16) buf[2 + n++] = '0';
+    for (u32 i = 0; i < n / 2; ++i) { const char c = buf[2 + i]; buf[2 + i] = buf[2 + n - 1 - i]; buf[2 + n - 1 - i] = c; }
+    put(t, buf, 2 + n, kind, ref);
 }
 
 static void putf(LsLineText* t, u8 kind, Rva ref, const char* fmt, ...) {
@@ -1099,6 +1129,10 @@ static void pad_to(LsLineText* t, u32 col) {
     if (t->len >= col) col = t->len + 1;
     while (t->len < col && t->len + 1 < LINE_TEXT_MAX) t->text[t->len++] = ' ';
     t->text[t->len] = 0;
+}
+
+static void put_sp(LsLineText* t) {
+    if (t->len + 1 < LINE_TEXT_MAX) { t->text[t->len++] = ' '; t->text[t->len] = 0; }
 }
 
 static constexpr u8 RAW = 0xFF;      // text without a token (spaces)
@@ -1277,17 +1311,22 @@ static void put_type(LsLineText* t, const char* s) {
     put(t, buf, n, LT_KEYWORD);
 }
 
-static void put_addr(LsLineText* t, const ListingIndex* ix, Rva rva, bool patched = false) {
-    putf(t, patched ? LT_PATCH : LT_ADDR, RVA_NONE, "%0*llX", (int)ix->addr_digits, (unsigned long long)(ix->an->prog->img.base + rva));
+static void put_addr(LsLineText* t, const ListingIndex* ix, Rva rva, bool patched = false, bool raw = false) {
+    put_hex_padded(t, ix->an->prog->img.base + rva, ix->addr_digits, raw ? RAW : (patched ? LT_PATCH : LT_ADDR));
 }
 
-static void put_bytes(LsLineText* t, const Image* img, Rva rva, u32 size, bool patched) {
+static void put_bytes(LsLineText* t, const Image* img, Rva rva, u32 size, bool patched, bool raw = false) {
     char buf[32];
     u32 n = 0;
     const u32 shown = size < BYTES_SHOWN ? size : BYTES_SHOWN;
-    for (u32 i = 0; i < shown && rva + i < img->mem_size; ++i) n += (u32)snprintf(buf + n, sizeof(buf) - n, i ? " %02X" : "%02X", img->mem[rva + i]);
+    for (u32 i = 0; i < shown && rva + i < img->mem_size; ++i) {
+        if (i) buf[n++] = ' ';
+        const u8 b = img->mem[rva + i];
+        buf[n++] = HEX_UPPER[b >> 4];
+        buf[n++] = HEX_UPPER[b & 15];
+    }
     if (size > BYTES_SHOWN && n < sizeof(buf) - 1) buf[n++] = '+';
-    if (n) put(t, buf, n, patched ? LT_PATCH : LT_BYTES);
+    if (n) put(t, buf, n, raw ? RAW : (patched ? LT_PATCH : LT_BYTES));
 }
 
 static const char* xref_word(u8 kind) {
@@ -1331,28 +1370,31 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
     const Program* p = a->prog;
     const Image* img = &p->img;
     const Rva r = line->rva;
+    const bool raw = fmt->search_text;
     const u32 bytes_w = fmt->show_bytes ? BYTES_SHOWN * 3 + 2 : 0;
     t->body_col = ix->addr_digits + 2 + bytes_w;
     const u32 item_col = t->body_col + 4;
     const u32 comment_col = item_col + 40;
+    auto pad = [&](u32 col) { if (raw) put_sp(t); else pad_to(t, col); };
+    auto tok = [&](u8 k) -> u8 { return raw ? RAW : k; };
     char name[256], buf[512];
 
     if (line->kind == LK_BLANK) return;
     if (line->kind == LK_RULE) {     // drawn as a rule by the view; text for copies
-        pad_to(t, t->body_col);
-        put(t, "; ---------------------------------------------------------------", 65, LT_COMMENT);
+        pad(t->body_col);
+        put(t, "; ---------------------------------------------------------------", 65, tok(LT_COMMENT));
         return;
     }
-    const bool patched = lk_is_item(line->kind) && item_patched(ix, r, line->size);
-    put_addr(t, ix, r, patched);
+    const bool patched = !raw && lk_is_item(line->kind) && item_patched(ix, r, line->size);
+    put_addr(t, ix, r, patched, raw);
     switch (line->kind) {
         case LK_SEGMENT: {
             const Segment* s = image_segment_at(img, r);
-            pad_to(t, t->body_col);
-            put(t, "; segment ", 10, LT_COMMENT);
+            pad(t->body_col);
+            put(t, "; segment ", 10, tok(LT_COMMENT));
             if (s) {
-                put(t, seg_display_name(s), (u32)strlen(seg_display_name(s)), LT_SEGMENT, r);
-                putf(t, LT_COMMENT, RVA_NONE, "  %llX-%llX  size 0x%X  %c%c%c%s", (unsigned long long)(img->base + s->rva),
+                put(t, seg_display_name(s), (u32)strlen(seg_display_name(s)), tok(LT_SEGMENT), r);
+                putf(t, tok(LT_COMMENT), RVA_NONE, "  %llX-%llX  size 0x%X  %c%c%c%s", (unsigned long long)(img->base + s->rva),
                      (unsigned long long)(img->base + s->rva + s->vsize), s->vsize, (s->flags & SEG_READ) ? 'r' : '-',
                      (s->flags & SEG_WRITE) ? 'w' : '-', (s->flags & SEG_EXEC) ? 'x' : '-',
                      s->file_size < s->vsize ? (s->file_size ? "  (partly uninitialized)" : "  (uninitialized)") : "");
@@ -1360,26 +1402,29 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             return;
         }
         case LK_LABEL: {
-            pad_to(t, t->body_col);
+            pad(t->body_col);
             const char* n = listing_name_at(ix, r, name, sizeof(name));
             if (!n) { snprintf(name, sizeof(name), "loc_%llX", (unsigned long long)(img->base + r)); n = name; }
             const bool func = (a->bytes[r] & BF_FUNC_START) != 0;
-            const Symbol* sym = program_symbol_at(p, r);
-            const u8 kind = func ? LT_FUNC : sym && sym->kind == SYM_IMPORT ? LT_IMPORT : sym ? LT_FUNC
-                          : ix->db && db_user_name(ix->db, r) ? LT_FUNC : LT_LABEL;
+            u8 kind = RAW;
+            if (!raw) {
+                const Symbol* sym = program_symbol_at(p, r);
+                kind = func ? LT_FUNC : sym && sym->kind == SYM_IMPORT ? LT_IMPORT : sym ? LT_FUNC
+                     : ix->db && db_user_name(ix->db, r) ? LT_FUNC : LT_LABEL;
+            }
             put(t, n, (u32)strlen(n), kind, r);
-            put(t, ":", 1, LT_PUNCT);
+            put(t, ":", 1, tok(LT_PUNCT));
             u32 first;
             const u32 nx = an_xrefs_to(a, r, &first);
             const u32 f = func ? an_func_at(a, r) : NONE;
             const u32 label_comment = t->len + 4 > item_col + 20 ? t->len + 4 : item_col + 20;
             if (f != NONE) {
-                pad_to(t, label_comment);
-                putf(t, LT_COMMENT, RVA_NONE, "; function, 0x%X bytes, %u xref%s%s%s", a->funcs[f].end - a->funcs[f].start, nx, nx == 1 ? "" : "s",
+                pad(label_comment);
+                putf(t, tok(LT_COMMENT), RVA_NONE, "; function, 0x%X bytes, %u xref%s%s%s", a->funcs[f].end - a->funcs[f].start, nx, nx == 1 ? "" : "s",
                      (a->funcs[f].flags & FN_NORETURN) ? ", noreturn" : "", (a->funcs[f].flags & FN_THUNK) ? ", thunk" : "");
             } else if (nx) {
-                pad_to(t, label_comment);
-                putf(t, LT_COMMENT, RVA_NONE, "; %u xref%s", nx, nx == 1 ? "" : "s");
+                pad(label_comment);
+                putf(t, tok(LT_COMMENT), RVA_NONE, "; %u xref%s", nx, nx == 1 ? "" : "s");
             }
             return;
         }
@@ -1388,9 +1433,15 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             const u32 nx = an_xrefs_to(a, r, &first);
             if (line->sub >= nx) return;
             const Xref& x = a->xrefs[first + line->sub];
-            pad_to(t, item_col);
-            put(t, "; xref ", 7, LT_COMMENT);
-            putf(t, LT_KEYWORD, RVA_NONE, "%-6s ", xref_word(x.kind));
+            pad(item_col);
+            put(t, "; xref ", 7, tok(LT_COMMENT));
+            if (raw) {
+                const char* w = xref_word(x.kind);
+                put(t, w, (u32)strlen(w), RAW);
+                put_sp(t);
+            } else {
+                putf(t, LT_KEYWORD, RVA_NONE, "%-6s ", xref_word(x.kind));
+            }
             put_location(t, ix, x.from);
             return;
         }
@@ -1405,11 +1456,11 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             const char* e = strchr(c, '\n');
             u32 len = e ? (u32)(e - c) : (u32)strlen(c);
             if (want + 1 == LISTING_COMMENT_LINES && e && e[1]) len = (u32)strlen(c);     // the rest on the last line
-            pad_to(t, (line->sub & 0x80) ? t->body_col : item_col);
-            put(t, "; ", 2, LT_COMMENT);
+            pad((line->sub & 0x80) ? t->body_col : item_col);
+            put(t, "; ", 2, tok(LT_COMMENT));
             for (u32 i = 0; i < len && t->len + 2 < LINE_TEXT_MAX; ++i) {      // newlines folded into the last line
                 const char ch = c[i] == '\n' || c[i] == '\r' ? ' ' : c[i];
-                put(t, &ch, 1, LT_COMMENT);
+                put(t, &ch, 1, tok(LT_COMMENT));
             }
             return;
         }
@@ -1420,25 +1471,25 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             const OverlapInsn& ov = a->overlaps[first + line->field];
             t->len = 0;
             t->tok_count = 0;
-            put_addr(t, ix, ov.rva);
+            put_addr(t, ix, ov.rva, false, raw);
             if (fmt->show_bytes) {
-                pad_to(t, ix->addr_digits + 2);
-                put_bytes(t, img, ov.rva, ov.len, false);
+                pad(ix->addr_digits + 2);
+                put_bytes(t, img, ov.rva, ov.len, false, raw);
             }
-            pad_to(t, t->body_col + 2);
-            put(t, "~", 1, LT_COMMENT);
-            pad_to(t, item_col);
+            pad(t->body_col + 2);
+            put(t, "~", 1, tok(LT_COMMENT));
+            pad(item_col);
             an_format_insn(a, ov.rva, buf, sizeof(buf));
             const char* sp = strchr(buf, ' ');
             const u32 mn = sp ? (u32)(sp - buf) : (u32)strlen(buf);
-            put(t, buf, mn, LT_COMMENT);
+            put(t, buf, mn, tok(LT_COMMENT));
             if (sp) {
                 while (*sp == ' ') ++sp;
-                pad_to(t, item_col + 8);
-                put(t, sp, (u32)strlen(sp), LT_COMMENT, ov.target);
+                pad(item_col + 8);
+                put(t, sp, (u32)strlen(sp), tok(LT_COMMENT), ov.target);
             }
-            pad_to(t, comment_col);
-            putf(t, LT_COMMENT, RVA_NONE, "; overlapping, inside %llX", (unsigned long long)(img->base + ov.overlapped));
+            pad(comment_col);
+            putf(t, tok(LT_COMMENT), RVA_NONE, "; overlapping, inside %llX", (unsigned long long)(img->base + ov.overlapped));
             return;
         }
         case LK_FIELD: {
@@ -1448,27 +1499,27 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             const DataLine& f = fields[line->field];
             t->len = 0;
             t->tok_count = 0;
-            put_addr(t, ix, f.rva);
+            put_addr(t, ix, f.rva, false, raw);
             if (fmt->show_bytes && f.value[0]) {
-                pad_to(t, ix->addr_digits + 2);
-                put_bytes(t, img, f.rva, f.size, false);
+                pad(ix->addr_digits + 2);
+                put_bytes(t, img, f.rva, f.size, false, raw);
             }
-            pad_to(t, item_col + 2 * f.depth);
-            if (f.name[0]) put(t, f.name, (u32)strlen(f.name), LT_LABEL);
-            pad_to(t, item_col + 24);
+            pad(item_col + 2 * f.depth);
+            if (f.name[0]) put(t, f.name, (u32)strlen(f.name), tok(LT_LABEL));
+            pad(item_col + 24);
             put_type(t, f.type);
             if (f.value[0]) {
-                pad_to(t, comment_col);
-                put(t, "= ", 2, LT_PUNCT);
-                put(t, f.value, (u32)strlen(f.value), f.value[0] == '"' ? LT_STRING : LT_NUM);
+                pad(comment_col);
+                put(t, "= ", 2, tok(LT_PUNCT));
+                put(t, f.value, (u32)strlen(f.value), tok(f.value[0] == '"' ? LT_STRING : LT_NUM));
             }
             return;
         }
         case LK_XREF_MORE: {
             u32 first;
             const u32 nx = an_xrefs_to(a, r, &first);
-            pad_to(t, item_col);
-            putf(t, LT_COMMENT, RVA_NONE, "; ... %u more (Xrefs panel)", nx > LISTING_XREF_LINES ? nx - LISTING_XREF_LINES : 0);
+            pad(item_col);
+            putf(t, tok(LT_COMMENT), RVA_NONE, "; ... %u more (Xrefs panel)", nx > LISTING_XREF_LINES ? nx - LISTING_XREF_LINES : 0);
             return;
         }
         default: break;
@@ -1476,10 +1527,10 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
 
     // Item lines.
     if (fmt->show_bytes && line->kind != LK_UNINIT) {
-        pad_to(t, ix->addr_digits + 2);
-        put_bytes(t, img, r, line->size, patched);
+        pad(ix->addr_digits + 2);
+        put_bytes(t, img, r, line->size, patched, raw);
     }
-    pad_to(t, item_col);
+    pad(item_col);
     const char* dx = ix->ptr_size == 8 ? "dq" : ix->ptr_size == 2 ? "dw" : "dd";
     switch (line->kind) {
         case LK_INSN: {
@@ -1498,28 +1549,34 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
                 x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, an_cs_base(a, r), buf, sizeof(buf),
                               capture_symbolize, &cap);
             }
-            put_insn_text(t, ix, r, fmt, buf, &cap, flow);
+            const Database* db = ix->db;
+            const bool need_tok = !raw || (db && !fmt->no_equates && (
+                (db->tables[UT_EQUATE].count && db_lower_bound(db, UT_EQUATE, r) < db->tables[UT_EQUATE].count &&
+                 db->tables[UT_EQUATE].data[db_lower_bound(db, UT_EQUATE, r)].rva == r) ||
+                db->tables[UT_STACKVAR].count || db->tables[UT_VARNAME].count));
+            if (need_tok) put_insn_text(t, ix, r, fmt, buf, &cap, flow);
+            else put(t, buf, (u32)strlen(buf), RAW);
             const Rva target = i != NONE ? a->insns[i].target : RVA_NONE;
             if (target != RVA_NONE) {
                 const u32 s = an_string_at(a, target);
                 if (s != NONE) {
                     an_string_text(a, s, buf, 100);
-                    pad_to(t, comment_col);
-                    put(t, "; ", 2, LT_COMMENT);
-                    putf(t, LT_STRING, target, "%s\"%s\"", a->strings[s].enc == STR_UTF16 ? "L" : "", buf);
+                    pad(comment_col);
+                    put(t, "; ", 2, tok(LT_COMMENT));
+                    putf(t, tok(LT_STRING), target, "%s\"%s\"", a->strings[s].enc == STR_UTF16 ? "L" : "", buf);
                 }
             }
             break;
         }
         case LK_STRING: {
             const u32 s = an_string_at(a, r);
-            put(t, s != NONE && a->strings[s].enc == STR_UTF16 ? "du" : "db", 2, LT_KEYWORD);
+            put(t, s != NONE && a->strings[s].enc == STR_UTF16 ? "du" : "db", 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
             if (s != NONE) {
                 an_string_text(a, s, buf, 300);
-                putf(t, LT_STRING, RVA_NONE, "\"%s\"", buf);
-                put(t, ", ", 2, LT_PUNCT);
-                put(t, "0", 1, LT_NUM);
+                putf(t, tok(LT_STRING), RVA_NONE, "\"%s\"", buf);
+                put(t, ", ", 2, tok(LT_PUNCT));
+                put(t, "0", 1, tok(LT_NUM));
             }
             break;
         }
@@ -1527,108 +1584,109 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             u64 v = 0;
             image_read_ptr(img, r, &v);
             if (ix->ptr_size == 2) v &= 0xFFFF;
-            put(t, dx, 2, LT_KEYWORD);
+            put(t, dx, 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
             const Rva target = image_rva(img, v);
             const char* n = target != RVA_NONE ? listing_name_at(ix, target, name, sizeof(name)) : nullptr;
             if (n) {
-                put(t, "offset", 6, LT_KEYWORD);
+                put(t, "offset", 6, tok(LT_KEYWORD));
                 put(t, " ", 1, RAW);
-                put(t, n, (u32)strlen(n), name_kind(a, target), target);
+                put(t, n, (u32)strlen(n), raw ? RAW : name_kind(a, target), target);
             } else {
-                putf(t, LT_NUM, target, "0x%llX", (unsigned long long)v);
+                put_hex_0x(t, v, 1, tok(LT_NUM), target);
             }
             break;
         }
         case LK_IMPORT: {
-            put(t, dx, 2, LT_KEYWORD);
+            put(t, dx, 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
-            put(t, "?", 1, LT_PUNCT);
+            put(t, "?", 1, tok(LT_PUNCT));
             for (u32 i = 0; i < img->import_count; ++i) {
                 const Import& im = img->imports[i];
                 if (im.iat != r) continue;
-                pad_to(t, comment_col);
-                put(t, "; import ", 9, LT_COMMENT);
-                if (im.name) putf(t, LT_IMPORT, r, "%s!%s", im.dll ? im.dll : "?", im.name);
-                else putf(t, LT_IMPORT, r, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
-                if (im.delayed) put(t, " (delay-load)", 13, LT_COMMENT);
+                pad(comment_col);
+                put(t, "; import ", 9, tok(LT_COMMENT));
+                if (im.name) putf(t, tok(LT_IMPORT), r, "%s!%s", im.dll ? im.dll : "?", im.name);
+                else putf(t, tok(LT_IMPORT), r, "%s#%u", im.dll ? im.dll : "?", im.ordinal);
+                if (im.delayed) put(t, " (delay-load)", 13, tok(LT_COMMENT));
                 break;
             }
             break;
         }
         case LK_BYTES: {
-            put(t, "db", 2, LT_KEYWORD);
+            put(t, "db", 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
             char ascii[16];
             u32 na = 0;
             for (u32 i = 0; i < line->size && r + i < img->mem_size; ++i) {
                 const u8 b = img->mem[r + i];
-                if (i) put(t, ", ", 2, LT_PUNCT);
-                putf(t, LT_NUM, RVA_NONE, "0x%02X", b);
+                if (i) put(t, ", ", 2, tok(LT_PUNCT));
+                char hx[4] = { '0', 'x', HEX_UPPER[b >> 4], HEX_UPPER[b & 15] };
+                put(t, hx, 4, tok(LT_NUM));
                 if (na < sizeof(ascii) - 1) ascii[na++] = b >= 0x20 && b < 0x7F ? (char)b : '.';
             }
             ascii[na] = 0;
-            pad_to(t, comment_col);
-            put(t, "; ", 2, LT_COMMENT);
-            put(t, ascii, na, LT_COMMENT);
+            pad(comment_col);
+            put(t, "; ", 2, tok(LT_COMMENT));
+            put(t, ascii, na, tok(LT_COMMENT));
             break;
         }
         case LK_DUP:
-            put(t, "db", 2, LT_KEYWORD);
+            put(t, "db", 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
-            putf(t, LT_NUM, RVA_NONE, "0x%X", line->size);
+            put_hex_0x(t, line->size, 1, tok(LT_NUM));
             put(t, " ", 1, RAW);
-            put(t, "dup", 3, LT_KEYWORD);
-            put(t, "(", 1, LT_PUNCT);
-            putf(t, LT_NUM, RVA_NONE, "0x%02X", r < img->mem_size ? img->mem[r] : 0);
-            put(t, ")", 1, LT_PUNCT);
+            put(t, "dup", 3, tok(LT_KEYWORD));
+            put(t, "(", 1, tok(LT_PUNCT));
+            put_hex_0x(t, r < img->mem_size ? img->mem[r] : 0, 2, tok(LT_NUM));
+            put(t, ")", 1, tok(LT_PUNCT));
             break;
         case LK_UNINIT:
-            put(t, "db", 2, LT_KEYWORD);
+            put(t, "db", 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
-            putf(t, LT_NUM, RVA_NONE, "0x%X", line->size);
+            put_hex_0x(t, line->size, 1, tok(LT_NUM));
             put(t, " ", 1, RAW);
-            put(t, "dup", 3, LT_KEYWORD);
-            put(t, "(?)", 3, LT_PUNCT);
+            put(t, "dup", 3, tok(LT_KEYWORD));
+            put(t, "(?)", 3, tok(LT_PUNCT));
             break;
         case LK_TYPED: {
-            static DataLine head;       // the item's own line (the fields are rendered only when expanded)
+            DataLine head;              // the item's own line (the fields are rendered only when expanded)
             Database* db = (Database*)ix->db;
             const u32 nl = db ? db_data_lines(db, a, r, &head, 1) : 0;
-            if (!nl) { put(t, "?", 1, LT_PUNCT); break; }
+            if (!nl) { put(t, "?", 1, tok(LT_PUNCT)); break; }
             put_type(t, head.type);
             put(t, " ", 1, RAW);
             if (head.value[0]) {
-                put(t, head.value, (u32)strlen(head.value), head.value[0] == '"' ? LT_STRING : LT_NUM);
+                put(t, head.value, (u32)strlen(head.value), tok(head.value[0] == '"' ? LT_STRING : LT_NUM));
                 break;
             }
             const bool open = item_expanded(ix, r);
-            put(t, open ? "{" : "{...}", open ? 1 : 5, LT_PUNCT);
-            pad_to(t, comment_col);
+            put(t, open ? "{" : "{...}", open ? 1 : 5, tok(LT_PUNCT));
+            pad(comment_col);
             const TypeTable* tt = db_types(db);
             const Type* x = type_get(tt, types_resolve(tt, db_type_at(db, r, nullptr)));
             const char* what = x->kind == TK_ARRAY ? "element" : "field";
-            putf(t, LT_COMMENT, RVA_NONE, "; %u %s%s, 0x%X bytes", x->count, what, x->count == 1 ? "" : "s", line->size);
-            if (open && nl > LISTING_FIELD_LINES + 1) putf(t, LT_COMMENT, RVA_NONE, " (first %u lines shown)", LISTING_FIELD_LINES);
+            putf(t, tok(LT_COMMENT), RVA_NONE, "; %u %s%s, 0x%X bytes", x->count, what, x->count == 1 ? "" : "s", line->size);
+            if (open && nl > LISTING_FIELD_LINES + 1) putf(t, tok(LT_COMMENT), RVA_NONE, " (first %u lines shown)", LISTING_FIELD_LINES);
             break;
         }
         case LK_DATA: {
             const u32 elem = line->sub == 2 || line->sub == 4 || line->sub == 8 ? line->sub : 1;
             static const char* const dir[9] = { "db", "db", "dw", "db", "dd", "db", "db", "db", "dq" };
-            put(t, dir[elem], 2, LT_KEYWORD);
+            put(t, dir[elem], 2, tok(LT_KEYWORD));
             put(t, " ", 1, RAW);
             for (u32 off = 0; off + elem <= line->size && r + off + elem <= img->mem_size; off += elem) {
                 u64 v = 0;
                 memcpy(&v, img->mem + r + off, elem);
-                if (off) put(t, ", ", 2, LT_PUNCT);
+                if (off) put(t, ", ", 2, tok(LT_PUNCT));
                 const Rva target = elem == ix->ptr_size ? image_rva(img, v) : RVA_NONE;
                 const char* n = target != RVA_NONE ? listing_name_at(ix, target, name, sizeof(name)) : nullptr;
                 if (n) {
-                    put(t, "offset", 6, LT_KEYWORD);
+                    put(t, "offset", 6, tok(LT_KEYWORD));
                     put(t, " ", 1, RAW);
-                    put(t, n, (u32)strlen(n), name_kind(a, target), target);
+                    put(t, n, (u32)strlen(n), raw ? RAW : name_kind(a, target), target);
                 } else {
-                    putf(t, LT_NUM, RVA_NONE, "0x%0*llX", (int)elem * 2, (unsigned long long)v);
+                    put_hex_0x(t, v, elem * 2, tok(LT_NUM));
                 }
             }
             break;
@@ -1637,17 +1695,17 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
     }
     // The user's end-of-line comment, else the analysis' automatic one (syscall name / number, overlap note).
     if (const char* c = ix->db ? db_comment_at(ix->db, r, CMT_EOL) : nullptr) {
-        pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
-        put(t, "; ", 2, LT_COMMENT);
+        pad(t->len < comment_col ? comment_col : t->len + 2);
+        put(t, "; ", 2, tok(LT_COMMENT));
         u32 len = (u32)strlen(c);
         if (const char* e = strchr(c, '\n')) len = (u32)(e - c);
-        put(t, c, len, LT_COMMENT);
+        put(t, c, len, tok(LT_COMMENT));
     } else if (line->kind == LK_INSN) {
         char ab[160];
         if (const char* ac = an_auto_comment(a, r, ab, sizeof(ab))) {
-            pad_to(t, t->len < comment_col ? comment_col : t->len + 2);
-            put(t, "; ", 2, LT_COMMENT);
-            put(t, ac, (u32)strlen(ac), LT_COMMENT);
+            pad(t->len < comment_col ? comment_col : t->len + 2);
+            put(t, "; ", 2, tok(LT_COMMENT));
+            put(t, ac, (u32)strlen(ac), tok(LT_COMMENT));
         }
     }
 }

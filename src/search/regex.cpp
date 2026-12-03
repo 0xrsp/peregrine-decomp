@@ -420,6 +420,56 @@ static void first_set(Regex* re) {
     }
     vec_free(&seen);
     vec_free(&stack);
+
+    // Extract a single-byte fast skip or literal/case-folded BytePattern prefix for AVX2 prefiltering.
+    re->prefix = {};
+    re->single_first = -1;
+    if (!re->nullable) {
+        u32 bits = 0, only = 0;
+        for (u32 b = 0; b < 256; ++b)
+            if (bit_get(re->first, b)) { ++bits; only = b; }
+        if (bits == 1) re->single_first = (i16)only;
+
+        u32 cur = 0, steps = 0;
+        while (cur < n && re->prefix.len < PATTERN_MAX && steps < n) {
+            ++steps;
+            const ReInst& in = re->prog.data[cur];
+            if (in.op == OP_JMP) { cur = in.x; continue; }
+            if (in.op == OP_BOL || in.op == OP_WORDB || in.op == OP_NWORDB) { ++cur; continue; }
+            if (in.op == OP_CHAR) {
+                re->prefix.value[re->prefix.len] = in.c;
+                re->prefix.mask[re->prefix.len] = 0xFF;
+                ++re->prefix.len;
+                ++cur;
+                continue;
+            }
+            if (in.op == OP_CLASS) {
+                const u8* bm = re->classes.data + in.cls * 32;
+                u32 cnt = 0, c0 = 0, c1 = 0;
+                for (u32 b = 0; b < 256; ++b) {
+                    if (!bit_get(bm, b)) continue;
+                    if (cnt == 0) c0 = b;
+                    else if (cnt == 1) c1 = b;
+                    if (++cnt > 2) break;
+                }
+                if (cnt == 1) {
+                    re->prefix.value[re->prefix.len] = (u8)c0;
+                    re->prefix.mask[re->prefix.len] = 0xFF;
+                    ++re->prefix.len;
+                    ++cur;
+                    continue;
+                }
+                if (cnt == 2 && (c0 ^ c1) == 0x20 && ((c0 | 0x20) >= 'a' && (c0 | 0x20) <= 'z')) {
+                    re->prefix.value[re->prefix.len] = (u8)(c0 & 0xDF);
+                    re->prefix.mask[re->prefix.len] = 0xDF;
+                    ++re->prefix.len;
+                    ++cur;
+                    continue;
+                }
+            }
+            break;
+        }
+    }
 }
 
 bool regex_compile(Regex* re, const char* pattern, u8 flags, char* err, u32 err_cap) {
@@ -526,8 +576,18 @@ bool regex_search(const Regex* re, RegexScratch* s, const u8* data, u64 size, u6
     for (u64 pos = start;; ++pos) {
         if (!matched) {
             if (!clist->count && !re->nullable) {
-                while (pos < size && !bit_get(re->first, data[pos])) ++pos;
-                if (pos >= size) break;
+                if (re->prefix.len) {
+                    u64 cand;
+                    if (!pattern_scan(&re->prefix, data, size, pos, &cand, 1)) break;
+                    pos = cand;
+                } else if (re->single_first >= 0) {
+                    const u8* p = (const u8*)memchr(data + pos, re->single_first, (size_t)(size - pos));
+                    if (!p) break;
+                    pos = (u64)(p - data);
+                } else {
+                    while (pos < size && !bit_get(re->first, data[pos])) ++pos;
+                    if (pos >= size) break;
+                }
             }
             add_thread(&v, clist, 0, (u32)pos, pos);
         }

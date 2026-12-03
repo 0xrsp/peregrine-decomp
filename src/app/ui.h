@@ -205,15 +205,21 @@ bool decomp_rename_var_key(Rva func, const char* key, const char* name);
 void ui_db_lock();
 bool ui_db_held();                              // by the UI thread (UI thread only)
 // Background threads that take it often (decomp_pool.cpp, find.cpp): they let the UI thread in first. ui_db_wait
-// sleeps on a CONDITION_VARIABLE with the lock held around it (either kind of holder).
+// sleeps on a CONDITION_VARIABLE with the lock held around it (either kind of holder). Shared lock allows read-only
+// scan waves to run in parallel across workers without racing UI edits.
 void ui_db_lock_bg();
 void ui_db_unlock_bg();
+void ui_db_lock_shared();
+void ui_db_unlock_shared();
+bool ui_db_wanted();
 void ui_db_wait(void* cv, u32 ms);
 // A Decompiler with the panel's callbacks over `db` (any thread; names they return live until the thread's next call),
 // the output options now in use, per-function scratch reset, and thread cleanup.
 struct Decompiler;
 struct DecompTypeCache;
-bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, u32 key, u32 opts);
+struct DecompSumCache;
+bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompTypeCache* types, DecompSumCache* sums,
+                    u32 key, u32 opts);
 u32 decomp_ui_opts();
 void decomp_ui_reset_scratch();
 void decomp_ui_thread_end();

@@ -12,6 +12,7 @@
 #include "types/convert.h"
 
 TypeTable* db_types(Database* db);                  // the effective table (built on demand; never null)
+void db_types_warm(Database* db);                   // pre-resolve lazy caches so concurrent readers stay read-only
 TypeLibSet* db_typelibs(Database* db);              // bundled libraries for the program's ABI
 const char* db_types_messages(Database* db);        // parse messages of the last rebuild ("" when all parsed)
 // Debug-info conversion stats of the bound program (zero when none or restored from the .pgdb).

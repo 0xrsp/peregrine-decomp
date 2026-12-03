@@ -218,7 +218,7 @@ const DcInlineBody* decomp_inline_body(Decompiler* d, u32 func) {
     decomp_free(nd);
     free(nd);
     bool kept = true;
-    if (types) kept = dc_types_body_put(types, func, b);
+    if (types) kept = dc_types_body_put(types, func, &b);
     else d->inl[func] = b;
     if (d->tr) dc_trace_body(d, func, b, !kept);
     return b;

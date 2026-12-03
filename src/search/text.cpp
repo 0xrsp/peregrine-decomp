@@ -1,7 +1,10 @@
 // Text search: a query becomes a masked byte pattern (ASCII letters fold through mask 0xDF), so it runs on the
 // same scanner as byte patterns. Analysis strings are searched on their decoded text.
 #include "search/internal.h"
+#include "core/jobs.h"
+#include <atomic>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Next code point of UTF-8 text (invalid bytes come back as themselves).
@@ -122,6 +125,46 @@ static void lower_ascii(char* s, u32 n) {
         if (s[i] >= 'A' && s[i] <= 'Z') s[i] += 32;
 }
 
+static bool match_string_entry(const Analysis* a, const StrLit& s, u8 mode, u8 flags, const Regex* re, RegexScratch* scratch,
+                               const char* needle, Vec<char>* text) {
+    const Image* img = &a->prog->img;
+    if (s.rva >= img->mem_size) return false;
+    // Fast path for pure ASCII strings (no UTF-8 conversion needed when bytes < 0x80).
+    if (s.enc == STR_ASCII) {
+        const u64 room = img->mem_size - s.rva;
+        const u32 n = (u32)(s.len < room ? s.len : room);
+        if (!n) return false;
+        const u8* p = img->mem + s.rva;
+        bool ascii = true;
+        for (u32 k = 0; k < n; ++k)
+            if (p[k] >= 0x80) { ascii = false; break; }
+        if (ascii) {
+            if (mode == STRM_REGEX) return regex_find(re, scratch, (const char*)p, n);
+            char sbuf[512];
+            char* dst = sbuf;
+            if (n + 1 > sizeof(sbuf)) {
+                if (!vec_reserve(text, n + 1)) return false;
+                dst = text->data;
+            }
+            if (flags & TEXT_ICASE) {
+                for (u32 k = 0; k < n; ++k) {
+                    const u8 c = p[k];
+                    dst[k] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : (char)c;
+                }
+            } else {
+                memcpy(dst, p, n);
+            }
+            dst[n] = 0;
+            return strstr(dst, needle) != nullptr;
+        }
+    }
+    string_utf8(a, s, text);
+    if (!text->count) return false;
+    if (mode == STRM_REGEX) return regex_find(re, scratch, text->data, text->count);
+    if (flags & TEXT_ICASE) lower_ascii(text->data, text->count);
+    return strstr(text->data, needle) != nullptr;
+}
+
 bool search_strings(const Analysis* a, const char* query, u8 mode, u8 flags, const SearchOpts* o, SearchResult* r,
                     char* err, u32 err_cap) {
     Regex re = {};
@@ -139,24 +182,75 @@ bool search_strings(const Analysis* a, const char* query, u8 mode, u8 flags, con
         if (flags & TEXT_ICASE) lower_ascii(needle, nlen);
     }
     HitSink sink = sink_begin(r, o);
+    const Rva lo = search_start(o);
+    u32 first = 0, hi = a->string_count;
+    while (first < hi) {
+        const u32 mid = (first + hi) / 2;
+        if (a->strings[mid].rva < lo) first = mid + 1;
+        else hi = mid;
+    }
+    u32 end = a->string_count;
+    if (o->to != RVA_NONE) {
+        u32 l = first, h = a->string_count;
+        while (l < h) {
+            const u32 mid = (l + h) / 2;
+            if (a->strings[mid].rva < o->to) l = mid + 1;
+            else h = mid;
+        }
+        end = l;
+    }
+    const u32 total = end > first ? end - first : 0;
+    const u32 threads = job_threads(16);
+    constexpr u32 BLOCK = 1024;
+    if (threads > 1 && total >= BLOCK * 2) {
+        const u32 nblocks = (total + BLOCK - 1) / BLOCK;
+        Vec<u32>* parts = (Vec<u32>*)calloc(nblocks, sizeof(Vec<u32>));
+        if (parts) {
+            const u32 need = sink.max < 0xFFFFFFFFu ? sink.max + 1 : 0xFFFFFFFFu;
+            std::atomic<u32> cut{ nblocks };
+            job_for(nblocks, 1, threads, [&](u32 lo_b, u32 hi_b) {
+                RegexScratch scratch = {};
+                Vec<char> text = {};
+                for (u32 bk = lo_b; bk < hi_b; ++bk) {
+                    if (bk >= cut.load(std::memory_order_relaxed)) break;
+                    const u32 ilo = first + bk * BLOCK;
+                    const u32 ihi = end - ilo < BLOCK ? end : ilo + BLOCK;
+                    Vec<u32>& dst = parts[bk];
+                    for (u32 i = ilo; i < ihi; ++i) {
+                        const StrLit& s = a->strings[i];
+                        if (!search_scope_ok(&a->prog->img, s.rva, o->scope)) continue;
+                        if (match_string_entry(a, s, mode, flags, &re, &scratch, needle, &text)) {
+                            vec_push(&dst, i);
+                            if (dst.count >= need) {
+                                u32 cur = cut.load(std::memory_order_relaxed);
+                                while (bk + 1 < cur && !cut.compare_exchange_weak(cur, bk + 1, std::memory_order_relaxed)) {}
+                                break;
+                            }
+                        }
+                    }
+                }
+                vec_free(&text);
+                regex_scratch_free(&scratch);
+            });
+            for (u32 bk = 0; bk < nblocks && !sink.full; ++bk)
+                for (u32 k = 0; k < parts[bk].count; ++k) {
+                    const u32 idx = parts[bk].data[k];
+                    const StrLit& s = a->strings[idx];
+                    if (!sink_add(&sink, s.rva, s.len * (s.enc == STR_UTF16 ? 2 : 1), idx, HIT_STRING, s.rva)) break;
+                }
+            for (u32 bk = 0; bk < nblocks; ++bk) vec_free(&parts[bk]);
+            free(parts);
+            regex_free(&re);
+            return true;
+        }
+    }
     RegexScratch scratch = {};
     Vec<char> text = {};
-    const Rva lo = search_start(o);
-    for (u32 i = 0; i < a->string_count && !sink.full; ++i) {
+    for (u32 i = first; i < end && !sink.full; ++i) {
         const StrLit& s = a->strings[i];
-        if (s.rva < lo) continue;
-        if (s.rva >= o->to) break;
         if (!search_scope_ok(&a->prog->img, s.rva, o->scope)) continue;
-        string_utf8(a, s, &text);
-        if (!text.count) continue;
-        bool hit;
-        if (mode == STRM_REGEX) {
-            hit = regex_find(&re, &scratch, text.data, text.count);
-        } else {
-            if (flags & TEXT_ICASE) lower_ascii(text.data, text.count);
-            hit = strstr(text.data, needle) != nullptr;
-        }
-        if (hit) sink_add(&sink, s.rva, s.len * (s.enc == STR_UTF16 ? 2 : 1), i, HIT_STRING, s.rva);
+        if (match_string_entry(a, s, mode, flags, &re, &scratch, needle, &text))
+            sink_add(&sink, s.rva, s.len * (s.enc == STR_UTF16 ? 2 : 1), i, HIT_STRING, s.rva);
     }
     vec_free(&text);
     regex_scratch_free(&scratch);

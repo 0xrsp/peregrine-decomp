@@ -120,6 +120,8 @@ void listing_free(ListingIndex* ix);
 bool listing_recount(ListingIndex* ix, bool full = false);
 
 const LsLine* listing_line(ListingIndex* ix, u32 line);      // null past the end
+// Generates all lines of chunk `c` into `out` (room for LISTING_CHUNK_MAX); thread-safe when `ix` is immutable.
+u32 listing_chunk_fill(const ListingIndex* ix, u32 c, LsLine* out);
 // Item line of the item containing `rva` (or the next item when rva is outside every segment); NONE if empty.
 u32 listing_line_of(ListingIndex* ix, Rva rva);
 // Item line at or after (dir > 0) / at or before (dir < 0) `line`; NONE if none.
@@ -186,6 +188,7 @@ struct LsLineText {
 struct ListingFormat {
     bool show_bytes;        // opcode bytes column
     bool no_equates;        // numbers as numbers (the equate picker reads the values)
+    bool search_text;       // text-only fast path for find (same canonical text, no LsTok / column padding)
 };
 
 void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* fmt, LsLineText* out);

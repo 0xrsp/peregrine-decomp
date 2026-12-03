@@ -81,9 +81,13 @@ static u32 innermost_proc(const ModParse* m) {
     return PDB_NONE;
 }
 
-static void push_scope(ModParse* m, u8 kind, u32 id) {
-    if (m->depth < ARRAY_COUNT(m->stack)) m->stack[m->depth++] = { kind, id };
-    else ++m->overflow;
+static bool push_scope(ModParse* m, u8 kind, u32 id) {
+    if (m->depth < ARRAY_COUNT(m->stack)) {
+        m->stack[m->depth++] = { kind, id };
+        return true;
+    }
+    ++m->overflow;
+    return false;
 }
 
 static void close_proc(ModParse* m, u32 id) {
@@ -206,8 +210,7 @@ static void parse_record(ModParse* m, u16 kind, Rd* r) {
             p.first_inline = b->inlines.count;
             p.first_label = b->labels.count;
             if (!vec_push(&b->procs, p)) return;
-            push_scope(m, SC_PROC, b->procs.count - 1);
-            m->proc = b->procs.count - 1;
+            if (push_scope(m, SC_PROC, b->procs.count - 1)) m->proc = b->procs.count - 1;
             return;
         }
         case S_FRAMEPROC: {
@@ -284,8 +287,9 @@ static void parse_record(ModParse* m, u16 kind, Rd* r) {
             const i32 indir = rd_i32(r);
             const u16 reg = rd_u16(r);
             const char* name = rd_str(r, a);
+            const u32 before = b->locals.count;
             if (r->ok) add_local(m, PLOC_REGREL_INDIR, name, type, off, reg, 0);
-            if (r->ok && m->proc != PDB_NONE && b->locals.count) b->locals.data[b->locals.count - 1].indir_offset = indir;
+            if (b->locals.count > before) b->locals.data[b->locals.count - 1].indir_offset = indir;
             return;
         }
         case S_BPREL32: {

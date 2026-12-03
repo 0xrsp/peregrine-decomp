@@ -95,7 +95,9 @@ static void set_section(DwarfSections* out, int slot, const u8* src, u64 src_siz
     s->flags = DSF_COMPRESSED;
     s->size = zsize;
     u8* dst = nullptr;
-    if (s_decompress && arena && zsize && zsize < 4 * GiB) dst = (u8*)arena_push(arena, zsize, 16);
+    // Guard against bogus header sizes claiming gigabytes from a tiny compressed payload.
+    const u64 max_z = src_size > (64 * MiB / 1024) ? (src_size <= 4 * GiB / 1024 ? src_size * 1024 : 4 * GiB) : 64 * MiB;
+    if (s_decompress && arena && zsize && zsize < 4 * GiB && zsize <= max_z) dst = (u8*)arena_push(arena, zsize, 16);
     if (dst && s_decompress(ztype, src, src_size, dst, zsize)) {
         s->data = dst;
         return;
@@ -112,7 +114,9 @@ static void set_section(DwarfSections* out, int slot, const u8* src, u64 src_siz
 struct ElfShdr { u32 name, type; u64 flags, addr, offset, size; u32 link; };
 
 static bool elf_shdr(const u8* f, u64 size, bool is64, u64 shoff, u32 entsize, u32 i, ElfShdr* sh) {
-    const u64 off = shoff + (u64)i * entsize;
+    const u64 delta = (u64)i * entsize;
+    if (shoff > size || delta > size - shoff) return false;
+    const u64 off = shoff + delta;
     if (!in_file(size, off, is64 ? 64 : 40)) return false;
     const u8* p = f + off;
     sh->name = rd32(p);
@@ -130,7 +134,9 @@ static bool elf_shdr(const u8* f, u64 size, bool is64, u64 shoff, u32 entsize, u
 struct ElfPhdr { u32 type; u64 offset, vaddr, filesz, memsz; };
 
 static bool elf_phdr(const u8* f, u64 size, bool is64, u64 phoff, u32 entsize, u32 i, ElfPhdr* ph) {
-    const u64 off = phoff + (u64)i * entsize;
+    const u64 delta = (u64)i * entsize;
+    if (phoff > size || delta > size - phoff) return false;
+    const u64 off = phoff + delta;
     if (!in_file(size, off, is64 ? 56 : 32)) return false;
     const u8* p = f + off;
     ph->type = rd32(p);
@@ -278,14 +284,20 @@ static bool sections_elf(DwarfSections* out, const u8* f, u64 size, Arena* arena
     if (!out->sec[DWS_EH_FRAME].data && hdr->data && hdr->size >= 8 && hdr->data[0] == 1) {
         const u8 enc = hdr->data[1];
         i64 v = 0;
-        bool ok = true;
+        bool ok = !(enc & 0x80);                        // DW_EH_PE_indirect: needs runtime dereference
         switch (enc & 0x0F) {
+        case 0x00:
+            if (e.is64) { if (hdr->size >= 12) v = (i64)rd64(hdr->data + 4); else ok = false; }
+            else v = (i64)rd32(hdr->data + 4);
+            break;
         case 0x03: v = (i64)rd32(hdr->data + 4); break;
+        case 0x04: if (hdr->size >= 12) v = (i64)rd64(hdr->data + 4); else ok = false; break;
         case 0x0B: v = (i32)rd32(hdr->data + 4); break;
         case 0x0C: if (hdr->size >= 12) v = (i64)rd64(hdr->data + 4); else ok = false; break;
         default: ok = false;
         }
         if ((enc & 0x70) == 0x10) v += (i64)(hdr->addr + 4);
+        else if ((enc & 0x70) == 0x30) v += (i64)hdr->addr;
         else if ((enc & 0x70) != 0) ok = false;
         u64 off, avail;
         if (ok && elf_file_off_of_va(f, size, &e, (u64)v, &off, &avail))
@@ -436,7 +448,12 @@ static bool sections_pe(DwarfSections* out, const u8* f, u64 size, Arena* arena)
         const int slot = slot_for_name(name, len, &dwo, &zdebug);
         if (slot < 0 || sz == 0) return;
         if (!in_file(size, off, sz)) { warn(out, "PE section outside the file"); return; }
-        set_section(out, slot, f + off, sz, off, addr, 0, 0, false, arena);
+        if (dwo) out->dwo = true;
+        const u8* src = f + off;
+        if (zdebug && sz >= 12 && memcmp(src, "ZLIB", 4) == 0)
+            set_section(out, slot, src + 12, sz - 12, off, addr, DWZ_ZLIB, rd64be(src + 4), true, arena);
+        else
+            set_section(out, slot, src, sz, off, addr, 0, 0, false, arena);
     });
     if (!ok) return false;
     out->container = DWC_PE;

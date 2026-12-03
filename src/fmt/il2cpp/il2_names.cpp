@@ -223,8 +223,9 @@ const char* il2_usage_name(const Il2Info* info, const Il2Usage* u, char* buf, u3
         put(&o, "()");
         break;
     }
-    case IL2U_FIELDINFO: {
-        put(&o, "Field$");
+    case IL2U_FIELDINFO: case IL2U_FIELDRVA: {
+        put(&o, u->kind == IL2U_FIELDRVA ? "FieldRva$" : "Field$");
+        if (u->index >= m.field_ref_count) { put(&o, "?"); break; }
         const Il2FieldRef& fr = m.field_refs[u->index];
         Il2Ty t;
         u32 td = ~0u;

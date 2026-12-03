@@ -84,13 +84,14 @@ void warn(Il2Info* info, const char* fmt, const char* a = "") {
 bool find_meta_reg(Il2Info* info, const Bin& b) {
     const u32 tc = info->meta.type_count;
     if (!tc) return false;
+    const u32 nslots = info->meta.ver >= 270 ? 14u : 16u;
     u64 found = 0;
     each_slot(b, [&](u64 va, u64 v) {
         if ((u32)v != tc || (v >> 32)) return true;
         // candidate: this slot is fieldOffsetsCount (slot 10); the struct starts 10 slots earlier
         const u64 start = va - 10ull * b.ps;
-        u64 s[16];
-        for (u32 i = 0; i < 16; ++i)
+        u64 s[16] = {};
+        for (u32 i = 0; i < nslots; ++i)
             if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) return true;
         if (!count_slot(s[12]) || (u32)s[12] != tc) return true;
         if (!s[11] || !s[13] || !s[7] || !in_image(b, s[11]) || !in_image(b, s[13]) || !in_image(b, s[7])) return true;
@@ -104,7 +105,7 @@ bool find_meta_reg(Il2Info* info, const Bin& b) {
     });
     if (!found) return false;
     u64 s[16] = {};
-    for (u32 i = 0; i < 16; ++i) rd_ptr(b, found + (u64)i * b.ps, &s[i]);
+    for (u32 i = 0; i < nslots; ++i) rd_ptr(b, found + (u64)i * b.ps, &s[i]);
     info->meta_reg = found;
     info->generic_inst_count = (u32)s[2];
     info->generic_insts_va = s[3];
@@ -196,7 +197,7 @@ u32 find_modules(Il2Info* info, const Bin& b, u64* mod_va) {
     // Pass 1: image-name strings in the data segments -> their VAs (string VA -> image index). A string can follow
     // other bytes directly (packed / 4-byte aligned data), so every string end is matched against each name length.
     // Prefilter: the last 3 bytes of every name ("dll" nearly always), so only string ends that can match get hashed.
-    u32 lens[64], nlens = 0, tails[16], ntails = 0;
+    u32 lens[256], nlens = 0, tails[16], ntails = 0;
     bool any_tail = false;
     for (u32 i = 0; i < m.image_count; ++i) {
         const char* nm = il2_meta_str(&m, m.images[i].name);
@@ -353,7 +354,7 @@ u32 usage_limit(const Il2Info* info, u32 kind) {
     switch (kind) {
     case IL2U_TYPEINFO: case IL2U_TYPE: return info->bin_type_count;
     case IL2U_METHODDEF: return info->meta.method_count;
-    case IL2U_FIELDINFO: return info->meta.field_ref_count;
+    case IL2U_FIELDINFO: case IL2U_FIELDRVA: return info->meta.field_ref_count;
     case IL2U_STRING: return info->meta.strlit_count;
     case IL2U_METHODREF: return info->method_spec_count;
     default: return 0;

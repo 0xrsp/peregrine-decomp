@@ -292,7 +292,7 @@ bool pdb_parse_types(Pdb* pdb, PdbTypeTable* t, u32 stream, bool ipi) {
     const u32 version = rd_u32(&r), header_size = rd_u32(&r), begin = rd_u32(&r), end = rd_u32(&r);
     u32 bytes = rd_u32(&r);
     const u16 hash_stream = rd_u16(&r), hash_aux = rd_u16(&r);
-    if (!r.ok || version != 20040203 || header_size < 56 || header_size > size || begin > end) {
+    if (!r.ok || (version != 20040203u && version != 19990903u) || header_size < 56 || header_size > size || begin > end) {
         if (d) pdb_warn(pdb, "%s stream has an unknown header", ipi ? "IPI" : "TPI");
         return false;
     }
@@ -431,7 +431,7 @@ u32 pdb_simple_type_size(u32 ti, bool x64) {
 }
 
 static u64 type_size(const Pdb* pdb, u32 ti, u32 depth) {
-    const bool x64 = pdb->machine == 0x8664;
+    const bool x64 = pdb->machine == 0x8664 || pdb->machine == 0xAA64;
     if (ti < 0x1000) return pdb_simple_type_size(ti, x64);
     if (depth > 32) return 0;
     const PdbType* t = pdb_type(&pdb->tpi, pdb_type_resolve(pdb, ti));

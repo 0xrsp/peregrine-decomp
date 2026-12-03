@@ -34,6 +34,10 @@ static const u8* block_ptr(const Msf* m, u32 block) {
 
 bool msf_open(Msf* m, const u8* data, u64 size, Arena* arena, char* err, u32 err_cap) {
     *m = {};
+    if (size >= 4 && !memcmp(data, "BSJB", 4)) {
+        snprintf(err, err_cap, "Portable PDB (ECMA-335 metadata, not an MSF 7.00 PDB)");
+        return false;
+    }
     if (msf_is_old_format(data, size)) {
         snprintf(err, err_cap, "old PDB 2.00 format (VC++ 6 and older) is not supported");
         return false;

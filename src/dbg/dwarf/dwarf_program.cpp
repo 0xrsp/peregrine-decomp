@@ -8,6 +8,7 @@
 #include "dbg/dwarf/debugfile.h"
 #include "dbg/dwarf/dwarf.h"
 #include "dbg/pdb/pdb.h"
+#include "fmt/elf.h"
 #include "fmt/ldutil.h"
 #include "fmt/macho.h"
 #include "fmt/vm/wasm.h"
@@ -79,7 +80,7 @@ static bool load_sections(Program* p, const u8* data, u64 size) {
     DwarfSections* secs = arena_push_array<DwarfSections>(&p->arena, 1);
     const bool wasm = p->img.format == FMT_WASM && data == p->img.file;    // .debug_* custom sections
     if (!secs || !(wasm ? wasm_dwarf_sections(&p->img, secs) : dwarf_sections_from_file(secs, data, size, &p->arena))) return false;
-    if (!secs->sec[DWS_INFO].data) return false;
+    if (!secs->sec[DWS_INFO].data && !secs->sec[DWS_LINE].data) return false;
     p->dwarf_secs = secs;
     return true;
 }
@@ -153,10 +154,24 @@ static bool looks_like_go(const u8* d, u64 n) {
     return false;
 }
 
+static bool has_go_section(const Image* img) {
+    if (img->elf) {
+        for (u32 i = 0; i < img->elf->section_count; ++i)
+            if (!strcmp(img->elf->sections[i].name, ".gopclntab")) return true;
+    }
+    if (img->macho) {
+        for (u32 i = 0; i < img->macho->sect_count; ++i)
+            if (!strcmp(img->macho->sects[i].sectname, "__gopclntab")) return true;
+    }
+    for (u32 i = 0; i < img->seg_count; ++i)
+        if (!strcmp(img->segs[i].name, ".gopclntab") || !strcmp(img->segs[i].name, "__gopclntab")) return true;
+    return false;
+}
+
 static void attach_go(Program* p, Vec<DbgName>* names, Vec<Rva>* seeds) {
     const Image* img = &p->img;
     if (img->format != FMT_ELF && img->format != FMT_MACHO && img->format != FMT_PE) return;
-    if (!looks_like_go(img->file, img->file_size)) return;
+    if (!has_go_section(img) && !looks_like_go(img->file, img->file_size)) return;
     GoPcln* g = (GoPcln*)calloc(1, sizeof(GoPcln));
     if (!g) return;
     if (!gopcln_open_file(g, img->file, img->file_size)) { free(g); return; }

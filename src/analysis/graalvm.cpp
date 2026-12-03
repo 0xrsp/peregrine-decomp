@@ -67,15 +67,17 @@ bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
     for (Rva d = h.lo + 8; d + 16 <= h.hi && anchors < 16 && scans < 64; ++d) {
         if (h.mem[d] != 'j' || memcmp(h.mem + d, key, 16) || rd32(h, d - 4) != 16) continue;
         ++anchors;
-        static const u32 ALOS[] = { 4, 12 }, HUB_SHIFTS[] = { 3, 5 }, REF_SHIFTS[] = { 0, 3 };
+        static const u32 ALOS[] = { 4, 8, 12 }, HUB_SHIFTS[] = { 2, 3, 4, 5 }, REF_SHIFTS[] = { 0, 3 };
         for (u32 alo : ALOS) {
+            if (scans >= 64) break;
             if (d < h.lo + alo + 4) continue;
             const Rva arr = d - 4 - alo;
             const u32 bytes_hub = rd32(h, arr);
             if (!bytes_hub) continue;
             for (u32 hub_shift : HUB_SHIFTS) {
+                if (scans >= 64) break;
                 // Heap base: 0x80000 below the section on the measured builds, then other page offsets.
-                for (i64 x = -1; x < 0x400; ++x) {
+                for (i64 x = -1; x < 0x400 && scans < 64; ++x) {
                     const i64 off = x < 0 ? 0x80000 : x * 0x1000;
                     if (x >= 0 && off == 0x80000) continue;
                     Layout l = {};
@@ -100,8 +102,9 @@ bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
                         for (Rva p = (h.lo + 3) & ~3u; p + 4 <= h.hi; p += 4) {
                             if (rd32(h, p) != want) continue;
                             for (u32 vo = 4; vo <= 24; vo += 4) {
+                                if (p < vo) continue;
                                 const Rva s = p - vo;
-                                if (!in_heap(h, s, 32) || (s & 7)) continue;
+                                if (!in_heap(h, s, 16) || (s & 7)) continue;
                                 const u32 sh = rd32(h, s);
                                 const i64 shub = hub_of(l, sh);
                                 if (!sh || !in_heap(h, shub, 8) || !same_hub(l, rd32(h, (Rva)shub), c)) continue;
@@ -138,7 +141,8 @@ bool derive_layout(const Heap& h, Layout* out, char* why, u32 why_cap) {
 void vote_coder(const Heap& h, Layout* l) {
     const u32 first = (l->value_off > l->hash_off ? l->value_off : l->hash_off) + 4;
     u32 best = first, best_score = 0;
-    for (u32 k = first; k < first + 16; ++k) {
+    for (u32 k = 4; k < first + 16; ++k) {
+        if ((k >= l->value_off && k < l->value_off + 4) || (k >= l->hash_off && k < l->hash_off + 4)) continue;
         Layout t = *l;
         t.coder_off = k;
         u32 score = 0, seen = 0;
@@ -172,7 +176,9 @@ void find_versions(GvmInfo* g, const Heap& h) {
         while (k < n && k + 1 < sizeof(g->java_version) && g->vm_version[k] != '+') { g->java_version[k] = g->vm_version[k]; ++k; }
         g->java_version[k] = 0;
     }
-    static const char* const products[] = { "GraalVM CE ", "Oracle GraalVM ", "GraalVM EE " };
+    static const char* const products[] = {
+        "GraalVM CE ", "Oracle GraalVM ", "GraalVM EE ", "Mandrel ", "Liberica Native Image Kit ",
+    };
     for (const char* pr : products) {
         const u32 pl = (u32)strlen(pr);
         for (Rva r = h.lo; r + pl + 1 <= h.hi && !g->graal_version[0]; ++r) {
@@ -200,10 +206,11 @@ i32 gvm_java_hash(const u8* data, u32 len, bool utf16) {
 
 bool gvm_open(GvmInfo* g, Arena* arena, const Image* img) {
     *g = {};
-    if (!img->mem || (img->format != FMT_PE && img->format != FMT_ELF)) return false;
+    if (!img->mem || (img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO)) return false;
     const Segment* heap = nullptr;
     for (u32 s = 0; s < img->seg_count && !heap; ++s)
-        if (!strcmp(img->segs[s].name, ".svm_hea") || !strcmp(img->segs[s].name, ".svm_heap")) heap = &img->segs[s];
+        if (!strcmp(img->segs[s].name, ".svm_hea") || !strcmp(img->segs[s].name, ".svm_heap") ||
+            !strcmp(img->segs[s].name, "__svm_heap")) heap = &img->segs[s];
     for (u32 i = 0; i < img->export_count; ++i) {
         const char* n = img->exports[i].name;
         if (n && (!strncmp(n, "IsolateEnterStub__", 18) || !strncmp(n, "graal_create_isolate", 20))) g->isolate_exports = true;
@@ -240,7 +247,7 @@ bool gvm_open(GvmInfo* g, Arena* arena, const Image* img) {
     g->str_value_off = (u8)l.value_off;
     g->str_hash_off = (u8)l.hash_off;
     g->str_coder_off = (u8)l.coder_off;
-    g->hub_name_off = (u8)l.name_off;
+    g->hub_name_off = (u16)l.name_off;
     g->class_hub = l.class_hub;
     g->string_hub = l.string_hub;
     g->bytes_hub = l.bytes_hub;
@@ -259,8 +266,9 @@ bool gvm_open(GvmInfo* g, Arena* arena, const Image* img) {
             vec_push(&strs, s);
         } else if (same_hub(l, w, l.class_hub)) {
             const u32 ref = rd32(h, r + l.name_off);
+            const i64 s = ref_of(l, ref);
             GvmString name;
-            if (!ref || !read_string(h, l, (Rva)ref_of(l, ref) >= h.lo ? (Rva)ref_of(l, ref) : RVA_NONE, &name)) continue;
+            if (!ref || s < (i64)h.lo || s >= (i64)h.hi || !read_string(h, l, (Rva)s, &name)) continue;
             char buf[512];
             u32 n = 0;
             for (u32 i = 0; i < name.len && n + 1 < sizeof(buf); ++i) {

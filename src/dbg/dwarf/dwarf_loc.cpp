@@ -71,7 +71,7 @@ bool dw_read_ranges(DwBuild* b, const Unit* u, const Attr* a, u32* first, u32* c
     const DwSection* s = &(u->split ? u->addr_secs : u->secs)->sec[DWS_RANGES];
     if (a->cls != AC_SECOFF && a->cls != AC_CONST) return false;
     const u64 off = a->u + u->ranges_base;
-    if (!s->data || off >= s->size) return false;
+    if (!s->data || off < a->u || off >= s->size) return false;
     Cur c = cur_make(s->data + off, s->size - off);
     u64 base = u->low_pc;
     for (u32 n = 0; n < MAX_LIST && !c.bad; ++n) {

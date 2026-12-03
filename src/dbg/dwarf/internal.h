@@ -99,8 +99,11 @@ struct DwBuild {
 };
 
 void dw_warn(Dwarf* d, const char* fmt, ...);
-// Builder hash map: keys are (kind << 56 | dwo index << 48 | section offset).
+// Builder hash map: keys are (kind << 56 | (dwo_index & 0x3FFF) << 42 | (section offset & 0x3FFFFFFFFFF)).
 constexpr u64 DW_MAP_ABBREV = 0xFEull << 56, DW_MAP_LINE = 0xFDull << 56;
+inline u64 dw_map_key(u64 kind_bits, u32 dwo, u64 off) {
+    return kind_bits | ((u64)(dwo & 0x3FFFu) << 42) | (off & 0x3FFFFFFFFFFull);
+}
 bool dw_map_get(DwBuild* b, u64 key, u32* val);
 void dw_map_put(DwBuild* b, u64 key, u32 val);
 u32 dw_intern(DwBuild* b, const char* s, u32 len);                       // copies into the pool

@@ -1147,6 +1147,7 @@ bool discover(Builder* b) {
     b->d.cxx_refs.count = 0;
     b->d.eh_pushes.count = 0;
     b->overlaps.count = 0;
+    hm_clear(&b->overlap_seen);
     // Pop order is LIFO: push sorted seeds in reverse so discovery sweeps strictly left-to-right through the image.
     const u32 ninit = b->code_seeds.count + b->fixed_seeds;
     if (b->img->arch != ARCH_X86_16 && ninit > 1) {

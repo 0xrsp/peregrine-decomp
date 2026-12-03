@@ -3159,6 +3159,12 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     (eliminating 7 `realloc`s and streaming copies on embedded sigs/typelibs); packed `Inter-Regular.ttf` and
     `Inter-Medium.ttf` into GUI-only `PG_EMBEDDED_GUI_RC` (`829 KB -> 344 KB`), keeping `peregrine.exe` size virtually
     flat (+10.5 KiB net) despite adding the Zstd encoder.
+- 2026-12-03 — O(1) overlapping-instruction deduplication (`analysis/overlaps.cpp`, `analysis/internal.h`):
+  `known_overlap()` previously scanned `Builder.overlaps` linearly, turning heavily obfuscated binaries with >1M
+  overlapping streams (e.g. `Overwatch_loader.dll`, 1.4M overlaps) into an O(N^2) hang during `AP_DISCOVER` round 1.
+  Added a lazy `HashMap overlap_seen` on `Builder` (cleared each round in `discover()`, freed in `free_builder()`),
+  short-circuited by `BF_OVERLAP` before probing (`Overwatch_loader.dll` total analysis: hang -> 2.1 s across 4 rounds;
+  regression test: `test_overlaps_scale`).
 
 ## 13. Open questions
 

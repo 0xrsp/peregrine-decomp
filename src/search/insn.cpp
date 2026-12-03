@@ -1,6 +1,7 @@
 // Instruction searches: scalar operand values and text patterns over the analysed instructions; name search.
 #include "arch/zyd.h"
 #include "core/jobs.h"
+#include "core/ram_budget.h"
 #include "search/internal.h"
 #include <atomic>
 #include <stdio.h>
@@ -92,7 +93,8 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
     if (first >= end) return true;
     const u32 total = end - first;
     const bool may_implicit = (q->what & SCALAR_IMM) && (in_range(q, 1) || in_range(q, 3));
-    const u32 threads = job_threads(16);
+    const u32 rb = ram_budget_search_threads();
+    const u32 threads = job_threads(rb < 16 ? rb : 16);
     constexpr u32 BLOCK = 16384;
     if (threads > 1 && total >= BLOCK * 2) {
         const u32 nblocks = (total + BLOCK - 1) / BLOCK;
@@ -394,7 +396,8 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
     const u32 end = o->to == RVA_NONE ? a->insn_count : an_insn_lower_bound(a, o->to);
     if (first >= end) return true;
     const u32 total = end - first;
-    const u32 threads = job_threads(16);
+    const u32 rb = ram_budget_search_threads();
+    const u32 threads = job_threads(rb < 16 ? rb : 16);
     constexpr u32 BLOCK = 16384;
     if (threads > 1 && total >= BLOCK * 2) {
         const u32 nblocks = (total + BLOCK - 1) / BLOCK;

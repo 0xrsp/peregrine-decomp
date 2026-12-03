@@ -30,6 +30,8 @@ struct Settings {
     u8 dc_decls;                // DecompDecls
     u8 dc_inline;               // DecompInlineMode
     bool find_c, find_case;     // find bar toggles: C code, match case
+    u32 ram_limit_gb;           // global RAM budget in GiB (RAM_LIMIT_MIN_GB..RAM_LIMIT_MAX_GB)
+    bool unload_distant;        // unload decompiled functions outside near listing views to stay at RAM limit
 };
 extern Settings g_settings;
 
@@ -40,5 +42,6 @@ const char* settings_path();                // UTF-8, empty when disabled
 void settings_add_recent(const char* path8);
 void settings_remove_recent(const char* path8);
 void settings_clear_recent();
+void settings_reset_defaults();             // reset user preferences without wiping placement, layout, or recent files
 void settings_dirty();                      // something in g_settings changed: save soon
 void settings_save();                       // write now (on exit, before ImGui shuts down)

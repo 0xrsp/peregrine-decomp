@@ -2,8 +2,8 @@
 // Shared background decompile pool for the GUI (clisting_view, decomp_ui, find, status bar).
 //
 // Worker threads decompile functions off the UI thread. Each open analysis gets a DcPoolStore holding:
-// - compact rendered C text (for Ctrl+F search across all functions, bounded by POOL_TEXT_MAX), and
-// - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by POOL_OUT_MAX LRU).
+// - compact rendered C text (for Ctrl+F search across all functions, bounded by dynamic RAM budget), and
+// - full DecompOut tokens/lines/var_keys (for C listing, Decompiler panel, hover preview, bounded by dynamic LRU).
 //
 // Scheduling has two speeds:
 // - Max speed (all workers, BELOW_NORMAL priority): while there are pending priority ("hot") functions — cursor, hover
@@ -33,10 +33,14 @@ struct DcPoolStatus {
     u32 total;                  // total functions in the analysis
     u32 hot_pending;            // prioritized functions still waiting / running
     u32 active_workers;         // workers currently decompiling
+    u32 worker_limit;           // current active worker cap derived from RAM limit
+    u32 unloaded;               // total distant functions unloaded to stay within RAM budget
     u64 text_bytes;             // compact C text kept across all open analyses
     u64 out_bytes;              // full DecompOut kept across all open analyses
+    u64 text_budget;            // current dynamic compact C text budget
+    u64 out_budget;             // current dynamic full DecompOut budget
     bool max_speed;             // currently running in max-speed mode (hot work or Ctrl+F)
-    bool full;                  // stopped at POOL_TEXT_MAX memory limit
+    bool full;                  // stopped at dynamic RAM/text budget limit
     bool preview;               // active analysis is a preview generation (background sweep deferred)
 };
 
@@ -92,6 +96,8 @@ void decomp_pool_wake();                        // wake pool and scan waiters un
 DcPoolStore* decomp_pool_detach(const Analysis* a);     // UI thread, O(1): detaches store without waiting or freeing
 void decomp_pool_wait_unused(const Analysis* a);        // background thread: waits until no worker holds `a`
 void decomp_pool_free_detached(DcPoolStore* st);        // background thread, no lock: frees a detached store
+void decomp_pool_on_budget_changed();           // called when RAM limit or unload setting changes; enforces budget & wakes/trims workers
+u32 decomp_pool_trim_distant();                 // immediately unloads all non-near-view DecompOut & compact C text; returns count unloaded
 void decomp_pool_before_free(const Analysis* a);
 void decomp_pool_shutdown();
 const char* decomp_pool_state();                // dev script state string

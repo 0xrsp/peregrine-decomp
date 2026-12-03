@@ -1,5 +1,6 @@
 #include "app/settings.h"
 #include "core/file.h"
+#include "core/ram_budget.h"
 #include "db/store.h"
 #include "decomp/decomp.h"
 #include "imgui.h"
@@ -13,14 +14,25 @@ Settings g_settings;
 static char s_path[MAX_PATH * 3];
 static bool s_disabled;
 
-static void defaults() {
-    g_settings = {};
+static void reset_prefs() {
     strcpy_s(g_settings.theme, "system");
     g_settings.show_bytes = true;
     g_settings.region_colors = true;
     g_settings.listing_c = true;
     g_settings.central_store = true;
     g_settings.zoom = 1.0f;
+    g_settings.dc_fold_off = 0;
+    g_settings.dc_decls = DDECL_SCOPE;
+    g_settings.dc_inline = DINL_AUTO;
+    g_settings.find_c = false;
+    g_settings.find_case = false;
+    g_settings.ram_limit_gb = ram_budget_default_gb();
+    g_settings.unload_distant = true;
+}
+
+static void defaults() {
+    g_settings = {};
+    reset_prefs();
     g_settings.listings = 1;
 }
 
@@ -86,7 +98,14 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
     else if (key("DecompInline")) {
         const int m = atoi(v);
         g_settings.dc_inline = m == DINL_NONE || m == DINL_SMALL ? (u8)m : DINL_AUTO;
-    }
+    } else if (key("RamLimitGB")) {
+        const int gb = atoi(v);
+        if (gb >= (int)RAM_LIMIT_MIN_GB) {
+            u32 u = (u32)gb;
+            if (u > RAM_LIMIT_MAX_GB) u = RAM_LIMIT_MAX_GB;
+            g_settings.ram_limit_gb = u;
+        }
+    } else if (key("UnloadDistant")) g_settings.unload_distant = atoi(v) != 0;
 }
 
 static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
@@ -105,6 +124,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("ClosedPanels=%llu\n", (unsigned long long)g_settings.closed_panels);
     out->appendf("DecompFoldOff=%u\nDecompDecls=%u\nDecompInline=%u\n", g_settings.dc_fold_off, g_settings.dc_decls, g_settings.dc_inline);
     out->appendf("FindC=%d\nFindCase=%d\n", g_settings.find_c ? 1 : 0, g_settings.find_case ? 1 : 0);
+    out->appendf("RamLimitGB=%u\nUnloadDistant=%d\n", g_settings.ram_limit_gb, g_settings.unload_distant ? 1 : 0);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);
@@ -164,5 +184,10 @@ void settings_add_recent(const char* path8) {
 
 void settings_clear_recent() {
     g_settings.recent_count = 0;
+    settings_dirty();
+}
+
+void settings_reset_defaults() {
+    reset_prefs();
     settings_dirty();
 }

@@ -114,6 +114,7 @@ void ui_copy_text(const char* text);
 void ui_focus_panel(u8 panel);         // opens the panel if it was closed, then focuses it
 bool* ui_panel_open(u8 panel);          // the panel's open flag (the tab's close button writes it)
 u32 ui_dockspace();                     // main ImGui dock space id (0 before the first frame)
+void ui_reset_layout();                 // rebuild the default docking layout on the next frame
 // Begins a docked panel window with a close button (focus tracking). Returns false when closed or collapsed (End
 // already called when it was begun).
 bool ui_begin_panel(u8 panel);
@@ -222,13 +223,15 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
                     u32 key, u32 opts);
 u32 decomp_ui_opts();
 void decomp_ui_reset_scratch();
+void decomp_ui_release_scratch();
 void decomp_ui_thread_end();
 void decomp_ui_hook();                          // session detach / free hooks for the decompiler pool & find threads
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
 // Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
-// Decompiler panel and the C listing.
+// Decompiler panel and the C listing, plus the reusable body embedded in Settings.
 void decomp_options_button();
+void decomp_draw_options_body();
 const char* decomp_options_state();     // dev
 // `I` / Shift+I on a decompiler token: inline this call / always inline this function (set_inline, UT_INLINE).
 bool decomp_inline_token(const Session* s, const DcTok* t, bool func);
@@ -335,3 +338,13 @@ void list_filter_focus(u8 panel);
 bool list_filter_clear(u8 panel);
 bool list_has_filter(u8 panel);
 const char* list_filter_text(u8 panel);
+
+// ---- settings (settings_ui.cpp): unified Settings window + footer RAM slider ----
+void settings_ui_open(u8 tab = 0);
+void settings_ui_toggle();
+void settings_ui_draw();
+f32 settings_ui_footer_ram_width();
+void settings_ui_draw_footer_ram(f32 text_y);
+void settings_ui_apply_ram(u32 gb);
+void settings_ui_apply_all();
+const char* settings_ui_state();

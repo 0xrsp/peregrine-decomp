@@ -2968,6 +2968,23 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `session_reaper_drain`, `session_reaper_shutdown`), per-store accounting + O(1) `decomp_pool_detach` /
     `decomp_pool_wait_unused` / `decomp_pool_free_detached`, `clisting_detach`, and `decomp_cmd_detach`. Dirty closes
     persist `.pgdb` synchronously and defer `.pgcache` writing to the reaper; app exit hides the window before draining.
+- 2026-12-02 — Global RAM budget, dynamic decompile eviction, parallel search, and unified Settings window (§6.4, §6.7):
+  - `core/ram_budget.*` adds a global integer GiB budget (`1..64 GiB`, GUI default half of installed RAM clamped to
+    `[2, 32]`; `0`/unconstrained in CLI and tests) backed by throttled `K32GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS_EX`,
+    tracking `max(WorkingSetSize, PrivateUsage)`) and `GlobalMemoryStatusEx`.
+  - Concurrency scales from the RAM limit and throttles dynamically under memory pressure: `core/jobs.cpp` caps
+    `job_threads()` and active `job_start()` workers (falling back to inline execution at cap), `decomp_pool.cpp`
+    dynamically scales up to 16 workers (releasing idle/excess workers' `Decompiler`, `DecompTypeCache`, and `t_names`
+    scratch immediately), and `find.cpp` (disassembly and C Ctrl+F scans, with `thread_local` caches in `listing.cpp`
+    and `stack_names.cpp`) plus `search/insn.cpp` parallelize up to `ram_budget_search_threads()`.
+  - `decomp_pool.cpp` derives dynamic `text_budget`, `out_budget`, and per-worker `code_budget` from live RAM headroom,
+    fixes inactive-tab pinning so only the active tab's visible/near listing functions (`DCPRIO_IMMEDIATE..DCPRIO_NEAR`
+    and active IL panel) stay pinned, and unloads distant `DecompOut` and compact C text (`fn.block`, returning
+    `DPS_DONE -> DPS_TODO`) with a watermark hysteresis band (`sweep_stop_bytes < target_bytes`) and periodic `_heapmin()`
+    so RAM settles near the configured limit without thrashing.
+  - Exposed on the right of the GUI status bar via a compact log2-scaled `1–64 GB` slider (commits on drag release to
+    avoid mid-drag eviction) and unified in a standalone Settings window (`app/settings_ui.cpp`, `File > Settings...`,
+    `Ctrl+,`) consolidating Memory & Performance, Appearance, Listing & Search, Decompiler output options, and Storage.
 
 ## 13. Open questions
 

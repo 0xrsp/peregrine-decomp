@@ -1,5 +1,7 @@
 #include "core/jobs.h"
+#include "core/ram_budget.h"
 #include <windows.h>
+#include <atomic>
 
 // Workers are kept once started: a job is handed to an idle one (or a new one when all are busy, e.g. jobs that start
 // jobs), so short parallel passes don't pay thread creation and the loader's per-thread attach / detach.
@@ -13,6 +15,7 @@ struct JobWorker {
 
 static SRWLOCK s_lock = SRWLOCK_INIT;
 static JobWorker* s_idle;
+static std::atomic<u32> s_active_jobs{0};
 
 static DWORD WINAPI worker_main(void* p) {
     JobWorker* w = (JobWorker*)p;
@@ -20,6 +23,7 @@ static DWORD WINAPI worker_main(void* p) {
         WaitForSingleObject(w->go, INFINITE);
         Job* j = w->job;
         j->fn(j->arg);
+        s_active_jobs.fetch_sub(1, std::memory_order_release);
         SetEvent(w->done);
     }
 }
@@ -50,12 +54,28 @@ void job_start(Job* j, void (*fn)(void* arg), void* arg) {
     j->arg = arg;
     j->thread = nullptr;
     if (!jobs_enabled()) { fn(arg); return; }
+    const u32 budget = ram_budget_analysis_threads();
+    if (budget == 1) { fn(arg); return; }
+    if (budget > 1) {
+        u32 cur = s_active_jobs.load(std::memory_order_relaxed);
+        for (;;) {
+            if (cur >= budget - 1) { fn(arg); return; }
+            if (s_active_jobs.compare_exchange_weak(cur, cur + 1, std::memory_order_acquire, std::memory_order_relaxed))
+                break;
+        }
+    } else {
+        s_active_jobs.fetch_add(1, std::memory_order_relaxed);
+    }
     AcquireSRWLockExclusive(&s_lock);
     JobWorker* w = s_idle;
     if (w) s_idle = w->next_idle;
     ReleaseSRWLockExclusive(&s_lock);
     if (!w) w = new_worker();
-    if (!w) { fn(arg); return; }
+    if (!w) {
+        s_active_jobs.fetch_sub(1, std::memory_order_relaxed);
+        fn(arg);
+        return;
+    }
     w->job = j;
     j->thread = w;
     SetEvent(w->go);
@@ -65,8 +85,11 @@ u32 job_threads(u32 cap) {
     if (!jobs_enabled()) return 1;
     SYSTEM_INFO si;
     GetSystemInfo(&si);
-    const u32 n = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
-    return n < cap ? n : cap;
+    u32 n = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    if (cap < n) n = cap;
+    const u32 budget = ram_budget_analysis_threads();
+    if (budget && budget < n) n = budget;
+    return n;
 }
 
 void job_wait(Job* j) {

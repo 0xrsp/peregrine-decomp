@@ -157,6 +157,7 @@ static ImGuiID s_dockspace;             // the main dock space (views_draw)
 static bool s_placed[PANEL_COUNT];      // placement checked this session
 
 u32 ui_dockspace() { return s_dockspace; }
+void ui_reset_layout() { s_layout_built = false; }
 
 // The dock node of a window (live, else from the ini), or 0.
 static ImGuiID window_dock_id(const char* name) {
@@ -717,8 +718,9 @@ static void run_command(u8 cmd) {
         case CMD_GRAPH_FIT: case CMD_GRAPH_ZOOM_IN: case CMD_GRAPH_ZOOM_OUT: case CMD_GRAPH_ZOOM_100: graph_canvas_command(cmd); break;
         case CMD_TOGGLE_BYTES: g_ui.show_bytes = !g_ui.show_bytes; settings_dirty(); break;
         case CMD_TOGGLE_REGIONS: g_ui.region_colors = !g_ui.region_colors; settings_dirty(); break;
-        case CMD_RESET_LAYOUT: s_layout_built = false; break;
+        case CMD_RESET_LAYOUT: ui_reset_layout(); break;
         case CMD_HELP: s_show_help = !s_show_help; break;
+        case CMD_SETTINGS: settings_ui_toggle(); break;
         case CMD_SAVE: if (ui_doc() && s && s->loaded) save_doc(ui_doc(), false); break;
         case CMD_DIFF: if (s && s->loaded) s_file_dialog = FD_DIFF; break;
         case CMD_SEARCH_BYTES: search_ui_open(SM_BYTES); break;
@@ -862,6 +864,8 @@ static void draw_menu(bool* quit) {
         menu_item("Close", CMD_CLOSE, g_ui.doc_count > 0);
         menu_item("Next file", CMD_NEXT_FILE, g_ui.doc_count > 1);
         menu_item("Previous file", CMD_PREV_FILE, g_ui.doc_count > 1);
+        ImGui::Separator();
+        menu_item("Settings...", CMD_SETTINGS);
         ImGui::Separator();
         if (ImGui::MenuItem("Exit", "Alt+F4")) *quit = true;
         ImGui::EndMenu();
@@ -1033,20 +1037,20 @@ static void draw_status_bar() {
             const u32 dc_done = ds.done + ds.failed;
             const bool show_dc = s && s->an && !session_is_preview(s) && ds.total > 0 && dc_done < ds.total && !ds.full;
             const bool show_zoom = g_ui.zoom != 1.0f;
-            if (show_dc || show_zoom) {
+            {
                 const ImGuiStyle& st = ImGui::GetStyle();
                 const f32 fs = ImGui::GetFontSize();
+                const f32 gap = fs * 1.5f;
                 char dc_txt[96] = "", zoom_txt[32] = "";
                 const f32 bar_w = floorf(fs * 7.5f), bar_h = floorf(fs * 0.55f);
-                f32 right_w = st.WindowPadding.x;
+                f32 right_w = st.WindowPadding.x + settings_ui_footer_ram_width();
                 if (show_zoom) {
                     snprintf(zoom_txt, sizeof(zoom_txt), "Zoom %d%%", (int)(g_ui.zoom * 100.0f + 0.5f));
-                    right_w += ImGui::CalcTextSize(zoom_txt).x;
+                    right_w += ImGui::CalcTextSize(zoom_txt).x + gap;
                 }
                 if (show_dc) {
                     snprintf(dc_txt, sizeof(dc_txt), "Decompiling %u / %u", dc_done, ds.total);
-                    if (show_zoom) right_w += fs * 1.5f;
-                    right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w;
+                    right_w += ImGui::CalcTextSize(dc_txt).x + st.ItemSpacing.x + bar_w + gap;
                 }
                 f32 x = ImGui::GetWindowWidth() - right_w;
                 const f32 min_x = ImGui::GetCursorPosX() + fs;
@@ -1063,17 +1067,20 @@ static void draw_status_bar() {
                     if (txt_hov || bar_hov) {
                         char fail_note[48] = "";
                         if (ds.failed) snprintf(fail_note, sizeof(fail_note), " (%u failed)", ds.failed);
-                        ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u active worker%s)\nCache: %.1f MB C, %.1f MB tokens",
+                        ImGui::SetTooltip("%u / %u functions decompiled%s\nMode: %s (%u / %u worker%s)\nCache: %.1f / %.0f MB C, %.1f / %.0f MB tokens",
                                           dc_done, ds.total, fail_note, ds.max_speed ? "max speed" : "background (low priority)",
-                                          ds.active_workers, ds.active_workers == 1 ? "" : "s",
-                                          (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.out_bytes / (1024.0 * 1024.0));
+                                          ds.active_workers, ds.worker_limit, ds.worker_limit == 1 ? "" : "s",
+                                          (f64)ds.text_bytes / (1024.0 * 1024.0), (f64)ds.text_budget / (1024.0 * 1024.0),
+                                          (f64)ds.out_bytes / (1024.0 * 1024.0), (f64)ds.out_budget / (1024.0 * 1024.0));
                     }
-                    if (show_zoom) {
-                        ImGui::SameLine(0.0f, fs * 1.5f);
-                        ImGui::SetCursorPosY(base_y);
-                    }
+                    ImGui::SameLine(0.0f, gap);
                 }
-                if (show_zoom) ImGui::TextDisabled("%s", zoom_txt);
+                if (show_zoom) {
+                    ImGui::SetCursorPosY(base_y);
+                    ImGui::TextDisabled("%s", zoom_txt);
+                    ImGui::SameLine(0.0f, gap);
+                }
+                settings_ui_draw_footer_ram(base_y);
             }
             ImGui::EndMenuBar();
         }
@@ -1570,6 +1577,7 @@ void views_draw(bool* quit) {
     diff_ui_draw();
     draw_help();
     draw_about();
+    settings_ui_draw();
     g_ui.focus = g_ui.focus_next;
     // A closed listing instance: the others follow the main one again.
     for (u32 i = 0; i < g_ui.doc_count; ++i)

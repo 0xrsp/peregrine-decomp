@@ -2,6 +2,7 @@
 #include "app/decomp_pool.h"
 #include "app/ui.h"
 #include "core/jobs.h"
+#include "core/ram_budget.h"
 #include "core/sort.h"
 #include "core/timer.h"
 #include "db/db_types.h"
@@ -358,7 +359,8 @@ static u32 run_wave_listing(const ListingIndex* lix, const FindQuery* q, BloomIn
     const u32 batch = rem < (warm ? 16384u : 256u) ? rem : (warm ? 16384u : 256u);
     const u32 step = warm ? 32u : 1u;
     const u32 units = (batch + step - 1) / step;
-    u32 nw = job_threads(SCAN_MAX_THREADS);
+    const u32 rb = ram_budget_search_threads();
+    u32 nw = job_threads(rb < SCAN_MAX_THREADS ? rb : SCAN_MAX_THREADS);
     if (nw > units) nw = units;
     if (!nw) nw = 1;
 
@@ -426,7 +428,8 @@ static u32 run_wave_refine(const ListingIndex* lix, const FindQuery* q, const Fi
     const u32 rem = from_count - start;
     const u32 batch = rem < 4096u ? rem : 4096u;
     const u32 units = (batch + 63u) / 64u;
-    u32 nw = job_threads(SCAN_MAX_THREADS);
+    const u32 rb = ram_budget_search_threads();
+    u32 nw = job_threads(rb < SCAN_MAX_THREADS ? rb : SCAN_MAX_THREADS);
     if (nw > units) nw = units;
     if (!nw) nw = 1;
 
@@ -511,7 +514,8 @@ static u32 run_wave_c(const DcPoolStore* st, const Analysis* an, const FindQuery
 
     const u32 step = uniq >= 64 ? 8u : 1u;
     const u32 units = (uniq + step - 1) / step;
-    u32 nw = job_threads(SCAN_MAX_THREADS);
+    const u32 rb = ram_budget_search_threads();
+    u32 nw = job_threads(rb < SCAN_MAX_THREADS ? rb : SCAN_MAX_THREADS);
     if (nw > units) nw = units;
     if (!nw) nw = 1;
 

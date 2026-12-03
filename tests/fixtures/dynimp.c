@@ -318,13 +318,67 @@ __declspec(noinline) static int use_colon_wrapper(void) {
     return resolve_colon(L"fx_colon.dll", "::fx_from_colon") != NULL;
 }
 
+// TensorFlow Lite style: NULL-handle probe followed by two fallback .pyd LoadLibraryW calls.
+__declspec(noinline) static int use_pyd_fallback(int x) {
+    unop fn = (unop)GetProcAddress(NULL, "TF_AcquireFlexDelegate");
+    if (!fn) {
+        HMODULE h = LoadLibraryW(L"_pywrap_tensorflow_internal.pyd");
+        if (!h) {
+            h = LoadLibraryW(L"_pywrap_tensorflow_interpreter_wrapper.pyd");
+            if (!h) return 0;
+        }
+        fn = (unop)GetProcAddress(h, "TF_AcquireFlexDelegate");
+        if (!fn) return 0;
+    }
+    return fn(x);
+}
+
+// NSS / Chromium style: caller fills struct handle field (`t->h = LoadLibraryW(L"nss3.dll")`) and passes
+// fallback-joined HMODULE arguments (`plds4.dll` / `nspr4.dll`, falling back to `t->h`) into a larger init helper.
+typedef struct {
+    FARPROC f[9];
+    HMODULE h;
+} NssTable;
+
+__declspec(noinline) int fx_nss_init(NssTable* t, const wchar_t* dir, HMODULE h_plds, HMODULE h_nspr) {
+    (void)dir;
+    t->f[0] = GetProcAddress(t->h, "NSS_Init");
+    t->f[1] = GetProcAddress(t->h, "NSS_Shutdown");
+    t->f[2] = GetProcAddress(t->h, "PK11_GetInternalKeySlot");
+    t->f[3] = GetProcAddress(t->h, "PK11_FreeSlot");
+    t->f[4] = GetProcAddress(t->h, "PK11_Authenticate");
+    t->f[5] = GetProcAddress(t->h, "PK11SDR_Decrypt");
+    t->f[6] = GetProcAddress(t->h, "SECITEM_FreeItem");
+    t->f[7] = GetProcAddress(h_plds, "PL_ArenaFinish");
+    t->f[8] = GetProcAddress(h_nspr, "PR_Cleanup");
+    if (t->f[0] && t->f[1] && t->f[2] && t->f[3] && t->f[4] && t->f[5] && t->f[6] && t->f[7] && t->f[8]) return 1;
+    if (t->h) FreeLibrary(t->h);
+    t->h = NULL;
+    return 0;
+}
+
+__declspec(noinline) int use_nss_loader(NssTable* t, const wchar_t* dir) {
+    HMODULE h = LoadLibraryW(L"nss3.dll");
+    t->h = h;
+    if (!h) return 0;
+    HMODULE plds = GetModuleHandleW(L"plds4.dll");
+    HMODULE nspr = GetModuleHandleW(L"nspr4.dll");
+    if (!plds) {
+        plds = t->h;
+        nspr = plds;
+    }
+    return fx_nss_init(t, dir, plds, nspr);
+}
+
 int main(int argc, char** argv) {
     (void)argv;
     ModHolder mh = { 0 };
+    NssTable nss = { 0 };
     load();
     argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
             use_unknown_path() + use_joined_handle() + use_struct_handle(&mh, argc) + use_mod_wrapper() +
-            use_caller_field(&mh) + use_env_path() + use_colon_wrapper();
+            use_caller_field(&mh) + use_env_path() + use_colon_wrapper() + use_pyd_fallback(argc) +
+            use_nss_loader(&nss, L"C:");
     unsigned int vk_ver = 0;
     if (use_vulkan_loader(&g_vk_mod, &g_vk_get, &g_vk_create, &vk_ver)) argc += use_vulkan_device(argv);
     if (load_via()) argc += g_via1(argc, 3) + g_via2(argc, 4) + g_gl(argc, 5);

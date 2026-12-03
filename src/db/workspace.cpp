@@ -90,6 +90,25 @@ u32 ws_add_dependencies(Workspace* ws, u32 id, u32 max) {
     return n;
 }
 
+template <class F>
+static bool for_each_dyn_lib(const char* lib, F&& fn) {
+    if (!lib || !lib[0]) return false;
+    const char* sep = strstr(lib, " | ");
+    if (!sep) return strcmp(lib, "(process)") != 0 && fn(lib);
+    char part[300];
+    for (const char* p = lib;;) {
+        sep = strstr(p, " | ");
+        const size_t n = sep ? (size_t)(sep - p) : strlen(p);
+        if (n > 0 && n < sizeof(part)) {
+            memcpy(part, p, n);
+            part[n] = 0;
+            if (strcmp(part, "(process)") != 0 && fn(part)) return true;
+        }
+        if (!sep) return false;
+        p = sep + 3;
+    }
+}
+
 u32 ws_add_runtime_dependencies(Workspace* ws, u32 id, u32 max) {
     const Analysis* a = id < ws->progs.count ? ws->progs.data[id].an : nullptr;
     if (!a || !a->dynimport_count) return 0;
@@ -98,23 +117,27 @@ u32 ws_add_runtime_dependencies(Workspace* ws, u32 id, u32 max) {
     const char* leaf = leaf_of(bin);
     u32 added = 0;
     for (u32 i = 0; i < a->dynimport_count && added < max; ++i) {
-        const char* lib = a->dynimports[i].lib;
-        if (!lib || !lib[0] || ws_find_library(ws, lib) != WS_NONE) continue;
-        // Next to the program, by the library's leaf name ("user32" is "user32.dll" for LoadLibrary).
-        const char* ll = leaf_of(lib);
-        const bool ext = strchr(ll, '.') != nullptr;
-        char cand[1300];
-        snprintf(cand, sizeof(cand), "%.*s%s%s", (int)(leaf - bin), bin, ll, ext ? "" : ".dll");
-        wchar_t wc[1300];
-        wide_from_utf8(wc, ARRAY_COUNT(wc), cand);
-        const DWORD attr = GetFileAttributesW(wc);
-        if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        u32 existing = WS_NONE;
-        const u32 k = project_add(&ws->project, cand, &existing);
-        if (k == WS_NONE) continue;
-        ++added;
-        char err[256];
-        added += project_add_dependencies(&ws->project, k, max - added, err, sizeof(err));
+        const char* dlib = a->dynimports[i].lib;
+        if (!dlib || !dlib[0]) continue;
+        for_each_dyn_lib(dlib, [&](const char* lib) {
+            if (added >= max || ws_find_library(ws, lib) != WS_NONE) return false;
+            // Next to the program, by the library's leaf name ("user32" is "user32.dll" for LoadLibrary).
+            const char* ll = leaf_of(lib);
+            const bool ext = strchr(ll, '.') != nullptr;
+            char cand[1300];
+            snprintf(cand, sizeof(cand), "%.*s%s%s", (int)(leaf - bin), bin, ll, ext ? "" : ".dll");
+            wchar_t wc[1300];
+            wide_from_utf8(wc, ARRAY_COUNT(wc), cand);
+            const DWORD attr = GetFileAttributesW(wc);
+            if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+            u32 existing = WS_NONE;
+            const u32 k = project_add(&ws->project, cand, &existing);
+            if (k == WS_NONE) return false;
+            ++added;
+            char err[256];
+            added += project_add_dependencies(&ws->project, k, max - added, err, sizeof(err));
+            return false;
+        });
     }
     sync_progs(ws);
     if (added) ws->links_ok = false;
@@ -391,12 +414,14 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
     };
     *kind = d.kind == DI_HASH ? (u8)XL_HASH : (u8)XL_DYNAMIC;
     if (d.name || (d.flags & DIF_ORDINAL)) {
-        const u32 to = d.lib ? ws_find_library(ws, d.lib) : WS_NONE;
-        if (to != WS_NONE) {
-            if (to == id) return false;
-            return finish(to, d.name ? export_named(ws, to, d.name) : export_ordinal(ws, to, d.ordinal));
+        if (d.lib) {
+            return for_each_dyn_lib(d.lib, [&](const char* lib) {
+                const u32 to = ws_find_library(ws, lib);
+                if (to == WS_NONE || to == id) return false;
+                return finish(to, d.name ? export_named(ws, to, d.name) : export_ordinal(ws, to, d.ordinal));
+            });
         }
-        if (d.lib || !d.name) return false;     // a library outside the project
+        if (!d.name) return false;
         for (u32 p = 0; p < ws->progs.count; ++p)
             if (p != id && finish(p, export_named(ws, p, d.name))) return true;
         return false;
@@ -606,7 +631,7 @@ u32 ws_dependencies(Workspace* ws, u32 id, WsDep* out, u32 max) {
     const Analysis* a = id < ws->progs.count ? ws->progs.data[id].an : nullptr;
     for (u32 i = 0; a && i < a->dynimport_count && k < max; ++i) {
         const char* lib = a->dynimports[i].lib;
-        if (!lib || (a->dynimports[i].kind == DI_HASH && !(a->dynimports[i].flags & DIF_MODULE_HASH) && !a->dynimports[i].name)) continue;
+        if (!lib || strstr(lib, " | ") || (a->dynimports[i].kind == DI_HASH && !(a->dynimports[i].flags & DIF_MODULE_HASH) && !a->dynimports[i].name)) continue;
         bool dup = false;
         for (u32 j = 0; j < k && !dup; ++j) dup = same_library(out[j].lib, lib);
         if (dup) continue;

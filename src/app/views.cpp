@@ -38,7 +38,7 @@ static f64 s_panels_ms_max;             // dev: slowest panel pass since the las
 static f64 s_close_ms;                  // dev: last close_doc duration on the UI thread
 
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
-    "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Call graph", "Calls",
+    "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Calls",
     "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project", "Manifest", "Metadata",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
@@ -147,7 +147,7 @@ static u8 layout_sibling(u8 panel) {
             return PANEL_SUMMARY;
         case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_STRINGS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
             return PANEL_FUNCTIONS;
-        case PANEL_GRAPH: case PANEL_CALLGRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
+        case PANEL_GRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
         case PANEL_HEX: case PANEL_FRAME: return PANEL_HEX;
         default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search
     }
@@ -593,7 +593,12 @@ void views_init() {
     g_ui.show_bytes = g_settings.show_bytes;
     g_ui.region_colors = g_settings.region_colors;
     for (u32 i = 0; i < MAX_LISTINGS; ++i) g_ui.listing_open[i] = i == 0 || (g_settings.listings >> i) & 1;
-    for (u32 p = 0; p < PANEL_LISTING; ++p) g_ui.panel_open[p] = !((g_settings.closed_panels >> p) & 1);
+    u64 closed = g_settings.closed_panels;
+    if (g_settings.layout_saved && g_settings.layout_version < 4) {
+        // LAYOUT_VERSION 4 merged PANEL_CALLGRAPH (old bit 10) into PANEL_GRAPH: shift bits above 10 down by 1.
+        closed = (closed & ((1ull << 10) - 1)) | ((closed >> 11) << 10);
+    }
+    for (u32 p = 0; p < PANEL_LISTING; ++p) g_ui.panel_open[p] = !((closed >> p) & 1);
     s_layout_built = g_settings.layout_saved;
     g_ui.focus = g_ui.focus_next = PANEL_NONE;
 }
@@ -658,6 +663,7 @@ static void run_command(u8 cmd) {
     if (emu_ui_command(cmd)) return;
     Session* s = ui_ses();
     if (g_ui.focus == PANEL_DECOMP && decomp_ui_command(cmd)) return;     // its own cursor, names and comments
+    if (g_ui.focus == PANEL_GRAPH && graph_view_command(cmd)) return;     // inline find, Esc, Enter in Calls/Refs
     if (panel_is_listing(g_ui.focus) && clisting_command(ui_nav(), cmd)) return;     // a listing in C mode
     if (mg_ui_panel(g_ui.focus) && mg_ui_command(g_ui.focus, cmd)) return;            // Members / Manifest / Metadata
     switch (cmd) {
@@ -708,12 +714,13 @@ static void run_command(u8 cmd) {
                 ui_focus_panel((u8)(PANEL_LISTING + (d ? d->active : 0)));
                 if (Nav* nv = ui_nav()) nv->scroll = SCROLL_CENTER;
             } else {
+                graph_view_set_mode(GRAPH_MODE_CFG);
                 ui_focus_panel(PANEL_GRAPH);
                 graph_view_reveal();
             }
             break;
         case CMD_SHOW_GRAPH: ui_focus_panel(PANEL_GRAPH); graph_view_reveal(); break;
-        case CMD_SHOW_CALLGRAPH: ui_focus_panel(PANEL_CALLGRAPH); break;
+        case CMD_SHOW_CALLGRAPH: graph_view_set_mode(GRAPH_MODE_CALLS); ui_focus_panel(PANEL_GRAPH); break;
         case CMD_SHOW_CALLS: ui_focus_panel(PANEL_CALLS); break;
         case CMD_GRAPH_FIT: case CMD_GRAPH_ZOOM_IN: case CMD_GRAPH_ZOOM_OUT: case CMD_GRAPH_ZOOM_100: graph_canvas_command(cmd); break;
         case CMD_TOGGLE_BYTES: g_ui.show_bytes = !g_ui.show_bytes; settings_dirty(); break;
@@ -922,7 +929,7 @@ static void draw_menu(bool* quit) {
             { PANEL_LISTING, CMD_SHOW_LISTING }, { PANEL_FUNCTIONS, CMD_SHOW_FUNCTIONS }, { PANEL_STRINGS, CMD_SHOW_STRINGS },
             { PANEL_XREFS, CMD_SHOW_XREFS }, { PANEL_IMPORTS, CMD_SHOW_IMPORTS }, { PANEL_EXPORTS, CMD_SHOW_EXPORTS },
             { PANEL_SEGMENTS, CMD_SHOW_SEGMENTS }, { PANEL_SUMMARY, CMD_SHOW_SUMMARY }, { PANEL_HEX, CMD_SHOW_HEX },
-            { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLGRAPH, CMD_SHOW_CALLGRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
+            { PANEL_GRAPH, CMD_SHOW_GRAPH }, { PANEL_CALLS, CMD_SHOW_CALLS },
             { PANEL_BOOKMARKS, CMD_SHOW_BOOKMARKS }, { PANEL_SYMBOLS, CMD_SHOW_SYMBOLS }, { PANEL_DECOMP, CMD_SHOW_DECOMP },
             { PANEL_IL, CMD_SHOW_IL }, { PANEL_TYPES, CMD_SHOW_TYPES }, { PANEL_FRAME, CMD_SHOW_FRAME }, { PANEL_PROJECT, CMD_SHOW_PROJECT },
             { PANEL_MEMBERS, CMD_SHOW_MEMBERS }, { PANEL_MANIFEST, CMD_SHOW_MANIFEST }, { PANEL_METADATA, CMD_SHOW_METADATA },
@@ -1211,8 +1218,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IMPORTS), left_bottom);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_EXPORTS), left_bottom);
     for (u32 i = 0; i < MAX_LISTINGS; ++i) ImGui::DockBuilderDockWindow(panel_name((u8)(PANEL_LISTING + i)), main);
-    ImGui::DockBuilderDockWindow(panel_name(PANEL_GRAPH), main);          // M5: tabs next to the listing
-    ImGui::DockBuilderDockWindow(panel_name(PANEL_CALLGRAPH), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_GRAPH), main);          // M5: unified Graph tab next to Listing
     ImGui::DockBuilderDockWindow(panel_name(PANEL_DECOMP), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_METADATA), main);
@@ -1344,8 +1350,6 @@ static void script_state_line(u32 step) {
     }
     char graph[512];                    // M5
     graph_view_state(graph, sizeof(graph));
-    fprintf(s_script.out, "  %s\n", graph);
-    callgraph_view_state(graph, sizeof(graph));
     fprintf(s_script.out, "  %s\n", graph);
     fprintf(s_script.out, "  %s\n", mg_ui_state());
     const ImGuiContext& g = *GImGui;
@@ -1497,9 +1501,9 @@ static void script_frame(bool* quit) {
 
 // ---- frame -----------------------------------------------------------------------------------------
 
-// M5 graphs: Graph (CFG), Call graph, Calls. They read the active listing's cursor and report moves and jumps.
+// M5 graphs: unified Graph (CFG / Calls / Refs) and Calls (caller / callee trees).
 static void draw_graph_panels() {
-    static const u8 panels[] = { PANEL_GRAPH, PANEL_CALLGRAPH, PANEL_CALLS };
+    static const u8 panels[] = { PANEL_GRAPH, PANEL_CALLS };
     const Session* s = ui_ses();
     const Analysis* a = s ? s->an : nullptr;
     const u32 gen = s ? s->generation * 2654435761u + s->db.version : 0;      // renames re-layout the graphs
@@ -1509,9 +1513,8 @@ static void draw_graph_panels() {
         const char* title = panel_name(p);
         if (!ui_panel_prepare(p)) continue;
         bool* open = ui_panel_open(p);
-        const bool focused = p == PANEL_GRAPH      ? graph_view_draw(title, open, a, gen, ui_mono(), &gn)
-                             : p == PANEL_CALLGRAPH ? callgraph_view_draw(title, open, a, gen, ui_mono(), &gn)
-                                                    : calltree_view_draw(title, open, a, gen, ui_mono(), &gn);
+        const bool focused = p == PANEL_GRAPH ? graph_view_draw(title, open, a, gen, ui_mono(), &gn)
+                                              : calltree_view_draw(title, open, a, gen, ui_mono(), &gn);
         if (focused) g_ui.focus_next = p;
         if (gn.jump != RVA_NONE) ui_navigate(gn.jump);
         else if (gn.select != RVA_NONE) ui_move_to(gn.select);

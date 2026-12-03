@@ -73,7 +73,8 @@ struct CallSubgraph {
     u8* dist_down;
     LayoutInEdge* edges; u32 edge_count;
     u8* edge_flags;                 // CallFlags
+    u32* edge_sites;                // call / jump site count per edge
     bool truncated;                 // hit max_nodes
 };
 bool callgraph_neighbourhood(CallSubgraph* sg, const CallGraph* cg, u32 center, u32 up, u32 down, u32 max_nodes,
-                             Arena* arena);
+                             Arena* arena, bool include_imports = true);

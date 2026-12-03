@@ -206,7 +206,7 @@ const char* cg_node_name(const CallGraph* cg, const Analysis* a, u32 node, char*
 }
 
 bool callgraph_neighbourhood(CallSubgraph* sg, const CallGraph* cg, u32 center, u32 up, u32 down, u32 max_nodes,
-                             Arena* arena) {
+                             Arena* arena, bool include_imports) {
     *sg = {};
     if (center >= cg->node_count || !max_nodes) return true;
     u32* local = arena_push_array<u32>(arena, cg->node_count);
@@ -240,7 +240,9 @@ bool callgraph_neighbourhood(CallSubgraph* sg, const CallGraph* cg, u32 center, 
             const u32 count = dir == 0 ? cg_caller_count(cg, node) : cg_callee_count(cg, node);
             for (u32 i = 0; i < count; ++i) {
                 const CallEdge* e = dir == 0 ? cg_caller(cg, node, i) : cg_callee(cg, node, i);
-                const u32 l = add(dir == 0 ? e->caller : e->callee);
+                const u32 next_node = dir == 0 ? e->caller : e->callee;
+                if (!include_imports && cg_is_import(cg, next_node)) continue;
+                const u32 l = add(next_node);
                 if (l == NONE) break;
                 if (dist[l] == 0xFF) {
                     dist[l] = (u8)(dist[cur] + 1);
@@ -254,7 +256,8 @@ bool callgraph_neighbourhood(CallSubgraph* sg, const CallGraph* cg, u32 center, 
     for (u32 i = 0; i < sg->node_count; ++i) total += cg_callee_count(cg, sg->nodes[i]);
     sg->edges = arena_push_array<LayoutInEdge>(arena, total + 1);
     sg->edge_flags = arena_push_array<u8>(arena, total + 1);
-    if (!sg->edges || !sg->edge_flags) return false;
+    sg->edge_sites = arena_push_array<u32>(arena, total + 1);
+    if (!sg->edges || !sg->edge_flags || !sg->edge_sites) return false;
     for (u32 i = 0; i < sg->node_count; ++i) {
         const u32 node = sg->nodes[i];
         for (u32 k = 0; k < cg_callee_count(cg, node); ++k) {
@@ -263,6 +266,7 @@ bool callgraph_neighbourhood(CallSubgraph* sg, const CallGraph* cg, u32 center, 
             if (to == NONE) continue;
             sg->edges[sg->edge_count] = { i, to };
             sg->edge_flags[sg->edge_count] = e->flags;
+            sg->edge_sites[sg->edge_count] = e->sites;
             ++sg->edge_count;
         }
     }

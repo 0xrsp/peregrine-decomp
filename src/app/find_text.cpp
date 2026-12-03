@@ -36,12 +36,24 @@ u32 char_common(char c) {
     }
 }
 
-FORCE_INLINE void bloom_hashes(u8 c0, u8 c1, u8 c2, u32* b0, u32* b1) {
+FORCE_INLINE u32 bloom_hash(u8 c0, u8 c1, u8 c2) {
     const u32 v = (u32)c0 | ((u32)c1 << 8) | ((u32)c2 << 16);
-    const u32 h = v * 2654435761u;
-    *b0 = (h >> 20) & (FIND_BLOOM_BITS - 1);
-    *b1 = ((h * 2246822519u) >> 20) & (FIND_BLOOM_BITS - 1);
+    return ((v * 2654435761u) >> 20) & (FIND_BLOOM_BITS - 1);
 }
+
+// Per-byte classification for fast canonicalization / Bloom building: bit 0 = space, bit 1 = word char.
+constexpr struct CanonLut {
+    u8 cls[256];
+    u8 low[256];
+    constexpr CanonLut() : cls{}, low{} {
+        for (u32 i = 0; i < 256; ++i) {
+            const bool sp = (i == ' ' || i == '\t');
+            const bool wd = (i >= 'a' && i <= 'z') || (i >= 'A' && i <= 'Z') || (i >= '0' && i <= '9') || i == '_' || i >= 0x80;
+            cls[i] = (u8)((sp ? 1u : 0u) | (wd ? 2u : 0u));
+            low[i] = (u8)((i >= 'A' && i <= 'Z') ? (i + 32) : i);
+        }
+    }
+} CANON_LUT{};
 
 // "48 8B ?? C4" (two or more bytes), or "488BC4" (two or more bytes without spaces).
 void parse_bytes(FindQuery* q, const char* s) {
@@ -256,13 +268,12 @@ void compile_bloom(FindQuery* q) {
     q->bloom_count = 0;
     if (n < 3) return;
     const u32 nt = n - 2;
-    const u32 probes = nt < FIND_BLOOM_MAX_PROBES ? nt : FIND_BLOOM_MAX_PROBES;
+    const u32 max_probes = FIND_BLOOM_MAX_PROBES * 2;
+    const u32 probes = nt < max_probes ? nt : max_probes;
     for (u32 k = 0; k < probes; ++k) {
         const u32 i = probes == nt ? k : (u32)((u64)k * (nt - 1) / (probes - 1));
-        u32 b0, b1;
-        bloom_hashes((u8)lower(src[i]), (u8)lower(src[i + 1]), (u8)lower(src[i + 2]), &b0, &b1);
-        q->bloom_bits[q->bloom_count++] = (u16)b0;
-        q->bloom_bits[q->bloom_count++] = (u16)b1;
+        const u32 b = bloom_hash(CANON_LUT.low[(u8)src[i]], CANON_LUT.low[(u8)src[i + 1]], CANON_LUT.low[(u8)src[i + 2]]);
+        q->bloom_bits[q->bloom_count++] = (u16)b;
     }
 }
 
@@ -274,17 +285,21 @@ FORCE_INLINE u32 line_off_at(const void* lines, u32 stride, u32 idx) {
 
 u32 find_canon(const char* s, u32 len, bool match_case, char* out, u32* map) {
     u32 n = 0;
+    u8 prev_wd = 0;
     bool gap = false;
     for (u32 i = 0; i < len; ++i) {
-        const char c = s[i];
-        if (is_space(c)) { gap = true; continue; }
-        if (gap && n && is_word(out[n - 1]) && is_word(c)) {
+        const u8 c = (u8)s[i];
+        const u8 cl = CANON_LUT.cls[c];
+        if (cl & 1u) { gap = true; continue; }
+        const u8 wd = cl & 2u;
+        if (gap && (prev_wd & wd)) {
             if (map) map[n] = i - 1;
             out[n++] = ' ';
         }
         gap = false;
+        prev_wd = wd;
         if (map) map[n] = i;
-        out[n++] = match_case ? c : lower(c);
+        out[n++] = match_case ? (char)c : (char)CANON_LUT.low[c];
     }
     return n;
 }
@@ -331,7 +346,7 @@ bool find_match(const FindQuery* q, const char* canon, u32 n, u32 from, u32* at,
     return true;
 }
 
-bool find_anchor_in_buf(const FindQuery* q, const char* s, u32 len) {
+bool find_has_anchor(const FindQuery* q, const char* s, u32 len) {
     if (!q->anchor_len) return true;
     return len >= q->anchor_len && find_anchor(q, s, len, 0) != ~0u;
 }
@@ -412,29 +427,35 @@ bool find_in_bytes(const FindQuery* q, const u8* mem, u32 mem_size, u32 start, u
     return false;
 }
 
-void find_bloom_add_line(u64* bits, const char* s, u32 len) {
-    if (len > LINE_MAX) len = LINE_MAX;
+void find_bloom_add_text(u64* bits, const char* s, u32 len) {
     u32 n = 0;
     u8 c0 = 0, c1 = 0;
+    u8 prev_wd = 0;
     bool gap = false;
     auto emit = [&](u8 c) {
         if (n >= 2) {
-            u32 b0, b1;
-            bloom_hashes(c0, c1, c, &b0, &b1);
-            bits[b0 >> 6] |= 1ull << (b0 & 63);
-            bits[b1 >> 6] |= 1ull << (b1 & 63);
+            const u32 b = bloom_hash(c0, c1, c);
+            bits[b >> 6] |= 1ull << (b & 63);
         }
         c0 = c1;
         c1 = c;
         ++n;
     };
     for (u32 i = 0; i < len; ++i) {
-        const char ch = s[i];
-        if (is_space(ch)) { gap = true; continue; }
-        if (gap && n && is_word((char)c1) && is_word(ch)) emit(' ');
+        const u8 ch = (u8)s[i];
+        const u8 cl = CANON_LUT.cls[ch];
+        if (cl & 1u) { gap = true; continue; }
+        const u8 wd = cl & 2u;
+        if (gap && (prev_wd & wd)) emit(' ');
         gap = false;
-        emit((u8)lower(ch));
+        prev_wd = wd;
+        emit(CANON_LUT.low[ch]);
     }
+}
+
+void find_bloom_add_line(u64* bits, const char* s, u32 len) {
+    if (len > LINE_MAX) len = LINE_MAX;
+    find_bloom_add_text(bits, s, len);
 }
 
 bool find_bloom_may_match(const FindQuery* q, const u64* bits) {

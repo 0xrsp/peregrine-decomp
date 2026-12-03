@@ -514,6 +514,50 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
             CHECK(memcmp(full_text.data + x.off, tiny_all_text.data + y.off, x.len) == 0);
     }
 
+    // Verify dc_text_scan_chunk (per-chunk Bloom + single-LZ4 + lazy-line-decode) matches dc_text_get 100% across
+    // sealed chunks AND open_buf (`tiny` still has an unsealed open_buf).
+    {
+        const char* cqs[] = { "return", "RETURN", "if (", "0x1400", "nothing_like_this_xyz", ";", "a1", "sub_" };
+        Vec<u8> raw_buf = {};
+        Vec<u32> line_hits = {};
+        Vec<DcTextScanHit> chunk_hits = {}, ref_chunk = {};
+        for (const char* qs : cqs) {
+            for (int mc = 0; mc < 2; ++mc) {
+                FindQuery cq = {};
+                CHECK(find_compile(&cq, qs, mc != 0));
+                chunk_hits.count = 0;
+                ref_chunk.count = 0;
+                u32 more = 0;
+                for (u32 cid = 0; cid < store.chunks.count; ++cid)
+                    dc_text_scan_chunk(&store, cid, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more);
+                dc_text_scan_chunk(&store, DC_TEXT_CHUNK_OPEN, &cq, &raw_buf, &line_hits, &chunk_hits, 100000, &more);
+                for (u32 f = 0; f < a->func_count; ++f) {
+                    const DcPoolLine* gln = nullptr;
+                    const char* gtx = nullptr;
+                    u32 glc = 0;
+                    if (!dc_text_get(&store, f, &cache, &gln, &glc, &gtx)) continue;
+                    for (u32 i = 0; i < glc; ++i) {
+                        const u32 a0 = gln[i].off, b0 = gln[i + 1].off;
+                        if (find_in_line(&cq, gtx + a0, b0 - a0))
+                            vec_push(&ref_chunk, DcTextScanHit{ f, i, gln[i].lo });
+                    }
+                }
+                CHECKF(chunk_hits.count == ref_chunk.count && more == 0,
+                       "dc_text_scan_chunk count mismatch for '%s' (case=%d): got %u exp %u",
+                       qs, mc, chunk_hits.count, ref_chunk.count);
+                for (u32 i = 0; i < chunk_hits.count && i < ref_chunk.count; ++i) {
+                    CHECK(chunk_hits.data[i].func == ref_chunk.data[i].func &&
+                          chunk_hits.data[i].line == ref_chunk.data[i].line &&
+                          chunk_hits.data[i].lo == ref_chunk.data[i].lo);
+                }
+            }
+        }
+        vec_free(&raw_buf);
+        vec_free(&line_hits);
+        vec_free(&chunk_hits);
+        vec_free(&ref_chunk);
+    }
+
     // DB rename invalidates signature & overwrite updates text cleanly.
     if (first_with_ref != NONE) {
         CHECK(db_set_name(&db, first_ref_rva, "my_renamed_sym", SRC_GUI));
@@ -588,7 +632,7 @@ TEST(test_decomp_text_store, "decomp_text: chunked LZ4, eviction, and streaming 
             if (tl) { vec_reserve(&text, tl); memcpy(text.data, gtx, tl); text.count = tl; }
             Vec<u8> packed = {};
             u32 poff = 0;
-            const u32 psz = dc_text_pack_entry(lines, refs, text, &packed, &poff);
+            const u32 psz = dc_text_pack_entry(f, lines, refs, text, &packed, &poff);
             CHECK(psz > 0);
             CHECK(dc_text_install_entry(&async_st, f, packed.data + poff, psz, 123u, &cache, nullptr, 1, true));
             vec_free(&packed);

@@ -88,6 +88,8 @@ bool eh_build(Builder* b);
 // rtti.cpp: COL -> TypeDescriptor -> hierarchy, vftables (image-only, once). Then per round: seeds slots.
 bool rtti_scan(Builder* b);
 u32 rtti_seed(Builder* b);
+// rtti.cpp: auto-names unnamed vtable slot functions in stripped binaries using RTTI class hierarchies.
+void rtti_name_functions(Builder* b);
 // rtti.cpp: vftables without RTTI (/GR- builds), detected from vptr stores after xrefs are built.
 void rtti_scan_no_rtti(Builder* b);
 // gaps.cpp: conservative gap analysis over unclaimed executable bytes. Returns seeds added.

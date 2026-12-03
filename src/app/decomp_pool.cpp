@@ -5,6 +5,7 @@
 #include "core/ram_budget.h"
 #include "core/timer.h"
 #include <windows.h>
+#include <intrin.h>
 #include <atomic>
 #include <malloc.h>
 #include <stdio.h>
@@ -15,11 +16,16 @@ namespace {
 
 constexpr u32 POOL_MAX_THREADS = 16;            // max worker threads in max-speed mode
 constexpr u32 POOL_MAX_BG_THREADS = 8;          // max worker threads in background mode
-constexpr u32 POOL_BATCH_MAX = 8;               // max functions claimed per sweep / stream batch
-constexpr u32 POOL_BATCH_INSNS = 512;           // instruction budget per sweep batch (keeps hot latency low)
+constexpr u32 POOL_BATCH_MAX = 8;               // max functions claimed per cached sweep batch
+constexpr u32 POOL_BATCH_INSNS = 512;           // instruction budget per cached sweep batch (keeps hot latency low)
+constexpr u32 POOL_STREAM_BATCH_MAX = 32;       // max functions claimed per streaming batch (cuts lock contention)
+constexpr u32 POOL_STREAM_BATCH_INSNS = 2048;   // instruction budget per streaming batch (preempted via s_hot_epoch)
+constexpr u64 STREAM_CODE_BUDGET = 8 * MiB;     // compact per-worker x86 code cache budget while streaming
 constexpr u32 POOL_IL_MAX = 8;                  // functions keeping full IL text at once
 constexpr u32 WORKER_IDLE_MS = 5000;            // idle workers release Decompiler after 5 s
-constexpr u64 HEAPMIN_THRESHOLD = 16 * MiB;     // call _heapmin() after freeing this much pool memory
+constexpr u64 HEAPMIN_THRESHOLD = 32 * MiB;     // call _heapmin() after freeing this much pool memory
+constexpr f64 HEAPMIN_MIN_INTERVAL_S = 1.0;     // minimum interval between periodic _heapmin() calls
+constexpr f64 BUDGET_CHECK_INTERVAL_S = 0.25;   // periodic budget refresh interval during streaming
 constexpr f64 PRESSURE_EVICT_S = 0.25;          // minimum interval between OS-pressure text evictions
 constexpr u32 STREAM_TEXT_CAP = 32 * MiB;       // cap on buffered streamed hit line text before draining
 
@@ -90,7 +96,7 @@ struct DcPoolBatch {
     u32 key;
     u32 opts;
     u32 count;
-    u32 funcs[POOL_BATCH_MAX];
+    u32 funcs[POOL_STREAM_BATCH_MAX];
     bool is_hot;
     bool need_il;
     bool is_refresh;
@@ -99,6 +105,7 @@ struct DcPoolBatch {
     bool has_db_text;                           // UT_NAME or UT_COMMENT non-empty when claimed
     bool want_clone;                            // snapshot of whether to clone DecompOut
     u32 stream_gen;                             // st->stream_gen when claimed
+    u32 timing_gen;                             // st->timing_gen when claimed
     FindQuery stream_q;                         // snapshot of active query for unlocked worker scanning
 };
 
@@ -169,6 +176,8 @@ struct DcPoolStore {
     u32 stream_pick;
     u32 stream_done;                            // uncached functions streamed cleanly for `stream_gen`
     u32 stream_running;                         // workers currently streaming for `stream_gen`
+    bool stream_latched;                        // latched into streaming mode until headroom recovers or budget changes
+    bool stream_exhausted;                      // all uncached functions already claimed/streamed for `stream_gen`
     bool stream_q_valid;
     FindQuery stream_q;
     Vec<DcPoolStreamHit> stream_hits;
@@ -190,15 +199,26 @@ struct DcPoolStore {
     // Per-store byte / IL accounting (so detach updates globals in O(1)).
     u64 out_bytes;
     u32 il_count;
+
+    // Wall-clock (union of active worker intervals) and worker CPU time for the current (key, opts) generation.
+    u32 timing_gen;
+    u32 timing_workers;
+    f64 wall_active_since;
+    f64 wall_sec;
+    f64 worker_sec;
+    f64 cpu_fallback_sec;
+    u64 cpu_cycles;
 };
 
 static CONDITION_VARIABLE s_cv = CONDITION_VARIABLE_INIT;
 static bool s_started, s_quit;
 static DcPoolWorker s_workers[POOL_MAX_THREADS];
 static u32 s_worker_count;
+static u32 s_cpu_count = 1;
 static u32 s_bg_max = 1;                        // max background workers for this CPU count (<= POOL_MAX_BG_THREADS)
 static u32 s_bg_workers = 1;                    // active workers in background mode (capped by s_worker_limit)
 static bool s_bg_throttle;                      // true only on <= 2 logical CPUs
+static bool s_bg_paused;                        // true while non-C listing search is actively scanning
 static u32 s_active_workers;
 static DcPoolStore s_stores[MAX_DOCS];
 static DcPoolStore* s_active;                   // active tab's store
@@ -229,6 +249,10 @@ static u64 s_sweep_stop_bytes;
 static u32 s_unloaded_total;
 static u64 s_freed_since_heapmin;
 static std::atomic<bool> s_heapmin_pending;
+static std::atomic<bool> s_heapmin_force;
+static std::atomic<u64> s_last_heapmin_ms;
+static f64 s_last_budget_check;
+static u64 s_out_pinned_floor;                  // s_out_bytes when evict_outs found 0 evictable entries (0 = unknown)
 static bool s_budget_evict_pending;
 static bool s_budget_evict_force;
 static f64 s_last_pressure_evict;
@@ -240,6 +264,29 @@ static Rva s_frame_cursor;
 static u32 s_frame_hints[DCPRIO_COUNT][FRAME_HINT_CAP];
 static u32 s_frame_hint_count[DCPRIO_COUNT];
 static u32 s_frame_il_func = NONE;
+
+// TSC rate calibration for converting QueryThreadCycleTime deltas (which count at the TSC rate) to seconds.
+static u64 s_cal_ticks;
+static u64 s_cal_tsc;
+static f64 s_sec_per_cycle;
+
+static void calibrate_tsc_begin() {
+    if (s_cal_ticks) return;
+    s_cal_ticks = timer_ticks();
+    s_cal_tsc = __rdtsc();
+}
+
+static f64 tsc_sec_per_cycle() {
+    if (s_sec_per_cycle > 0.0) return s_sec_per_cycle;
+    if (!s_cal_ticks) return 0.0;
+    const u64 dt_ticks = timer_ticks() - s_cal_ticks;
+    const u64 dt_tsc = __rdtsc() - s_cal_tsc;
+    if (!dt_ticks || !dt_tsc) return 0.0;
+    const f64 dt_sec = (f64)dt_ticks * timer_tick_seconds();
+    const f64 rate = dt_sec / (f64)dt_tsc;
+    if (dt_sec >= 0.05) s_sec_per_cycle = rate;
+    return rate;
+}
 
 static void ensure_workers(u32 want);
 
@@ -297,8 +344,21 @@ static void trash_free(DcPoolTrash* tr) {
     tr->raw_bufs.count = 0;
 }
 
-static void run_pending_heapmin() {
-    if (s_heapmin_pending.exchange(false, std::memory_order_acq_rel)) _heapmin();
+static void run_pending_heapmin(bool streaming_busy = false) {
+    const bool force = s_heapmin_force.load(std::memory_order_acquire);
+    if (!force && (streaming_busy || !s_heapmin_pending.load(std::memory_order_acquire))) return;
+    if (!force) {
+        const u64 now_ms = (u64)(timer_now() * 1000.0);
+        u64 prev_ms = s_last_heapmin_ms.load(std::memory_order_relaxed);
+        if (prev_ms && now_ms > prev_ms && now_ms - prev_ms < (u64)(HEAPMIN_MIN_INTERVAL_S * 1000.0)) return;
+        if (!s_last_heapmin_ms.compare_exchange_strong(prev_ms, now_ms, std::memory_order_relaxed)) return;
+    }
+    const bool did_force = s_heapmin_force.exchange(false, std::memory_order_acq_rel);
+    const bool did_pend = s_heapmin_pending.exchange(false, std::memory_order_acq_rel);
+    if (did_force || did_pend) {
+        s_last_heapmin_ms.store((u64)(timer_now() * 1000.0), std::memory_order_relaxed);
+        _heapmin();
+    }
 }
 
 // ---- compact C text accounting & streaming helpers -------------------------------------------------------------
@@ -329,9 +389,11 @@ static void store_reset_stream(DcPoolStore* st) {
     st->stream_pick = st->pick;
     st->stream_done = 0;
     st->stream_running = 0;
+    st->stream_exhausted = false;
     st->stream_hits.count = 0;
     st->stream_text.count = 0;
     st->stream_more = 0;
+    s_hot_epoch.fetch_add(1, std::memory_order_release);        // abort any in-flight stream batch for the old query
 }
 
 static void append_stream_matches(DcPoolStore* st, u32 func, const char* text_base, const StreamMatch* matches, u32 count) {
@@ -510,7 +572,10 @@ static void evict_outs(u64 target_out, bool tight, DcPoolTrash* tr = nullptr) {
                 ++evictable;
             }
         }
-        if (!evictable) break;
+        if (!evictable) {
+            if (tight) s_out_pinned_floor = s_out_bytes;
+            break;
+        }
         const u64 cutoff = (goal == 0 || pass == 4) ? max_s : min_s + (max_s - min_s) / 4;
         for (DcPoolStore& st : s_stores) {
             if (!st.an || !st.funcs || s_out_bytes <= goal) continue;
@@ -656,6 +721,7 @@ static u32 evict_texts(u64 target_text, u64 min_free_bytes, DcPoolTrash* tr = nu
                     }
                     if (ps > st.text.stored_bytes) freed += ps - st.text.stored_bytes;
                     account_text_delta(&st, ps, pr);
+                    if (unloaded_count) st.stream_exhausted = false;
                 }
             }
             free(pinned);
@@ -672,19 +738,42 @@ static void maybe_heapmin() {
     }
 }
 
+static bool is_tight_pressure() {
+    return s_out_budget == 0 || (s_target_bytes != 0 && s_proc_bytes >= s_target_bytes) || ram_budget_sys_low_ram();
+}
+
 static RamBudgets refresh_budgets(bool force_sample) {
     const RamBudgets b = ram_budget_compute(s_text_bytes, s_out_bytes, force_sample);
     s_text_budget = b.text_budget;
     s_out_budget = b.out_budget;
     s_worker_code_budget = b.worker_code_budget;
+    s_proc_bytes = b.proc_bytes;
+    s_target_bytes = b.target_bytes;
+    s_sweep_stop_bytes = b.sweep_stop_bytes;
+
+    // Clear streaming latch only once generous RAM/text headroom returns (prevents 200 ms flip-flopping).
+    if (s_active && s_active->stream_latched && !b.sys_low_ram &&
+        s_text_bytes + 16 * MiB < b.text_budget && (!b.target_bytes || b.proc_bytes + 64 * MiB < b.sweep_stop_bytes)) {
+        s_active->stream_latched = false;
+    }
+
     u32 cap = s_find_open ? b.search_threads : b.decomp_workers;
+    const bool under_sweep = !b.target_bytes || (s_text_bytes < b.text_budget && b.proc_bytes < b.sweep_stop_bytes);
+    const bool active_stream = s_active && is_streaming_store(s_active) && s_active->todo > 0 &&
+                               (s_active->stream_latched || (!under_sweep && !has_evictable_inactive(s_active)));
+    if (active_stream) {
+        // Streaming discards rendered C text and DecompOut, keeping only a compact code cache per worker.
+        // Scale stably from configured limit & CPU count (not live proc_bytes jitter) so workers don't thrash.
+        const u64 stream_cb = b.sys_low_ram ? 4 * MiB : STREAM_CODE_BUDGET;
+        if (s_worker_code_budget > stream_cb) s_worker_code_budget = stream_cb;
+        u32 stream_cap = b.sys_low_ram ? 2u : (b.limit_gb <= 1 ? 4u : b.limit_gb <= 2 ? 8u : POOL_MAX_THREADS);
+        if (stream_cap > s_cpu_count) stream_cap = s_cpu_count;
+        if (stream_cap > cap) cap = stream_cap;
+    }
     if (cap < 1) cap = 1;
     if (cap > POOL_MAX_THREADS) cap = POOL_MAX_THREADS;
     s_worker_limit = cap;
     s_bg_workers = s_bg_max < cap ? s_bg_max : cap;
-    s_proc_bytes = b.proc_bytes;
-    s_target_bytes = b.target_bytes;
-    s_sweep_stop_bytes = b.sweep_stop_bytes;
     return b;
 }
 
@@ -730,14 +819,17 @@ static void enforce_budget(bool force_sample, DcPoolTrash* tr = nullptr) {
 
     const bool tight = b.proc_bytes >= b.target_bytes || b.sys_low_ram;
     const u64 out_before = s_out_bytes;
-    if (s_out_bytes > b.out_budget) evict_outs(b.out_budget, tight, tr);
+    if (s_out_bytes > b.out_budget && (!tight || s_out_bytes > s_out_pinned_floor)) evict_outs(b.out_budget, tight, tr);
     const u64 out_freed = out_before > s_out_bytes ? out_before - s_out_bytes : 0;
 
     bool unloaded_any = false;
     if (ram_budget_unload_distant() || b.sys_low_ram) {
-        const bool over_text = s_text_bytes > b.text_budget;
+        const bool streaming_active = s_active && is_streaming_store(s_active) && s_active->stream_latched;
+        const bool over_text = s_text_bytes > b.text_budget &&
+                               (!streaming_active || b.sys_low_ram || s_text_bytes > b.text_budget + 8 * MiB);
         const f64 now = timer_now();
         const bool over_proc = b.proc_bytes > b.target_bytes &&
+                               (!streaming_active || b.sys_low_ram || has_evictable_inactive(s_active)) &&
                                (force_sample || now - s_last_pressure_evict >= PRESSURE_EVICT_S);
         if (over_text || over_proc) {
             u64 excess = 0;
@@ -767,10 +859,14 @@ static void request_budget_enforce(bool force_sample) {
     const u32 prev_limit = s_worker_limit;
     const RamBudgets b = refresh_budgets(force_sample);
     if (s_started && !s_quit && s_worker_limit > s_worker_count) ensure_workers(s_worker_limit);
-    const bool over_out = s_out_bytes > b.out_budget;
+    const bool tight = b.proc_bytes >= b.target_bytes || b.sys_low_ram;
+    const bool over_out = s_out_bytes > b.out_budget && (force_sample || !tight || s_out_bytes > s_out_pinned_floor);
     const bool unload = ram_budget_unload_distant() || b.sys_low_ram;
-    const bool over_text = unload && s_text_bytes > b.text_budget;
+    const bool streaming_active = s_active && is_streaming_store(s_active) && s_active->stream_latched;
+    const bool over_text = unload && s_text_bytes > b.text_budget &&
+                           (!streaming_active || b.sys_low_ram || s_text_bytes > b.text_budget + 8 * MiB);
     const bool over_proc = unload && b.proc_bytes > b.target_bytes &&
+                           (!streaming_active || b.sys_low_ram || has_evictable_inactive(s_active)) &&
                            (force_sample || timer_now() - s_last_pressure_evict >= PRESSURE_EVICT_S);
     if (over_out || over_text || over_proc) {
         s_budget_evict_pending = true;
@@ -843,6 +939,7 @@ static DcPoolStore* store_get_or_create(Session* s) {
     empty->is_preview = session_is_preview(s);
     empty->il_func = NONE;
     empty->out_gen = 1;
+    empty->timing_gen = 1;
     empty->active_stamp = ++s_lru_clock;
     return empty;
 }
@@ -855,6 +952,13 @@ static void store_key_reset(DcPoolStore* st, u32 key, u32 opts) {
     s_hot_epoch.fetch_add(1, std::memory_order_release);
     ++st->out_gen;
     st->out_events.count = 0;
+    ++st->timing_gen;
+    st->timing_workers = 0;
+    st->wall_active_since = 0.0;
+    st->wall_sec = 0.0;
+    st->worker_sec = 0.0;
+    st->cpu_fallback_sec = 0.0;
+    st->cpu_cycles = 0;
     for (u32 f = 0; f < st->count; ++f) {
         DcPoolFunc& fn = st->funcs[f];
         if (fn.state == DPS_DONE) {
@@ -925,6 +1029,9 @@ static void shrink_worker_scratch(DecompOut* scratch, Vec<DcPoolLine>* lines, Ve
 static bool hot_func_pending(const DcPoolStore* st, u32 f) {
     const DcPoolFunc& fn = st->funcs[f];
     if (fn.state == DPS_RUNNING || fn.state == DPS_FAILED || fn.refreshing) return false;
+    if (is_tight_pressure() && st->hot_mark && st->hot_prio && st->hot_mark[f] == st->hot_gen &&
+        st->hot_prio[f] >= DCPRIO_CLICKABLE && st->il_func != f)
+        return false;
     return !fn.out || fn.out->key != st->key;
 }
 
@@ -938,10 +1045,14 @@ static bool il_func_pending(const DcPoolStore* st) {
 
 static u32 count_hot_pending(const DcPoolStore* st) {
     if (!st || !st->funcs) return 0;
+    const bool tight = is_tight_pressure();
     u32 n = il_func_pending(st) ? 1u : 0u;
     for (u32 i = 0; i < st->hot_count; ++i) {
         const u32 f = st->hot[i];
         if (f >= st->count) continue;
+        if (tight && st->hot_mark && st->hot_prio && st->hot_mark[f] == st->hot_gen &&
+            st->hot_prio[f] >= DCPRIO_CLICKABLE && st->il_func != f)
+            continue;
         const DcPoolFunc& fn = st->funcs[f];
         if (fn.state == DPS_FAILED) continue;
         if (fn.state == DPS_RUNNING || fn.refreshing || !fn.out || fn.out->key != st->key) ++n;
@@ -960,7 +1071,7 @@ static u32 pick_sweep(DcPoolStore* st) {
 }
 
 static u32 pick_stream(DcPoolStore* st) {
-    if (!st->todo || !st->stream_gen) return NONE;
+    if (!st->todo || !st->stream_gen || st->stream_exhausted) return NONE;
     if (!st->stream_mark) {
         st->stream_mark = (u32*)calloc(st->count, sizeof(u32));
         if (!st->stream_mark) return NONE;
@@ -970,6 +1081,7 @@ static u32 pick_stream(DcPoolStore* st) {
         st->stream_pick = f + 1 < st->count ? f + 1 : 0;
         if (st->funcs[f].state == DPS_TODO && st->stream_mark[f] != st->stream_gen) return f;
     }
+    st->stream_exhausted = true;
     return NONE;
 }
 
@@ -1063,7 +1175,7 @@ static bool pick_batch(DcPoolWorker* w, DcPoolBatch* out, u32* wait_ms) {
             ++st->stream_running;
             out->funcs[out->count++] = f;
             insns += st->an->funcs[f].insn_count;
-            if (out->count >= POOL_BATCH_MAX || insns >= POOL_BATCH_INSNS) break;
+            if (out->count >= POOL_STREAM_BATCH_MAX || insns >= POOL_STREAM_BATCH_INSNS) break;
             f = pick_stream(st);
             if (f == NONE) break;
         }
@@ -1079,15 +1191,24 @@ static bool pick_batch(DcPoolWorker* w, DcPoolBatch* out, u32* wait_ms) {
         if (f < st->count && hot_func_pending(st, f)) return claim_one(f, true, f == st->il_func, false);
     }
 
-    // 3. Ctrl+F open: sweep all functions at max speed across all workers (streaming past RAM/text cap).
+    // 3. Ctrl+F C-mode open: sweep all functions at max speed across all workers (streaming past RAM/text cap).
     if (s_find_open && s_find_an == st->an) {
-        if (claim_sweep(false)) return true;
-        if (s_find_has_q) return claim_stream();
+        if (!st->stream_latched && claim_sweep(false)) return true;
+        if (s_find_has_q) {
+            if (!st->stream_latched) {
+                st->stream_latched = true;
+                const u32 prev_limit = s_worker_limit;
+                refresh_budgets(false);
+                if (s_worker_limit > s_worker_count) ensure_workers(s_worker_limit);
+                if (s_worker_limit != prev_limit) WakeAllConditionVariable(&s_cv);
+            }
+            return claim_stream();
+        }
         return false;
     }
 
     // 4. Background sweep: up to half the logical CPUs (max 8, capped by RAM budget) at LOWEST priority, final analysis only.
-    if (w->id < s_bg_workers && !st->is_preview && st->todo && can_cache_more(st)) {
+    if (!s_bg_paused && w->id < s_bg_workers && !st->is_preview && st->todo && can_cache_more(st)) {
         if (s_bg_throttle) {
             const f64 now = timer_now();
             if (now < w->bg_resume_at) {
@@ -1145,6 +1266,7 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
     if (!r->processed || stale) {
         fn.state = DPS_TODO;
         ++st->todo;
+        if (batch.is_stream && batch.stream_gen == st->stream_gen) st->stream_exhausted = false;
         trash_push_out(tr, r->cloned);
         return;
     }
@@ -1259,7 +1381,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
     Vec<char> stext = {};
     Vec<u8> comp_buf = {};
     DeflateState* deflate_st = deflate_state_new();
-    DcPoolDone done[POOL_BATCH_MAX];
+    DcPoolDone done[POOL_STREAM_BATCH_MAX];
     DcPoolTrash trash = {};
 
     ui_db_lock_bg();
@@ -1342,19 +1464,26 @@ static DWORD WINAPI pool_worker_main(void* param) {
         w->key = batch.key;
         w->opts = batch.opts;
         ++s_active_workers;
+        batch.timing_gen = batch.st->timing_gen;
+        if (batch.st->timing_workers++ == 0) batch.st->wall_active_since = timer_now();
         ui_db_unlock_bg();
 
         trash_free(&trash);
-        run_pending_heapmin();
+        run_pending_heapmin(batch.is_stream);
         if (batch.is_bg != w->prio_bg) {
             SetThreadPriority(GetCurrentThread(), batch.is_bg ? THREAD_PRIORITY_LOWEST : THREAD_PRIORITY_BELOW_NORMAL);
             w->prio_bg = batch.is_bg;
         }
 
-        const f64 t0 = timer_now();
         if (fresh) {
             worker_release(w);
             w->shared = next_shared;
+        }
+        const HANDLE cur_thread = GetCurrentThread();
+        u64 cyc0 = 0, cyc1 = 0;
+        bool got_cycles = QueryThreadCycleTime(cur_thread, &cyc0) != 0;
+        const f64 t0 = timer_now();
+        if (fresh) {
             w->ok = w->shared &&
                     decomp_ui_init(&w->dc, batch.an, batch.db, w->shared->types, w->shared->sums, batch.key, batch.opts);
             if (w->ok) w->dc.code_budget = code_budget;
@@ -1394,7 +1523,7 @@ static DWORD WINAPI pool_worker_main(void* param) {
                     scan_rendered_lines(batch.stream_q, start, lines, text, &line_hits, &smatches, &stext);
                     r.smatch_count = smatches.count - r.smatch_first;
                 } else if (lines.count) {
-                    r.entry_size = dc_text_pack_entry(lines, refs, text, &batch_entries, &r.entry_off);
+                    r.entry_size = dc_text_pack_entry(r.func, lines, refs, text, &batch_entries, &r.entry_off);
                     r.line_count = lines.count - 1;
                     r.ref_count = refs.count;
                     r.text_len = text.count;
@@ -1405,41 +1534,61 @@ static DWORD WINAPI pool_worker_main(void* param) {
         }
         const f64 now = timer_now();
         const f64 dt = now - t0;
+        if (got_cycles) got_cycles = QueryThreadCycleTime(cur_thread, &cyc1) != 0;
 
         ui_db_lock_bg();
         --s_active_workers;
         w->last_work = now;
+        const bool live_st = batch.st->an == batch.an && batch.st->funcs != nullptr;
+        const u32 order_before = live_st ? batch.st->order.count : 0;
+        const u32 sh_before = live_st ? batch.st->stream_hits.count : 0;
+        const u32 sm_before = live_st ? batch.st->stream_more : 0;
         for (u32 i = 0; i < batch.count; ++i) publish_one(batch, &done[i], batch_entries, smatches, stext, &trash);
-
         // Detach full (or final) staging buffer under lock (~5 us), then Deflate-compress off-lock in parallel.
-        DcTextPendingChunk pending = {};
-        if (DcPoolStore* pst = store_find(batch.an)) {
-            if (pst->text.open_buf.count >= DC_TEXT_CHUNK_RAW ||
-                (!pst->todo && !pst->running && pst->text.open_buf.count)) {
-                const u64 ps = pst->text.stored_bytes, pr = pst->text.raw_bytes;
-                dc_text_detach_open(&pst->text, &pending);
-                account_text_delta(pst, ps, pr);
-            }
-        }
-        if (pending.raw_copy) {
-            ui_db_unlock_bg();
-            const bool comp_ok = dc_text_compress_raw(pending.raw_copy, pending.raw_size, &comp_buf, deflate_st);
-            free(pending.raw_copy);
-            pending.raw_copy = nullptr;
-            ui_db_lock_bg();
-            if (comp_ok) {
-                if (DcPoolStore* pst = store_find(batch.an)) {
+        if (!batch.is_stream) {
+            DcTextPendingChunk pending = {};
+            if (DcPoolStore* pst = store_find(batch.an)) {
+                if (pst->text.open_buf.count >= DC_TEXT_CHUNK_RAW ||
+                    (!pst->todo && !pst->running && pst->text.open_buf.count)) {
                     const u64 ps = pst->text.stored_bytes, pr = pst->text.raw_bytes;
-                    void* old_buf = nullptr;
-                    if (dc_text_commit_compressed(&pst->text, pending, comp_buf.data, comp_buf.count, &s_text_cache, &old_buf)) {
-                        account_text_delta(pst, ps, pr);
-                        trash_push_raw(&trash, old_buf);
+                    dc_text_detach_open(&pst->text, &pending);
+                    account_text_delta(pst, ps, pr);
+                }
+            }
+            if (pending.raw_copy) {
+                ui_db_unlock_bg();
+                const bool comp_ok = dc_text_compress_raw(pending.raw_copy, pending.raw_size, &comp_buf, deflate_st);
+                free(pending.raw_copy);
+                pending.raw_copy = nullptr;
+                ui_db_lock_bg();
+                if (comp_ok) {
+                    if (DcPoolStore* pst = store_find(batch.an)) {
+                        const u64 ps = pst->text.stored_bytes, pr = pst->text.raw_bytes;
+                        void* old_buf = nullptr;
+                        if (dc_text_commit_compressed(&pst->text, pending, comp_buf.data, comp_buf.count, &s_text_cache, &old_buf)) {
+                            account_text_delta(pst, ps, pr);
+                            trash_push_raw(&trash, old_buf);
+                        }
                     }
                 }
             }
         }
 
-        enforce_budget(false, &trash);
+        if (!batch.is_stream || now - s_last_budget_check >= BUDGET_CHECK_INTERVAL_S) {
+            s_last_budget_check = now;
+            enforce_budget(false, &trash);
+        }
+        bool became_idle = false;
+        if (batch.st->an == batch.an && batch.st->timing_gen == batch.timing_gen) {
+            batch.st->worker_sec += dt;
+            if (got_cycles) batch.st->cpu_cycles += cyc1 >= cyc0 ? cyc1 - cyc0 : 0;
+            else batch.st->cpu_fallback_sec += dt;
+            if (batch.st->timing_workers && --batch.st->timing_workers == 0) {
+                const f64 span = timer_now() - batch.st->wall_active_since;
+                if (span > 0.0) batch.st->wall_sec += span;
+                became_idle = batch.st == s_active && (!batch.st->todo || !can_cache_more(batch.st));
+            }
+        }
 
         if (batch.is_bg && s_bg_throttle) {
             w->bg_work_acc += dt;
@@ -1454,12 +1603,16 @@ static DWORD WINAPI pool_worker_main(void* param) {
             w->bg_resume_at = 0.0;
         }
 
-        if (s_waiters || (s_find_open && s_find_an == batch.an)) WakeAllConditionVariable(&s_cv);
-        if (batch.is_hot || batch.need_il) session_notify();
+        const bool produced_find = live_st && s_find_open && s_find_an == batch.an &&
+                                   (batch.st->order.count != order_before || batch.st->stream_hits.count != sh_before ||
+                                    batch.st->stream_more != sm_before ||
+                                    (batch.is_stream && batch.st->stream_exhausted && !batch.st->stream_running));
+        if (s_waiters || produced_find) WakeAllConditionVariable(&s_cv);
+        if (batch.is_hot || batch.need_il || became_idle) session_notify();
         if (ui_db_wanted()) {
             ui_db_unlock_bg();
             trash_free(&trash);
-            run_pending_heapmin();
+            run_pending_heapmin(batch.is_stream);
             Sleep(0);
             ui_db_lock_bg();
         }
@@ -1496,11 +1649,13 @@ static void ensure_started() {
     if (s_started) return;
     s_started = true;
     s_quit = false;
+    calibrate_tsc_begin();
     s_stop_batch.store(false, std::memory_order_relaxed);
     decomp_ui_hook();
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     const u32 cpus = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1;
+    s_cpu_count = cpus;
     u32 bg = cpus <= 2 ? 1 : cpus / 2;
     if (bg > POOL_MAX_BG_THREADS) bg = POOL_MAX_BG_THREADS;
     s_bg_max = bg;
@@ -1512,6 +1667,7 @@ static void ensure_started() {
 // ---- UI thread API ---------------------------------------------------------------------------------------------
 
 void decomp_pool_frame_begin(Session* active, Rva cursor) {
+    calibrate_tsc_begin();
     s_frame_ses = active;
     s_frame_cursor = cursor;
     for (u32 p = 0; p < DCPRIO_COUNT; ++p) s_frame_hint_count[p] = 0;
@@ -1557,6 +1713,12 @@ void decomp_pool_frame_end() {
         const u32 cf = s_frame_cursor != RVA_NONE ? an_func_containing(s->an, s_frame_cursor) : NONE;
         if (cf != NONE) st->pick = cf;
         st->active_stamp = ++s_lru_clock;
+        s_out_pinned_floor = 0;
+    }
+    static Rva s_prev_cursor = RVA_NONE;
+    if (s_frame_cursor != s_prev_cursor) {
+        s_prev_cursor = s_frame_cursor;
+        s_out_pinned_floor = 0;
     }
     s_active = st;
 
@@ -1606,8 +1768,15 @@ void decomp_pool_frame_end() {
     s_max_speed = hp > 0 || (s_find_open && s_find_an == st->an);
     if (hp > 0 && !prev_max) s_hot_epoch.fetch_add(1, std::memory_order_release);
     if (hp > 0 || (s_max_speed && !prev_max)) wake = true;
-    if (!st->is_preview && st->todo && can_cache_more(st) && s_active_workers < s_bg_workers) wake = true;
+    if (!s_bg_paused && !st->is_preview && st->todo && can_cache_more(st) && s_active_workers < s_bg_workers) wake = true;
     if (wake) WakeAllConditionVariable(&s_cv);
+}
+
+void decomp_pool_set_paused(bool paused) {
+    if (s_bg_paused == paused) return;
+    s_bg_paused = paused;
+    if (paused) s_hot_epoch.fetch_add(1, std::memory_order_release);     // abort in-flight background sweep batches
+    else if (s_started) WakeAllConditionVariable(&s_cv);
 }
 
 void decomp_pool_set_find(Session* s, bool open, Rva near_rva) {
@@ -1656,8 +1825,10 @@ void decomp_pool_set_find_query(Session* s, const FindQuery* q) {
             store_reset_stream(st);
             st->stream_q = *q;
             st->stream_q_valid = true;
+            if (s_started) request_budget_enforce(false);
             WakeAllConditionVariable(&s_cv);
         } else if (q_changed) {
+            if (s_started) request_budget_enforce(false);
             WakeAllConditionVariable(&s_cv);
         }
     }
@@ -1731,6 +1902,14 @@ void decomp_pool_store_reset_order(DcPoolStore* st) {
     st->order.count = 0;
     for (u32 f = 0; f < st->count; ++f)
         if (dc_text_has(&st->text, f)) vec_push(&st->order, f);
+}
+
+void decomp_pool_store_clear_order(DcPoolStore* st) {
+    if (st) st->order.count = 0;
+}
+
+const DcTextStore* decomp_pool_store_text_store(const DcPoolStore* st) {
+    return st ? &st->text : nullptr;
 }
 
 bool decomp_pool_store_sync_pending(const DcPoolStore* st) { return st && st->sync < st->count; }
@@ -1835,9 +2014,18 @@ DcPoolStatus decomp_pool_status(const Session* s) {
     r.total = st->count;
     r.hot_pending = count_hot_pending(st);
     r.max_speed = s_max_speed && st == s_active;
-    r.full = !can_cache_more(st) && st->todo > 0;
+    r.full = (st->stream_latched || !can_cache_more(st)) && st->todo > 0;
     r.streaming = is_streaming_store(st) && r.full && (st->done + st->stream_done + st->failed < st->count || st->stream_running > 0);
     r.preview = st->is_preview;
+    f64 wall = st->wall_sec;
+    if (st->timing_workers > 0) {
+        const f64 cur = timer_now() - st->wall_active_since;
+        if (cur > 0.0) wall += cur;
+    }
+    r.wall_sec = wall;
+    const f64 rate = tsc_sec_per_cycle();
+    if (st->cpu_cycles && rate > 0.0) r.cpu_sec = (f64)st->cpu_cycles * rate + st->cpu_fallback_sec;
+    else r.cpu_sec = st->worker_sec;
     return r;
 }
 
@@ -1846,10 +2034,10 @@ bool decomp_pool_busy() {
     if (s_active_workers > 0 || s_active->running > 0) return true;
     if (count_hot_pending(s_active) > 0) return true;
     if (s_find_open && s_find_an == s_active->an) {
-        if (s_active->todo > 0 && can_cache_more(s_active)) return true;
+        if (!s_active->stream_latched && s_active->todo > 0 && can_cache_more(s_active)) return true;
         if (s_find_has_q && s_active->done + s_active->stream_done + s_active->failed < s_active->count) return true;
     }
-    return !s_active->is_preview && s_active->todo > 0 && can_cache_more(s_active);
+    return !s_bg_paused && !s_active->is_preview && s_active->todo > 0 && can_cache_more(s_active);
 }
 
 bool decomp_pool_c_busy(const Analysis* an) {
@@ -1864,6 +2052,7 @@ void decomp_pool_wait_cv(u32 ms) { ui_db_wait(&s_cv, ms); }
 void decomp_pool_wake() { WakeAllConditionVariable(&s_cv); }
 
 void decomp_pool_on_budget_changed() {
+    for (DcPoolStore& st : s_stores) st.stream_latched = false;
     request_budget_enforce(true);
     if (s_target_bytes && s_proc_bytes >= s_target_bytes) ++s_trim_gen;
     WakeAllConditionVariable(&s_cv);
@@ -1874,6 +2063,7 @@ u32 decomp_pool_trim_distant() {
     const u32 unloaded = evict_texts(0, ~0ull);
     s_freed_since_heapmin = 0;
     s_heapmin_pending.store(true, std::memory_order_release);
+    s_heapmin_force.store(true, std::memory_order_release);
     ++s_trim_gen;
     refresh_budgets(true);
     if (!s_started && unloaded) ensure_started();
@@ -2002,6 +2192,11 @@ void decomp_pool_shutdown() {
     s_unloaded_total = 0;
     s_freed_since_heapmin = 0;
     s_heapmin_pending.store(false, std::memory_order_relaxed);
+    s_heapmin_force.store(false, std::memory_order_relaxed);
+    s_last_heapmin_ms.store(0, std::memory_order_relaxed);
+    s_last_budget_check = 0.0;
+    s_out_pinned_floor = 0;
+    s_bg_paused = false;
     s_budget_evict_pending = false;
     s_budget_evict_force = false;
     s_started = false;
@@ -2009,13 +2204,13 @@ void decomp_pool_shutdown() {
 }
 
 const char* decomp_pool_state() {
-    static char buf[280];
+    static char buf[320];
     const DcPoolStatus st = decomp_pool_status(ui_ses());
     snprintf(buf, sizeof(buf),
-             "pool: done=%u/%u streamed=%u failed=%u hot=%u workers=%u/%u max=%d full=%d stream=%d text=%llu/%llu raw=%llu out=%llu/%llu unloaded=%u",
+             "pool: done=%u/%u streamed=%u failed=%u hot=%u workers=%u/%u max=%d full=%d stream=%d text=%llu/%llu raw=%llu out=%llu/%llu unloaded=%u wall_ms=%.1f cpu_ms=%.1f",
              st.done, st.total, st.streamed, st.failed, st.hot_pending, st.active_workers, st.worker_limit, (int)st.max_speed,
              (int)st.full, (int)st.streaming, (unsigned long long)st.text_bytes, (unsigned long long)st.text_budget,
              (unsigned long long)st.text_raw_bytes, (unsigned long long)st.out_bytes, (unsigned long long)st.out_budget,
-             st.unloaded);
+             st.unloaded, st.wall_sec * 1000.0, st.cpu_sec * 1000.0);
     return buf;
 }

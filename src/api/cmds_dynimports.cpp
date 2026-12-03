@@ -51,7 +51,7 @@ bool cmd_dynimports(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             if (L[k].from == ctx->ws_prog && xlink_dynamic(L[k]) && L[k].import == i) { link = &L[k]; break; }
         if (uncracked && !all && !link) continue;
         if (kind && strcmp(kind, dynimport_kind_name(d.kind))) continue;
-        char text[400];
+        char text[1024];
         dynimport_text(&d, text, sizeof(text));
         if (filter && !text_matches(text, filter)) continue;
         if (!pager_take(&pg, o)) continue;

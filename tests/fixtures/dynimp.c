@@ -416,15 +416,157 @@ __declspec(noinline) int use_nss_loader(NssTable* t, const wchar_t* dir) {
     return fx_nss_init(t, dir, plds, nspr);
 }
 
+// 5-way versioned DLL fallback chain (Dear ImGui XInput pattern).
+static FARPROC g_xinput_caps, g_xinput_state;
+__declspec(noinline) static int use_xinput_fallback(void) {
+    HMODULE h = LoadLibraryA("xinput1_4.dll");
+    if (!h) h = LoadLibraryA("xinput1_3.dll");
+    if (!h) h = LoadLibraryA("xinput9_1_0.dll");
+    if (!h) h = LoadLibraryA("xinput1_2.dll");
+    if (!h) h = LoadLibraryA("xinput1_1.dll");
+    if (!h) return 0;
+    g_xinput_caps = GetProcAddress(h, "XInputGetCapabilities");
+    g_xinput_state = GetProcAddress(h, "XInputGetState");
+    return g_xinput_caps != NULL && g_xinput_state != NULL;
+}
+
+// Lazy-initialized struct-field HMODULE (`if (!a1->h) a1->h = LoadLibraryA("dsound.dll")`) with intermediate branches
+// and calls before subsequent GetProcAddress(a1->h, ...) reloads.
+typedef struct {
+    char pad0[0x3D1];
+    char inited;
+    char pad1[10];
+    int ver;
+    HMODULE h;
+    FARPROC create;
+    FARPROC enum_w;
+    void* pad2;
+    FARPROC cap_enum_w;
+    FARPROC cap_create;
+} DsoundCtx;
+
+static volatile DWORD g_dsound_sink;
+__declspec(noinline) void fx_dsound_probe(const char* path) {
+    g_dsound_sink = GetFileAttributesA(path);
+}
+
+__declspec(noinline) int fx_dsound_init(DsoundCtx* a1) {
+    char sysdir[260];
+    char d3dpath[512];
+    if (a1->inited == 0) {
+        if (a1->h == NULL) {
+            a1->h = LoadLibraryA("dsound.dll");
+        }
+        a1->ver = 3;
+        FARPROC v1 = GetProcAddress(a1->h, "DirectSoundCreate8");
+        a1->create = v1;
+        if (v1 != NULL) {
+            a1->ver = 8;
+        } else {
+            FARPROC v4 = GetProcAddress(a1->h, "DirectSoundCreate");
+            a1->create = v4;
+            if (v4 == NULL) return 60;
+        }
+        a1->enum_w = GetProcAddress(a1->h, "DirectSoundEnumerateW");
+        if (a1->ver >= 8 && GetSystemDirectoryA(sysdir, 260) != 0) {
+            lstrcpyA(d3dpath, sysdir);
+            lstrcatA(d3dpath, "\\d3d9.dll");
+            fx_dsound_probe(d3dpath);
+        }
+        FARPROC v3 = GetProcAddress(a1->h, "DirectSoundCaptureCreate8");
+        a1->cap_create = v3;
+        if (v3 != NULL) {
+            a1->cap_create = GetProcAddress(a1->h, "DirectSoundCaptureCreate");
+        }
+        a1->cap_enum_w = GetProcAddress(a1->h, "DirectSoundCaptureEnumerateW");
+        a1->inited = 1;
+    }
+    return 0;
+}
+
+// StackWalker-style large-frame (__chkstk) multi-branch built-path + fallback LoadLibraryA into lazy struct field.
+typedef struct {
+    void* cb;
+    HMODULE h;
+    FARPROC cleanup;
+    FARPROC init;
+    FARPROC walk;
+    FARPROC get_opts;
+    FARPROC set_opts;
+    FARPROC sym_path;
+} DbgHelpCtx;
+
+__declspec(noinline) void fx_strcat_s(char* dst, size_t cap, const char* src) {
+    size_t n = 0;
+    while (n < cap && dst[n]) ++n;
+    while (n + 1 < cap && *src) dst[n++] = *src++;
+    if (n < cap) dst[n] = 0;
+}
+
+__declspec(noinline) int fx_dbghelp_init(DbgHelpCtx* a1) {
+    char path[4096];
+    char user[1024];
+    char search[2048];
+    if (a1->cb == NULL) return 0;
+    if (GetModuleFileNameA(NULL, path, sizeof(path)) != 0) {
+        fx_strcat_s(path, sizeof(path), ".local");
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+            if (a1->h != NULL) goto resolve;
+            if (GetEnvironmentVariableA("ProgramFiles", path, sizeof(path)) != 0) {
+                fx_strcat_s(path, sizeof(path), "\\Debugging Tools for Windows (x64)\\dbghelp.dll");
+                if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+                    a1->h = LoadLibraryA(path);
+                }
+            }
+            if (a1->h != NULL) goto resolve;
+            if (GetEnvironmentVariableA("ProgramFiles", path, sizeof(path)) != 0) {
+                fx_strcat_s(path, sizeof(path), "\\Debugging Tools for Windows\\dbghelp.dll");
+                if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+                    a1->h = LoadLibraryA(path);
+                }
+            }
+            if (a1->h != NULL) goto resolve;
+            if (GetEnvironmentVariableA("ProgramFiles", path, sizeof(path)) != 0) {
+                fx_strcat_s(path, sizeof(path), "\\Debugging Tools for Windows 64-Bit\\dbghelp.dll");
+                if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+                    a1->h = LoadLibraryA(path);
+                }
+            }
+        }
+    }
+    if (a1->h == NULL) {
+        HMODULE h = LoadLibraryA("dbghelp.dll");
+        a1->h = h;
+        if (h == NULL) return 0;
+    }
+resolve:
+    a1->init = GetProcAddress(a1->h, "SymInitialize");
+    a1->cleanup = GetProcAddress(a1->h, "SymCleanup");
+    a1->walk = GetProcAddress(a1->h, "StackWalk64");
+    a1->get_opts = GetProcAddress(a1->h, "SymGetOptions");
+    a1->set_opts = GetProcAddress(a1->h, "SymSetOptions");
+    a1->sym_path = GetProcAddress(a1->h, "SymGetSearchPath");
+    if (a1->init && a1->cleanup && a1->walk && a1->get_opts && a1->set_opts) {
+        search[0] = 0;
+        GetCurrentDirectoryA(sizeof(user), user);
+        return user[0] != 0 && search[0] == 0;
+    }
+    FreeLibrary(a1->h);
+    a1->h = NULL;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     (void)argv;
     ModHolder mh = { 0 };
     NssTable nss = { 0 };
+    DsoundCtx ds = { 0 };
+    DbgHelpCtx dh = { &argc };
     load();
     argc += use_handle_ex() + use_built_path(L"C:") + use_appended_path() + use_process_module() + use_process_ex() +
             use_unknown_path() + use_joined_handle() + use_struct_handle(&mh, argc) + use_mod_wrapper() +
             use_caller_field(&mh) + use_env_path() + use_colon_wrapper() + use_pyd_fallback(argc) +
-            use_nss_loader(&nss, L"C:");
+            use_nss_loader(&nss, L"C:") + use_xinput_fallback() + fx_dsound_init(&ds) + fx_dbghelp_init(&dh);
     unsigned int vk_ver = 0;
     if (use_vulkan_loader(&g_vk_mod, &g_vk_get, &g_vk_create, &vk_ver)) argc += use_vulkan_device(argv);
     argc += use_vulkan_cmov_chain(argc > 99);

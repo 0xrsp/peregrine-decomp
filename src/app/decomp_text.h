@@ -39,13 +39,20 @@ struct DcTextSlot {
 static_assert(sizeof(DcTextSlot) == 12, "DcTextSlot must stay 12 bytes");
 
 struct DcTextChunk {
-    u8* data;                   // compressed columnar chunk (compressed==1) or raw open_buf format (compressed==0)
+    u8* data;                   // compressed columnar chunk (compressed==1) or raw open_buf format (compressed==0); null if freed
+    mutable u64* bloom;         // lazily built FIND_BLOOM_WORDS u64s trigram Bloom (published via atomic release)
     u32 stored_size;            // bytes in `data`
     u32 raw_size;               // uncompressed staging bytes represented by this chunk
     u32 live_count;             // live functions referencing this chunk
     u32 gen;                    // monotonically bumped on reuse/free/compress to invalidate cache slots
     u64 stamp;                  // LRU timestamp for distant chunk unloading
     u8 compressed;              // 1 = columnar Deflate wire format, 0 = raw staging format
+};
+
+struct DcTextScanHit {
+    u32 func;
+    u32 line;
+    Rva lo;                     // line's instruction RVA, or RVA_NONE
 };
 
 struct DcTextCacheSlot {
@@ -110,7 +117,7 @@ u32 dc_text_sig(const Database* db, const Rva* refs, u32 nrefs, const DcPoolLine
 
 // Packs a rendered function into an aligned entry appended to `dst` (callable off-lock by workers).
 // Returns entry byte size (0 on failure); writes start offset into `*off_out`.
-u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
+u32 dc_text_pack_entry(u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
                        Vec<u8>* dst, u32* off_out);
 
 // Synchronously seals and columnar-Deflate-compresses `ts->open_buf` into a chunk (if non-empty).
@@ -153,6 +160,13 @@ bool dc_text_chunk_may_match(const DcTextStore* ts, u32 func, DcTextCache* cache
 // Returned pointers stay valid until the next `dc_text_get` on the same `cache` or a store mutation.
 bool dc_text_get(const DcTextStore* ts, u32 func, DcTextCache* cache, const DcPoolLine** lines, u32* line_count,
                  const char** text, const Rva** refs = nullptr, u32* ref_count = nullptr);
+
+// Scans a single chunk (`cid < ts->chunks.count`, or `DC_TEXT_CHUNK_OPEN` for the staging buffer) against `q`
+// without touching any shared cache: checks the per-chunk Bloom filter first, LZ4-decompresses at most once into
+// thread-private `raw_buf`, SIMD-prefilters each live function's text before decoding line offsets, and appends
+// matching lines to `out` (up to `cap`; excess counted in `*more`). Thread-safe under ui_db_lock_shared.
+void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<u8>* raw_buf, Vec<u32>* line_hits,
+                        Vec<DcTextScanHit>* out, u32 cap, u32* more);
 
 inline bool dc_text_has(const DcTextStore* ts, u32 func) {
     return ts && ts->slots && func < ts->count && ts->slots[func].chunk_id != DC_TEXT_CHUNK_NONE;

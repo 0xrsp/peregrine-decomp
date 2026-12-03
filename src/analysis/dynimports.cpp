@@ -249,10 +249,38 @@ u32 fwd_pred(const Scan* S, u32 blk) {
     return NONE;
 }
 
+// Immediate loaded into eax/rax by `mov eax, imm` with a page-sized frame allocation (`__chkstk` / `_alloca_probe`).
+i32 chkstk_imm(const Scan* S, u32 idx) {
+    Dec d;
+    if (!decode(S, S->a->insns[idx].rva, &d) || d.in.mnemonic != ZYDIS_MNEMONIC_MOV || d.in.operand_count_visible < 2)
+        return 0;
+    if (d.op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || gpr_of(S, d.op[0].reg.value) != 0) return 0;
+    if (d.op[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return 0;
+    const u64 v = d.op[1].imm.value.u;
+    return v >= 0x1000 && v < 0x1000000 ? (i32)v : 0;
+}
+
+// Windows x64 `__chkstk` (`mov eax, N; call __chkstk; sub rsp, rax`) only probes stack pages and preserves every
+// argument / callee-saved register (plus rax).
+bool is_x64_chkstk_call(const Scan* S, u32 j) {
+    if (!S->x64) return false;
+    const Analysis* a = S->a;
+    const Insn& in = a->insns[j];
+    if (!is_call(in.flow)) return false;
+    const Block& b = a->blocks[in.block];
+    if (j <= b.first_insn || j + 1 >= b.first_insn + b.insn_count) return false;
+    if (!chkstk_imm(S, j - 1)) return false;
+    Dec d;
+    return decode(S, a->insns[j + 1].rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_SUB && d.in.operand_count_visible >= 2 &&
+           d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
+           d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[1].reg.value) == 0;
+}
+
 i32 sp_step(const Scan* S, u32 j, i32 sp) {
     if (sp == SP_UNKNOWN) return SP_UNKNOWN;
     const Analysis* a = S->a;
     const Insn& in = a->insns[j];
+    const Block& b = a->blocks[in.block];
     X86RegOps ops;
     if (!reg_ops(S, in, &ops)) return SP_UNKNOWN;
     const i32 ps = S->x64 ? 8 : 4;
@@ -261,6 +289,10 @@ i32 sp_step(const Scan* S, u32 j, i32 sp) {
         const bool caller_pops = j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len &&
                                  a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD;
         const u8 args = in.target != RVA_NONE ? target_args(S, in.target) : 0;
+        if (!caller_pops && !args && j > b.first_insn && b.func < a->func_count && b.start == a->funcs[b.func].start) {
+            const i32 imm = chkstk_imm(S, j - 1);       // x86 _chkstk / _alloca_probe move esp down by eax
+            if (imm && !(imm & 3)) return sp - imm;
+        }
         return caller_pops ? sp : args ? sp + 4 * args : SP_UNKNOWN;
     }
     if (ops.push) return sp - ps;
@@ -268,9 +300,15 @@ i32 sp_step(const Scan* S, u32 j, i32 sp) {
     Dec d;
     if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_POP) return sp + ps;
     if (decode(S, in.rva, &d) && (d.in.mnemonic == ZYDIS_MNEMONIC_SUB || d.in.mnemonic == ZYDIS_MNEMONIC_ADD) &&
-        d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
-        d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
-        return sp + (i32)(d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s);
+        d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4) {
+        if (d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            return sp + (i32)(d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s);
+        if (S->x64 && d.in.mnemonic == ZYDIS_MNEMONIC_SUB && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            gpr_of(S, d.op[1].reg.value) == 0 && j >= b.first_insn + 2 && is_call(a->insns[j - 1].flow)) {
+            const i32 imm = chkstk_imm(S, j - 2);       // x64: `mov eax, N; call __chkstk; sub rsp, rax`
+            if (imm) return sp - imm;
+        }
+    }
     return SP_UNKNOWN;
 }
 
@@ -345,6 +383,7 @@ Val mem_value(const Scan* S, const Insn& in, const ZydisDecodedOperand& o, u32 d
             if (v.kind == V_UNK && off >= ps && !(off % ps) && !S->sysv) return Val{ V_ARG, (u32)(off / ps - 1), 0 };
             return v;
         }
+        if (S->x64) return slot_load(S, ii, 4, o.mem.disp.value, depth + 1, false);
     }
     if (base != 0xFF && base != 4 && o.mem.index == ZYDIS_REGISTER_NONE)
         return slot_load(S, ii, base, o.mem.disp.value, depth + 1, false);
@@ -403,6 +442,7 @@ Val reg_value(const Scan* S, u32 ii, u8 reg, u32 depth) {
             --j;
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (is_x64_chkstk_call(S, j)) continue;
                 if (reg == 0) return Val{ V_RET, j, 0 };
                 if (caller_saved(S) & (1u << reg)) return UNK;
                 continue;
@@ -424,14 +464,15 @@ Val reg_value(const Scan* S, u32 ii, u8 reg, u32 depth) {
     return UNK;
 }
 
-// Argument `k` of the call (or tail jump) at instruction `ci`. `from` (optional): the register it is read from and the
-// instruction it is read at (a push, the call), for following it over joins (sources); NONE when it isn't a register.
-struct ArgReg { u32 at; u8 reg; };
+// Argument `k` of the call (or tail jump) at instruction `ci`. `from` (optional): the register (or x86 pushed
+// `[base + disp]` slot) it is read from and the instruction it is read at (a push, the call), for following it over
+// joins (sources); NONE when it isn't one.
+struct ArgReg { u32 at; u8 reg; i64 disp = 0; bool mem = false; };
 Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr) {
-    if (from) *from = ArgReg{ NONE, 0xFF };
+    if (from) *from = ArgReg{ NONE, 0xFF, 0, false };
     if (S->x64) {
         const u8 r = arg_reg(S, k);
-        if (from && r != 0xFF) *from = ArgReg{ ci, r };
+        if (from && r != 0xFF) *from = ArgReg{ ci, r, 0, false };
         if (r != 0xFF) return reg_value(S, ci, r, depth);
         return S->sysv || k < 4 ? UNK : slot_load(S, ci, 4, 0x20 + 8 * (i64)(k - 4), depth + 1, true);   // past the home space
     }
@@ -463,10 +504,14 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr
                 const ZydisDecodedOperand& o = d.op[0];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
-                    if (from && r != 0xFF) *from = ArgReg{ j, r };
+                    if (from && r != 0xFF) *from = ArgReg{ j, r, 0, false };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
+                if (from && o.type == ZYDIS_OPERAND_TYPE_MEMORY && o.mem.index == ZYDIS_REGISTER_NONE) {
+                    const u8 b = gpr_of(S, o.mem.base);
+                    if (b != 0xFF && b != 4) *from = ArgReg{ j, b, o.mem.disp.value, true };
+                }
                 return mem_value(S, in, o, depth);
             }
             if (!pushes && ops.mem_base == 4 && ops.mem_index == 0xFF && ops.mem_disp == (i64)k * 4 && !(ops.written & 0x10)) {
@@ -475,7 +520,7 @@ Val call_arg(const Scan* S, u32 ci, u32 k, u32 depth = 0, ArgReg* from = nullptr
                 const ZydisDecodedOperand& o = d.op[1];
                 if (o.type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 r = gpr_of(S, o.reg.value);
-                    if (from && r != 0xFF) *from = ArgReg{ j, r };
+                    if (from && r != 0xFF) *from = ArgReg{ j, r, 0, false };
                     return r != 0xFF ? reg_value(S, j, r, depth + 1) : UNK;
                 }
                 if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) return Val{ V_CONST, 0, o.imm.value.u & 0xFFFFFFFFull };
@@ -681,6 +726,7 @@ Val slot_load(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, bool outgoing
             if (++insns > MAX_STACK_INSNS) return UNK;
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (is_x64_chkstk_call(S, j)) continue;
                 if (outgoing) return UNK;
                 Val r = UNK;
                 u32 sa = 0;
@@ -986,6 +1032,8 @@ u8 value_kind(const Scan* S, const Val& v, const char** lib = nullptr) {
     return RK_NONE;
 }
 
+Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2 = nullptr, u32 max_insns = MAX_SOURCES * 2);
+
 // What the call / jump at insn `i` goes to: an import resolver or a wrapper (*w).
 u8 callee_kind(const Scan* S, u32 i, const Resolver** w, const char** glib = nullptr) {
     const Analysis* a = S->a;
@@ -1004,7 +1052,12 @@ u8 callee_kind(const Scan* S, u32 i, const Resolver** w, const char** glib = nul
     if (in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND) {
         if (reg_form(S, in)) {                                                  // mov rsi, [__imp_X]; call rsi
             X86RegOps ops;
-            if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) return value_kind(S, reg_value(S, i, ops.call_reg, 0), glib);
+            if (reg_ops(S, in, &ops) && ops.call_reg != 0xFF) {
+                Val v = reg_value(S, i, ops.call_reg, 0);
+                if (v.kind == V_UNK && !(caller_saved(S) & (1u << ops.call_reg)))
+                    v = joined_val(S, i, ops.call_reg, nullptr, MAX_SOURCES / 4);
+                return value_kind(S, v, glib);
+            }
         } else if (func_has_ptr_site(S, a->blocks[in.block].func)) {            // call qword ptr [r_a2] / [rsp+off]
             Dec d;
             if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 1 && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY)
@@ -1108,6 +1161,8 @@ bool format_name(Scan* S, u32 ci, const char* fmt, u32 f, const Val* arg, u32 n,
     return k > 0;
 }
 
+bool arg_reg_written_before(const Scan* S, u32 ci, u8 reg);
+
 // File-name part of the path a call before `ci` built in the stack buffer `buf`: a printf-like call whose format ends
 // in the name ("%s\\%s.dll" + "tier0"), or a copy / conversion / append of a constant (PathAppendW(buf, L"x.dll"),
 // MultiByteToWideChar(.., "tier0", -1, buf, ..), std::wstring(&buf, &wstring_view)). Calls without a usable string
@@ -1134,7 +1189,11 @@ bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) 
             Val arg[8];
             u32 at = NONE;
             for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
-                arg[k] = call_arg(S, j, k);
+                ArgReg from;
+                arg[k] = call_arg(S, j, k, 0, &from);
+                if (arg[k].kind == V_UNK && from.at != NONE && !from.mem &&
+                    (!S->x64 || k == 0 || arg_reg_written_before(S, j, from.reg)))
+                    arg[k] = joined_val(S, from.at, from.reg);
                 if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
             }
             if (!S->x64 && at == NONE) {                                // x86 __thiscall / __fastcall: dst in ecx / edx
@@ -1540,7 +1599,8 @@ void add_mod_wrapper_site(Scan* S, u32 i, const ModWrapper* mw) {
 }
 
 const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out = nullptr, u8* mmode_out = nullptr);
-Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2 = nullptr);
+const char* joined_arg_module(Scan* S, const ArgReg& from, u32* marg_out = nullptr, u8* mmode_out = nullptr);
+Val joined_arg_val(const Scan* S, const ArgReg& from, bool* saw_add2 = nullptr);
 const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off);
 const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 mmode, u32 depth = 0);
 
@@ -1555,7 +1615,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : kind == RK_GETTER1 ? 0 : 1, 0, &name_from);
     bool name_joined = false, strip_colons = false;
     if (name.kind == V_UNK && (!w || w->name_mode == NAME_ARG) && name_from.at != NONE) {
-        const Val jn = joined_val(S, name_from.at, name_from.reg, &strip_colons);
+        const Val jn = joined_arg_val(S, name_from, &strip_colons);
         if (jn.kind != V_UNK) { name = jn; name_joined = true; }
     }
     const u32 f = func_of(a, i);
@@ -1570,7 +1630,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
             const Val mv = call_arg(S, i, w->mod_arg, 0, &mfrom);
             lib = module_lib(S, mv, &marg, &mmode);
             if (!lib && mmode == MOD_NONE && (mv.kind == V_UNK || mv.kind == V_ARG_FIELD) && mfrom.at != NONE)
-                lib = joined_module(S, mfrom.at, mfrom.reg, &marg, &mmode);
+                lib = joined_arg_module(S, mfrom, &marg, &mmode);
         } else if (w->mod_mode == MOD_LIB_A || w->mod_mode == MOD_LIB_W || w->mod_mode == MOD_MOD_A || w->mod_mode == MOD_MOD_W) {
             const Val v = call_arg_joined(S, i, w->mod_arg);
             if (v.kind == V_ARG) { marg = v.x; mmode = w->mod_mode; }
@@ -1586,9 +1646,9 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
         }
         if (!lib) lib = module_lib(S, m, &marg, &mmode);
         if (!lib && mmode == MOD_NONE && (m.kind == V_UNK || m.kind == V_ARG_FIELD) && from.at != NONE)
-            lib = joined_module(S, from.at, from.reg, &marg, &mmode);            // over a join
+            lib = joined_arg_module(S, from, &marg, &mmode);            // over a join
         if (!lib && mmode == MOD_NONE) {
-            Val fv = m.kind == V_ARG_FIELD ? m : from.at != NONE ? joined_val(S, from.at, from.reg) : UNK;
+            Val fv = m.kind == V_ARG_FIELD ? m : from.at != NONE ? joined_arg_val(S, from) : UNK;
             if (fv.kind == V_ARG_FIELD) lib = caller_field_lib(S, f, fv.x, (i64)fv.c);
         }
         if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
@@ -1726,6 +1786,7 @@ void slot_sources(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, Sources* 
             if (!r->left--) { r->left = 0; r->bad = true; break; }
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (is_x64_chkstk_call(S, j)) continue;
                 Val out = UNK;
                 u32 sa = 0;
                 const u8 cw = slot_call_write(S, j, base, disp, &out, &sa);
@@ -1796,11 +1857,24 @@ void slot_sources(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, Sources* 
             }
             if (base < 16 && (ops.written & (1u << base))) {
                 Dec d;
-                if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.in.operand_count_visible >= 2 &&
-                    d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                const bool dec_ok = decode(S, in.rva, &d) && d.in.operand_count_visible >= 2;
+                if (dec_ok && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
                     const u8 src = gpr_of(S, d.op[1].reg.value);
                     if (src != 0xFF && src != 4) slot_sources(S, j, src, disp, depth + 1, r);
                     else r->bad = true;
+                } else if (dec_ok && d.in.mnemonic == ZYDIS_MNEMONIC_LEA &&
+                           d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE) {
+                    const u8 src = gpr_of(S, d.op[1].mem.base);
+                    if (src == 4) {
+                        const i32 sp = sp_at(S, j);
+                        if (sp != SP_UNKNOWN) slot_sources(S, j, BASE_ENTRY_SP, sp + d.op[1].mem.disp.value + disp, depth + 1, r);
+                        else if (S->x64) slot_sources(S, j, 4, d.op[1].mem.disp.value + disp, depth + 1, r);
+                        else r->bad = true;
+                    } else if (src != 0xFF) {
+                        slot_sources(S, j, src, d.op[1].mem.disp.value + disp, depth + 1, r);
+                    } else {
+                        r->bad = true;
+                    }
                 } else {
                     const Val bv = written_value(S, j, base, depth + 1);
                     if (bv.kind == V_ARG) add_source(S, r, Val{ V_ARG_FIELD, bv.x, (u64)disp });
@@ -1815,6 +1889,10 @@ void slot_sources(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, Sources* 
             if (S->x64 && base < 16) {
                 const u32 k = reg_arg_index(S, base);
                 if (k != NONE) { add_source(S, r, Val{ V_ARG_FIELD, k, (u64)disp }); continue; }
+            }
+            if (!S->x64 && base == 1) {
+                add_source(S, r, Val{ V_ARG_FIELD, ARG_X86_ECX, (u64)disp });
+                continue;
             }
             if (is_frame) add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
             else r->bad = true;
@@ -1859,6 +1937,7 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
             if (!r->left--) { r->left = 0; r->bad = true; break; }
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (is_x64_chkstk_call(S, j)) continue;
                 if (reg == 0 && r->vals) {      // a call's result
                     add_source(S, r, Val{ V_RET, j, 0 });
                     found = true;
@@ -1893,6 +1972,7 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
                 else if (mb == 4) {
                     const i32 sp = sp_at(S, j);
                     if (sp != SP_UNKNOWN) slot_sources(S, j, BASE_ENTRY_SP, sp + d.op[1].mem.disp.value, depth + 1, r);
+                    else if (S->x64) slot_sources(S, j, 4, d.op[1].mem.disp.value, depth + 1, r);
                     else r->bad = true;
                 } else if (mb != 0xFF) {
                     slot_sources(S, j, mb, d.op[1].mem.disp.value, depth + 1, r);
@@ -1931,15 +2011,10 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
     }
 }
 
-// A single value reaching `ii` in `reg` across joins (ignoring null paths). Collapses libc++ SSO pairs
+// Collapse collected source values into one value (ignoring null paths). Collapses libc++ SSO pairs
 // `{ V_FRAME(b, off), V_DEREF_FRAME(b, off) }` -> `V_FRAME(b, off)` and `{ V_ARG(k), V_ARG_FIELD(k, 0) }` -> `V_ARG(k)`.
-Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2) {
-    if (saw_add2) *saw_add2 = false;
-    Val vals[16];
-    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
-    sources(S, ii, reg, 0, &r);
+Val collapse_joined_vals(const Sources& r, const Val* vals) {
     if (r.bad || !r.nvals) return UNK;
-    if (saw_add2) *saw_add2 = r.saw_add2;
     if (r.nvals == 1) return vals[0].kind == V_DEREF_FRAME ? UNK : vals[0];
     if (r.nvals == 2) {
         const Val &a = vals[0], &b = vals[1];
@@ -1949,6 +2024,25 @@ Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2) {
         if (b.kind == V_ARG && a.kind == V_ARG_FIELD && a.x == b.x && a.c == 0) return b;
     }
     return UNK;
+}
+
+Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2, u32 max_insns) {
+    if (saw_add2) *saw_add2 = false;
+    Val vals[16];
+    Sources r = { RVA_NONE, false, max_insns, vals, 0, ARRAY_COUNT(vals), false };
+    sources(S, ii, reg, 0, &r);
+    if (r.bad || !r.nvals) return UNK;
+    if (saw_add2) *saw_add2 = r.saw_add2;
+    return collapse_joined_vals(r, vals);
+}
+
+Val joined_arg_val(const Scan* S, const ArgReg& from, bool* saw_add2) {
+    if (!from.mem) return joined_val(S, from.at, from.reg, saw_add2);
+    if (saw_add2) *saw_add2 = false;
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
+    slot_sources(S, from.at, from.reg, from.disp, 0, &r);
+    return collapse_joined_vals(r, vals);
 }
 
 // Constant library string reaching `[base + disp]` across a `cmov` or join: accepts one string, or two constant
@@ -1990,11 +2084,11 @@ Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2) {
     ArgReg from;
     const Val v = call_arg(S, ci, k, 0, &from);
     if (v.kind != V_UNK) return v;
-    if (from.at != NONE) return joined_val(S, from.at, from.reg, saw_add2);
+    if (from.at != NONE) return joined_arg_val(S, from, saw_add2);
     return UNK;
 }
 
-constexpr u32 MAX_JOIN_LIBS = 4;        // distinct fallback libraries merged across a join / callers
+constexpr u32 MAX_JOIN_LIBS = 12;       // distinct fallback libraries merged across a join / callers
 
 struct LibPart { const char* s; u32 len; };
 struct LibSet {
@@ -2047,7 +2141,7 @@ const char* libset_finish(Scan* S, LibSet* ls) {
         }
         ls->parts[j] = cur;
     }
-    char buf[MAX_NAME * 2];
+    char buf[MAX_NAME * 4];
     u32 pos = 0;
     for (u32 i = 0; i < ls->count; ++i) {
         if (i) {
@@ -2069,18 +2163,25 @@ const char* libset_finish(Scan* S, LibSet* ls) {
 }
 
 // Merge module-loader results across paths: one concrete library (or a fallback set "a | b" of up to MAX_JOIN_LIBS),
-// or one parameter-driven mode (merging MOD_MOD_W + MOD_LIB_W -> MOD_LIB_W).
-const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* mmode_out) {
+// or one parameter-driven mode (merging MOD_MOD_W + MOD_LIB_W -> MOD_LIB_W). A V_ARG_FIELD path is resolved from
+// callers (when `func != NONE`), or treated as the cached pre-existing value of a lazy-initialized struct field
+// (`if (!a1->h) a1->h = LoadLibraryA("x.dll");`) when other paths resolve a concrete library.
+const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* mmode_out, u32 func = NONE) {
     if (marg_out) *marg_out = NONE;
     if (mmode_out) *mmode_out = MOD_NONE;
     if (!nvals) return nullptr;
     LibSet ls = {};
     u32 marg = NONE;
     u8 mmode = MOD_NONE;
+    bool saw_arg_field = false;
     for (u32 i = 0; i < nvals; ++i) {
         u32 a = NONE;
         u8 m = MOD_NONE;
         const char* l = module_lib(S, vals[i], &a, &m);
+        if (!l && vals[i].kind == V_ARG_FIELD) {
+            l = func != NONE ? caller_field_lib(S, func, vals[i].x, (i64)vals[i].c) : nullptr;
+            if (!l) { saw_arg_field = true; continue; }
+        }
         if (l) {
             if (mmode != MOD_NONE || !libset_add(&ls, l)) return nullptr;
         } else if (m != MOD_NONE && marg_out && mmode_out) {
@@ -2099,7 +2200,10 @@ const char* vals_module(Scan* S, const Val* vals, u32 nvals, u32* marg_out, u8* 
         }
     }
     if (ls.count || ls.has_self) return libset_finish(S, &ls);
-    if (marg_out && mmode_out) { *marg_out = marg; *mmode_out = mmode; }
+    if (marg_out && mmode_out && (!saw_arg_field || (mmode != MOD_NONE && mmode != MOD_ARG))) {
+        *marg_out = marg;
+        *mmode_out = mmode;
+    }
     return nullptr;
 }
 
@@ -2110,7 +2214,16 @@ const char* joined_module(Scan* S, u32 ii, u8 reg, u32* marg_out, u8* mmode_out)
     Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
     sources(S, ii, reg, 0, &r);
     if (r.bad) return nullptr;
-    return vals_module(S, vals, r.nvals, marg_out, mmode_out);
+    return vals_module(S, vals, r.nvals, marg_out, mmode_out, func_of(S->a, ii));
+}
+
+const char* joined_arg_module(Scan* S, const ArgReg& from, u32* marg_out, u8* mmode_out) {
+    if (!from.mem) return joined_module(S, from.at, from.reg, marg_out, mmode_out);
+    Val vals[16];
+    Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
+    slot_sources(S, from.at, from.reg, from.disp, 0, &r);
+    if (r.bad) return nullptr;
+    return vals_module(S, vals, r.nvals, marg_out, mmode_out, func_of(S->a, from.at));
 }
 
 // When a function loads its module handle from `[arg_k + off]` (a struct field filled by its callers before calling
@@ -2139,7 +2252,7 @@ const char* caller_field_lib(Scan* S, u32 f, u32 arg_k, i64 off) {
         Val vals[16];
         Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
         if (av.kind == V_FRAME) slot_sources(S, ci, (u8)av.x, (i64)av.c + off, 0, &r);
-        else if (from.at != NONE) slot_sources(S, from.at, from.reg, off, 0, &r);
+        else if (from.at != NONE && !from.mem) slot_sources(S, from.at, from.reg, off, 0, &r);
         else return nullptr;
         if (r.bad || !r.nvals) return nullptr;
         const char* cl = vals_module(S, vals, r.nvals, nullptr, nullptr);
@@ -2178,9 +2291,9 @@ const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 mmode, u32 depth) {
             u8 cmmode = MOD_NONE;
             cl = module_lib(S, mv, &cmarg, &cmmode);
             if (!cl && cmmode == MOD_NONE && (mv.kind == V_UNK || mv.kind == V_ARG_FIELD) && mfrom.at != NONE)
-                cl = joined_module(S, mfrom.at, mfrom.reg, &cmarg, &cmmode);
+                cl = joined_arg_module(S, mfrom, &cmarg, &cmmode);
             if (!cl && cmmode == MOD_NONE) {
-                const Val fv = mv.kind == V_ARG_FIELD ? mv : mfrom.at != NONE ? joined_val(S, mfrom.at, mfrom.reg) : UNK;
+                const Val fv = mv.kind == V_ARG_FIELD ? mv : mfrom.at != NONE ? joined_arg_val(S, mfrom) : UNK;
                 if (fv.kind == V_ARG_FIELD) cl = caller_field_lib(S, cf, fv.x, (i64)fv.c);
             }
             if (!cl && cmmode != MOD_NONE && cmarg != NONE)
@@ -2188,13 +2301,13 @@ const char* caller_arg_lib(Scan* S, u32 f, u32 arg_k, u8 mmode, u32 depth) {
         } else {
             ArgReg from;
             Val v = call_arg(S, ci, arg_k, 0, &from);
-            if (v.kind == V_UNK && from.at != NONE) v = joined_val(S, from.at, from.reg);
+            if (v.kind == V_UNK && from.at != NONE) v = joined_arg_val(S, from);
             if (v.kind == V_ARG) cl = caller_arg_lib(S, cf, v.x, mmode, depth + 1);
             else if ((mmode == MOD_MOD_A || mmode == MOD_MOD_W) && v.kind == V_CONST && !v.c) cl = SELF_MOD;
             else {
                 const u8 lk = kind_of_mod_mode(mmode);
                 cl = lib_name(S, ci, v, lk);
-                if (!cl && v.kind == V_UNK && from.at != NONE) {
+                if (!cl && v.kind == V_UNK && from.at != NONE && !from.mem) {
                     char buf[MAX_NAME];
                     if (joined_reg_str(S, from.at, from.reg, buf, sizeof(buf))) cl = keep(S, buf);
                 }
@@ -2220,7 +2333,10 @@ u32 entry_param_reg(const Scan* S, u32 f, u8 reg) {
     u32 def = NONE;
     for (u32 i = entry.first_insn; i < entry.first_insn + entry.insn_count; ++i) {
         const Insn& in = a->insns[i];
-        if (is_call(in.flow)) break;
+        if (is_call(in.flow)) {
+            if (is_x64_chkstk_call(S, i)) continue;
+            break;
+        }
         X86RegOps ops;
         if (!reg_ops(S, in, &ops)) break;
         if (ops.written & (1u << reg)) def = i;
@@ -2249,17 +2365,23 @@ u32 entry_param_slot(const Scan* S, u32 f, u8 base, i64 disp) {
     const Func& fn = a->funcs[f];
     if (!fn.block_count) return NONE;
     const Block& entry = a->blocks[fn.first_block];
-    auto step = [&](const Insn& in, const X86RegOps& ops, i64* sp) -> bool {
+    auto step = [&](u32 i, const Insn& in, const X86RegOps& ops, i64* sp) -> bool {
         if (base != 4) return true;
         if (ops.push) { *sp -= 8; return true; }
         if (!(ops.written & 0x10)) return true;
         Dec d;
         if (decode(S, in.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_POP) { *sp += 8; return true; }
         if (decode(S, in.rva, &d) && (d.in.mnemonic == ZYDIS_MNEMONIC_SUB || d.in.mnemonic == ZYDIS_MNEMONIC_ADD) &&
-            d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
-            d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-            *sp += d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s;
-            return true;
+            d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4) {
+            if (d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                *sp += d.in.mnemonic == ZYDIS_MNEMONIC_SUB ? -d.op[1].imm.value.s : d.op[1].imm.value.s;
+                return true;
+            }
+            if (d.in.mnemonic == ZYDIS_MNEMONIC_SUB && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                gpr_of(S, d.op[1].reg.value) == 0 && i >= entry.first_insn + 2 && is_call(a->insns[i - 1].flow)) {
+                const i32 imm = chkstk_imm(S, i - 2);
+                if (imm) { *sp -= imm; return true; }
+            }
         }
         return false;
     };
@@ -2267,9 +2389,13 @@ u32 entry_param_slot(const Scan* S, u32 f, u8 base, i64 disp) {
     u32 end_i = entry.first_insn + entry.insn_count;
     for (u32 i = entry.first_insn; i < end_i; ++i) {
         const Insn& in = a->insns[i];
-        if (is_call(in.flow)) { end_i = i; break; }
+        if (is_call(in.flow)) {
+            if (is_x64_chkstk_call(S, i)) continue;
+            end_i = i;
+            break;
+        }
         X86RegOps ops;
-        if (!reg_ops(S, in, &ops) || !step(in, ops, &end_sp)) return NONE;
+        if (!reg_ops(S, in, &ops) || !step(i, in, ops, &end_sp)) return NONE;
     }
     const i64 target = base == 4 ? end_sp + disp : disp;
     u32 def = NONE;
@@ -2284,7 +2410,7 @@ u32 entry_param_slot(const Scan* S, u32 f, u8 base, i64 disp) {
             def = i;
             def_src = ops.store_src;
         }
-        step(in, ops, &sp);
+        step(i, in, ops, &sp);
     }
     if (def == NONE) return NONE;
     const Val v = reg_value(S, def, def_src, 0);
@@ -2322,6 +2448,7 @@ u32 derived_arg_at(const Scan* S, u32 blk, u32 j, u8 reg, u32 depth) {
             --j;
             const Insn& in = a->insns[j];
             if (is_call(in.flow)) {
+                if (is_x64_chkstk_call(S, j)) continue;
                 if (reg == 0 && in.flow == FLOW_CALL && in.target != RVA_NONE && !is_lib_kind(target_kind(S, in.target))) {
                     const u32 g = an_func_at(a, in.target);
                     if (g < a->func_count && a->funcs[g].insn_count <= 32) return derived_call_arg(S, j, 0, depth + 1);
@@ -2399,7 +2526,7 @@ u32 derived_call_arg(const Scan* S, u32 ci, u32 k, u32 depth) {
     }
     ArgReg from;
     call_arg(S, ci, k, 0, &from);
-    return from.at != NONE && from.reg != 0xFF ? derived_arg_at(S, S->a->insns[from.at].block, from.at, from.reg, depth) : NONE;
+    return from.at != NONE && !from.mem && from.reg != 0xFF ? derived_arg_at(S, S->a->insns[from.at].block, from.at, from.reg, depth) : NONE;
 }
 
 // True when the call at `ci` returns its rax value from its containing function (allowing error-handling branches and

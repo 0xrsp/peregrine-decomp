@@ -3045,6 +3045,41 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     `loop`, `switch`, `tail`, `ret`, `trap`, `catch`), clicked-token highlighting, call/reference ancestor+descendant
     chain highlighting, delayed `listing_preview_tooltip` hover previews, node dragging in all 3 modes, inline `Ctrl+F`
     search, and full right-click context menus.
+- 2026-12-03 — **Ctrl+F search speed & RAM-limit streaming fixes** (`core/jobs.*`, `app/decomp_pool.*`, `app/decomp_text.*`, `app/find_text.*`, `app/find.cpp`, `app/listing.cpp`):
+  - **Streaming under RAM limit**: fixed the `DCPRIO_CLICKABLE` livelock under tight pressure (when `out_budget == 0`,
+    `evict_outs` evicted clickable-ref `DecompOut`s immediately after hot-picking them) by skipping `DCPRIO_CLICKABLE`
+    hot work under tight pressure; tracked `s_out_pinned_floor` so `request_budget_enforce` stops triggering 60 Hz
+    exclusive-lock `evict_outs` scans over 100k+ functions when only hard-pinned entries remain; latched streaming mode
+    with hysteresis, scaled streaming workers stably (`4..16` with 8 MiB code budget, `2` under `sys_low_ram`), raised
+    streaming batching (`32` funcs / `2048` insns), made `pick_stream` O(1) when exhausted, throttled periodic
+    `_heapmin()` / `enforce_budget()` off streaming batches, and replaced O(N^2) `drain_stream_hits` `memmove`s with
+    an O(old + new) radix-sort + linear merge.
+  - **Disassembly (non-C) search**: stopped engaging max-speed decompiler sweep when `c == false` and paused background
+    decompilation while a non-C scan is active; added unthrottled `job_start_raw` / `job_threads_raw` for near-zero-RAM
+    search waves; raised `SLICE` to 25 ms (still yielding immediately on `ui_db_wanted()`) and wave batch sizes; switched
+    trigram Bloom filters to 1-hash-per-trigram with LUT canonicalization (halving build cost and cutting false positives
+    on dense chunks); added sequential `fast_insn_at` and fast raw `listing_format` paths.
+  - **Cached C search**: added `DcTextHdr::func`, lazy parallel-built per-chunk trigram Bloom filters (`DcTextChunk::bloom`),
+    and lock-free `dc_text_scan_chunk()` (Bloom skip -> single decompress per chunk -> SIMD `find_has_anchor` per
+    chunk/function -> lazy line decode only for matching functions), replacing function-ID-ordered waves that
+    repeatedly decompressed the same chunks across threads and performed cumulative O(N^2) hit merges.
+
+- 2026-12-03 — **C++ class support** (`db/db_decomp.cpp`, `analysis/rtti.cpp`, `analysis/depth.cpp`, `decomp/emit.cpp`,
+  `api/cmds_depth.cpp`, `app/symtree_view.cpp`):
+  - Enabled complete named record pointer types (`struct T *`, `const struct ns::T *`, struct typedef pointers) in
+    `db_decomp_proto` for all programs (PDB, DWARF, user types, IL2CPP); `db_decomp_field` resolves C++ qualified /
+    templated names directly via `types_find_tag` / `types_find` before falling back to `db_parse_type`, and drills
+    into single-member base wrapper structs (`__base_FxShape.__vfptr`).
+  - Added `rtti_name_functions` (MSVC + Itanium) to assign `<Class>::vfunc_<slot>` names to unnamed vtable slot
+    functions in stripped binaries using `RttiBase` hierarchy ownership (skipping unrelated COMDAT-folded shares).
+  - Added RTTI hierarchy / vcall helpers (`an_rtti_is_base`, `an_rtti_class_by_name`, `an_rtti_vtable_of`,
+    `an_vtable_slot`, `an_rtti_method_name`, `an_rtti_vcall_resolve`) and decompiler vptr-store tracking
+    (`infer_vptr_types`, dominator-aware base→derived ctor upgrade vs branch join to common RTTI base for factory
+    return inference), resolving virtual calls as `obj->__vftable->method(obj, ...)` with devirtualized links when
+    unique.
+  - Added `class_info` (`class`) and `rtti_types` (`synth-classes`) commands, and enriched the GUI Symbols panel
+    Classes tree with RTTI vtables, typeinfo entries, and direct base-class headers (`Class : Base`).
+
 - 2026-12-03 — **Decompiler speed + columnar Deflate compact C-text storage** (`perf-decomp-speed-and-compression`):
   - **Decompiler layout, decode & pass wins** (`core/vec.h`, `ir/pir.*`, `ir/opt.cpp`, `ir/ssa.cpp`, `ir/idioms.cpp`,
     `ir/callargs.cpp`, `ir/x86_code.cpp`, `decomp/decomp.*`, `decomp/calls.cpp`, `decomp/ctree.cpp`, `decomp/emit.cpp`,
@@ -3074,13 +3109,14 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
       lazy matching + Kraft-exact length-limited canonical Huffman) paired with `inflate_raw_fixed()` + 8-byte refill /
       10-bit fast table in `core/inflate.cpp`.
     - Upgraded `DcTextStore` to 128 KiB two-stream columnar Deflate chunks: Stream A holds `\n`-delimited line text
-      (with lossless fallback if any line contains literal `\n`), Stream B holds varint counts + zigzag-delta RVAs
-      (`0 = RVA_NONE`) + sorted/deduped delta refs. Shrunk `DcTextSlot` 24 → 12 B and `DcPoolFunc` 48 → 16 B (moving
-      hot-only `DecompOut` metadata into heap `DcPoolOut`) and made `stream_mark` lazy.
+      (with lossless fallback if any line contains literal `\n`), Stream B holds delta-encoded func IDs + varint counts +
+      zigzag-delta RVAs (`0 = RVA_NONE`) + sorted/deduped delta refs. Shrunk `DcTextSlot` 24 → 12 B and `DcPoolFunc`
+      48 → 16 B (moving hot-only `DecompOut` metadata into heap `DcPoolOut`) and made `stream_mark` lazy.
     - Moved chunk Deflate compression completely off `ui_db_lock_bg()` (`dc_text_detach_open` → parallel off-lock
       `dc_text_compress_raw` → O(1) `dc_text_commit_compressed`).
-    - Added `dc_text_chunk_may_match()` + `find_anchor_in_buf()` whole-chunk SIMD anchor pre-screen in `app/find.cpp`
-      (with chunk-sized work steps) so Ctrl+F skips inflating Stream B and unpacking lines on non-matching chunks.
+    - Combined lazy per-chunk trigram Bloom filters (`DcTextChunk::bloom`) with two-stream Stream A inflation +
+      whole-chunk SIMD `find_has_anchor` in both `dc_text_scan_chunk()` and `dc_text_chunk_may_match()`, skipping Stream B
+      decompression and per-line decoding on non-matching chunks.
 
 ## 13. Open questions
 
@@ -3117,9 +3153,21 @@ supersede earlier timings of the same thing.
     (2.96% → 0.58%).
   - Parallel 5-DLL `export-pseudo-c` (`ntdll`, `shell32`, `windows.storage`, `combase`, SysWOW64 `ntdll`): CPU ms
     **63 050 → 56 567 ms (1.115x)**, `par:refed` down ~10–23%, `ntdll.dll` wall **690.6 → 635.5 ms (1.09x)**.
-  - Verified with all **500 release tests (1 165 100 checks, 0 failed)** including new `tests/test_deflate.cpp` (1 499
-    checks), updated `tests/test_find.cpp` (8 817 checks covering whole-chunk pre-screen + off-lock compress/commit),
+  - Verified with full release test suite including new `tests/test_deflate.cpp` (1 499 checks), updated
+    `tests/test_find.cpp` (covering `dc_text_scan_chunk`, whole-chunk pre-screen, and off-lock compress/commit),
     `test_odr`, and warning-free `release` + `debug` builds.
+
+### Ctrl+F search speed & RAM-limit streaming (`perf-search-speed`, 2026-12-03, release build)
+
+GUI scripted benchmarks (1 ms `Process.WaitForExit` wall timing) on `C:\Windows\System32\amd_comgr_2.dll` (120 334 funcs,
+28.5 M listing lines) and `C:\Windows\System32\edgehtml.dll` (100 960 funcs, 114 MiB raw C text):
+
+| Scenario | Before | After | Improvement |
+|---|---:|---:|---|
+| C streaming under 1 GiB RAM limit (`amd_comgr_2.dll`, 4 s sample) | 985 funcs (stalled) | 13 614 funcs | **13.8x** throughput, zero livelock/stalling |
+| Disassembly (non-C) search, 1 GiB RAM limit (`amd_comgr_2.dll`, 2 queries) | 13 946 ms | 967 ms | **14.4x** faster |
+| Disassembly (non-C) search, 16 GiB RAM limit (`amd_comgr_2.dll`, 4 queries) | 2 916–8 229 ms | 1 691–2 272 ms | **1.3x–4.9x** faster (cold Bloom 3.26 -> 1.83 ms) |
+| Cached C search after full decompile (`edgehtml.dll`, 12 queries) | 2 127 ms | 315 ms | **6.75x** faster total wall (0 ms decompile regression) |
 
 ### Decompile pool compact C-text budget (`decomp-pool-text-budget`, 2026-12-02, release build)
 

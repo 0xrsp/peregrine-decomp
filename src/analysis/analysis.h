@@ -275,6 +275,20 @@ const Frame* an_frame_of(const Analysis* a, u32 func);           // stack frame 
 const EhFunc* an_eh_of(const Analysis* a, Rva func_start);       // EH metadata of the function starting there
 const EhFunclet* an_funclet_at(const Analysis* a, Rva start);    // funclet starting there (parent link)
 const Vtable* an_vtable_at(const Analysis* a, Rva rva);          // vftable whose first slot is at rva
+
+// RTTI class hierarchy & virtual call queries (depth.cpp).
+struct RttiVcallInfo {
+    Rva target;                       // concrete devirtualized target RVA when unique, else RVA_NONE
+    Rva proto_rva;                    // representative slot function RVA (for prototype lookup), or RVA_NONE
+    char method[128];                 // short method name ("area", "~FxShape", "vfunc_1"), "" if unknown
+    bool unique;                      // true when target is the single possible callee
+};
+bool an_rtti_is_base(const Analysis* a, u32 derived, u32 base);
+u32 an_rtti_class_by_name(const Analysis* a, const char* name);
+const Vtable* an_rtti_vtable_of(const Analysis* a, u32 cls, u32 offset);
+Rva an_vtable_slot(const Analysis* a, const Vtable* vt, u32 slot);
+bool an_rtti_method_name(const Analysis* a, Rva target, char* out, u32 cap);
+bool an_rtti_vcall_resolve(const Analysis* a, const char* class_or_type, u32 vtable_off, u32 slot, RttiVcallInfo* out);
 // Parses user input: hex VA (0x optional), sub_/loc_/data_<va>, or a symbol / function name. RVA_NONE if unknown.
 Rva an_resolve(const Analysis* a, const char* text);
 // The program's own entry function behind the runtime startup code (entry_main.cpp): main / wmain / WinMain /

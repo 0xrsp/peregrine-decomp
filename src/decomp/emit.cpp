@@ -31,6 +31,8 @@ struct OutVar {
     u8 tyinf;                       // tytext was inferred interprocedurally (no prototype): a guess struct proposals may replace
     u32 tytext;                     // C type text from a prototype (offset into OutState.names), NONE = by size
     u32 strct;                      // struct proposal this variable points to, NONE
+    Rva vtable;                     // concrete primary vtable stored into [var + 0], RVA_NONE if unknown / polymorphic
+    u32 rtti_cls;                   // joined RTTI class from vptr stores into [var + 0], NONE if unknown
     u32 key;                        // stable key (offset into OutState.names), NONE for temporaries
     i32 off;                        // stack offset (VK_STACK / VK_ESC)
     i32 vmvar;                      // bytecode: LS_VAR index of the variable (PirVmInfo names / types), -1
@@ -1053,6 +1055,8 @@ static u32 new_var(OutState* O, const char* name, u32 size, u8 kind, const char*
     v->size = size;
     v->kind = kind;
     v->tytext = v->strct = NONE;
+    v->vtable = RVA_NONE;
+    v->rtti_cls = NONE;
     v->key = koff;
     v->vmvar = -1;
     const u32 id = O->vars.count - 1;
@@ -1820,8 +1824,51 @@ static const char* value_type_text(OutState* O, u32 v, u32 depth) {
     }
 }
 
+// Common RTTI base class of two classes (returns `a` when equal or `a` is a base of `b`, etc.), or NONE.
+static u32 rtti_common_cls(const Analysis* a, u32 c1, u32 c2) {
+    if (c1 == NONE || c2 == NONE) return NONE;
+    if (c1 == c2 || an_rtti_is_base(a, c2, c1)) return c1;
+    if (an_rtti_is_base(a, c1, c2)) return c2;
+    const RttiTables& r = a->rtti;
+    if (c1 >= r.class_count || c2 >= r.class_count) return NONE;
+    const RttiClass& k1 = r.classes[c1];
+    for (u32 j = 1; j < k1.base_count && k1.first_base + j < r.base_count; ++j) {
+        const u32 bc = r.bases[k1.first_base + j].cls;
+        if (bc < r.class_count && an_rtti_is_base(a, c2, bc)) return bc;
+    }
+    return NONE;
+}
+
 static const char* ret_type_text(OutState* O) {
     PirFunc* f = O->f;
+    // Prefer the function's own prototype pointer return type when declared (e.g. `struct FxShape * fx_make`).
+    DecompProto own;
+    if (decomp_proto(O->dc, f->an->funcs[f->func].start, &own) && own.ret_type[0] && strchr(own.ret_type, '*')) {
+        sfmt(O->ret_ty, sizeof(O->ret_ty), "%s", own.ret_type);
+        return O->ret_ty;
+    }
+    // Factory functions without prototypes: when every return carries a known RTTI class (from vptr stores), infer their common base.
+    if (f->an->rtti.vtable_count) {
+        u32 common = NONE;
+        bool ok = false;
+        for (u32 li = 0; li < O->live.count; ++li) {
+            const PirOp& op = f->ops.data[O->live.data[li]];
+            if (op.kind != P_RET || !op.nsrc || op.src[0] == NONE) continue;
+            const u32 var = var_of(O, op.src[0]);
+            const u32 cls = var != NONE ? O->vars.data[var].rtti_cls : NONE;
+            if (cls == NONE || cls >= f->an->rtti.class_count) { ok = false; break; }
+            common = ok ? rtti_common_cls(f->an, common, cls) : cls;
+            if (common == NONE) { ok = false; break; }
+            ok = true;
+        }
+        if (ok && common < f->an->rtti.class_count) {
+            const char* dn = f->an->rtti.classes[common].display;
+            if (dn && dn[0] && strlen(dn) + 10 < sizeof(O->ret_ty)) {
+                sfmt(O->ret_ty, sizeof(O->ret_ty), "struct %s *", dn);
+                return O->ret_ty;
+            }
+        }
+    }
     for (u32 li = 0; li < O->live.count; ++li) {
         const PirOp& op = f->ops.data[O->live.data[li]];
         if (op.kind != P_RET || !op.nsrc || op.src[0] == NONE) continue;
@@ -2746,7 +2793,16 @@ static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32
     const OutVar& v = O->vars.data[var];
     if (v.tytext == NONE || v.tyinf || v.strct != NONE) return false;
     const char* ty = O->names.data + v.tytext;
-    if (!strchr(ty, '*') || (strncmp(ty, "struct ", 7) && strncmp(ty, "union ", 6))) return false;
+    // Skip obvious primitive / void pointers before querying the database type table.
+    if (pointee_size(ty, O->f->ptr)) return false;
+    if (!strcmp(ty, "void *") || !strcmp(ty, "const void *") || !strcmp(ty, "HANDLE") ||
+        !strcmp(ty, "PVOID") || !strcmp(ty, "LPVOID") || !strcmp(ty, "LPCVOID"))
+        return false;
+    const char* s = ty;
+    while (!strncmp(s, "const ", 6) || !strncmp(s, "volatile ", 9)) s += s[0] == 'c' ? 6 : 9;
+    const bool record_ptr = strchr(s, '*') && (!strncmp(s, "struct ", 7) || !strncmp(s, "union ", 6) || !strncmp(s, "class ", 6));
+    const bool maybe_typedef = !strchr(s, ' ') && s[0];     // e.g. LPSECURITY_ATTRIBUTES / PFOO
+    if (!record_ptr && !maybe_typedef && !strchr(s, '*')) return false;
     return fn(O->dc->opt.user, ty, (u32)off, size, path, cap) && path[0];
 }
 
@@ -2851,7 +2907,9 @@ static void addr_arg(OutState* O, u32 addr, u32 size) {
     PirFunc* f = O->f;
     u32 bv;
     i64 bo;
-    if (base_offset(O, addr, &bv, &bo) && struct_field(O, bv, bo, size)) {
+    char path[128];
+    if (base_offset(O, addr, &bv, &bo) &&
+        (typed_field(O, bv, bo, size, path, sizeof(path)) || struct_field(O, bv, bo, size))) {
         tok(O, DTK_PUNCT, "&");
         deref(O, addr, size, 0, false, false);
         return;
@@ -2928,6 +2986,135 @@ static u32 vcall_object(OutState* O, const PirOp& op, u32 t, u32* slot) {
     if (!same) return NONE;
     *slot = (u32)(c / f->ptr);
     return obj;
+}
+
+// Resolves a C++ virtual call on `obj` at vtable slot `slot` from either a locally stored concrete vtable
+// (devirtualization) or `obj`'s declared class pointer type + RTTI hierarchy.
+static bool resolve_vcall(OutState* O, u32 obj, u32 slot, RttiVcallInfo* out) {
+    memset(out, 0, sizeof(*out));
+    out->target = RVA_NONE;
+    out->proto_rva = RVA_NONE;
+    const Analysis* a = O->f->an;
+    if (!a->rtti.vtable_count) return false;
+    const u32 ov = var_of(O, obj);
+    if (ov == NONE) return false;
+    const OutVar& v = O->vars.data[ov];
+    if (v.vtable != RVA_NONE) {
+        const Vtable* vt = an_vtable_at(a, v.vtable);
+        const Rva t = an_vtable_slot(a, vt, slot);
+        if (t != RVA_NONE) {
+            out->target = t;
+            out->proto_rva = t;
+            out->unique = true;
+            an_rtti_method_name(a, t, out->method, sizeof(out->method));
+            return out->method[0] != 0 || out->target != RVA_NONE;
+        }
+    }
+    if (v.tytext != NONE)
+        return an_rtti_vcall_resolve(a, O->names.data + v.tytext, 0, slot, out);
+    if (v.rtti_cls != NONE && v.rtti_cls < a->rtti.class_count && a->rtti.classes[v.rtti_cls].display)
+        return an_rtti_vcall_resolve(a, a->rtti.classes[v.rtti_cls].display, 0, slot, out);
+    return false;
+}
+
+// Infers concrete class types from vptr stores (`*(obj + 0) = &Class::vftable`) and propagates return / argument
+// types of resolved virtual calls. Runs after proto_types / infer_own_params and before build_structs.
+static void infer_vptr_types(OutState* O) {
+    PirFunc* f = O->f;
+    const Analysis* a = f->an;
+    if (!a->rtti.vtable_count) return;
+    static constexpr Rva VT_CONFLICT = RVA_NONE - 1;
+    static constexpr u32 CLS_CONFLICT = NONE - 1;
+    // Block of the dominating vptr store per variable (NONE once multiple non-dominating branches have joined).
+    Vec<u32> vptr_blk = {};
+    vec_reserve(&vptr_blk, O->vars.count);
+    for (u32 i = 0; i < O->vars.count; ++i) vec_push(&vptr_blk, NONE);
+    for (u32 li = 0; li < O->live.count; ++li) {
+        const PirOp& op = f->ops.data[O->live.data[li]];
+        if (op.kind != P_STORE || op.aux || op.size != f->ptr) continue;
+        u64 va = 0;
+        if (!pir_is_int(f, op.src[1]) || !const_va(O, op.src[1], &va)) continue;
+        const Rva vrva = image_rva(&f->prog->img, va);
+        const Vtable* vt = vrva != RVA_NONE ? an_vtable_at(a, vrva) : nullptr;
+        if (!vt || vt->offset != 0 || vt->cls == NONE || vt->cls >= a->rtti.class_count) continue;
+        u32 bv = NONE;
+        i64 bo = 0;
+        if (!base_offset(O, op.src[0], &bv, &bo) || bo != 0) continue;
+        OutVar& v = O->vars.data[bv];
+        const u32 prev_blk = vptr_blk.data[bv];
+        const bool prev_dom_cur = prev_blk != NONE && pir_dominates(f, prev_blk, op.block);
+        const bool cur_dom_prev = prev_blk != NONE && pir_dominates(f, op.block, prev_blk);
+        if (v.vtable == RVA_NONE && v.rtti_cls == NONE) {
+            v.vtable = vt->rva;
+            v.rtti_cls = vt->cls;
+            vptr_blk.data[bv] = op.block;
+            continue;
+        }
+        if (v.vtable != VT_CONFLICT && v.vtable != vt->rva) {
+            const Vtable* cur = an_vtable_at(a, v.vtable);
+            if (cur && cur->cls != NONE && prev_dom_cur && an_rtti_is_base(a, vt->cls, cur->cls)) {
+                v.vtable = vt->rva;
+            } else if (cur && cur->cls != NONE && cur_dom_prev && an_rtti_is_base(a, cur->cls, vt->cls)) {
+                // earlier base store seen after derived store on the same path: keep derived
+            } else {
+                v.vtable = VT_CONFLICT;
+            }
+        }
+        if (v.rtti_cls != CLS_CONFLICT && v.rtti_cls != vt->cls) {
+            if (prev_dom_cur && an_rtti_is_base(a, vt->cls, v.rtti_cls)) {
+                v.rtti_cls = vt->cls;               // constructor: derived overwrites dominating base
+                vptr_blk.data[bv] = op.block;
+            } else if (cur_dom_prev && an_rtti_is_base(a, v.rtti_cls, vt->cls)) {
+                // keep the more derived class on the same path
+            } else {
+                const u32 cb = rtti_common_cls(a, v.rtti_cls, vt->cls);
+                v.rtti_cls = cb != NONE ? cb : CLS_CONFLICT;
+                vptr_blk.data[bv] = NONE;           // joined across branches: never upgrade back to a derived class
+            }
+        }
+    }
+    vec_free(&vptr_blk);
+    const DecompFieldFn field_fn = O->dc->opt.field;
+    for (u32 i = 0; i < O->vars.count; ++i) {
+        OutVar& v = O->vars.data[i];
+        if (v.vtable == VT_CONFLICT) v.vtable = RVA_NONE;
+        if (v.rtti_cls == CLS_CONFLICT) v.rtti_cls = NONE;
+        if (v.rtti_cls == NONE || v.kind == VK_ESC || v.kind == VK_TEMP || v.size != f->ptr) continue;
+        if (v.rtti_cls >= a->rtti.class_count) continue;
+        const char* cname = a->rtti.classes[v.rtti_cls].display;
+        if (!cname || !cname[0]) continue;
+        const bool replaceable = v.tytext == NONE || !strcmp(O->names.data + v.tytext, "void *") ||
+                                 !strcmp(O->names.data + v.tytext, "const void *");
+        if (!replaceable || !field_fn) continue;
+        char tybuf[96], dummy[4];
+        const int len = snprintf(tybuf, sizeof(tybuf), "struct %s *", cname);
+        if (len > 0 && len < (int)sizeof(tybuf) && field_fn(O->dc->opt.user, tybuf, 0, 0, dummy, sizeof(dummy))) {
+            O->vars.data[i].tytext = add_name(O, tybuf);
+            O->vars.data[i].tyinf = 0;
+        }
+    }
+    // Propagate prototypes from resolved virtual calls to call results and arguments.
+    DecompProto p;
+    for (u32 li = 0; li < O->live.count; ++li) {
+        const u32 oi = O->live.data[li];
+        const PirOp& op = f->ops.data[oi];
+        if (!pir_is_call(op.kind)) continue;
+        const u32* s = pir_srcs(f, &op);
+        u32 slot = 0;
+        const u32 obj = vcall_object(O, op, s[0], &slot);
+        if (obj == NONE) continue;
+        RttiVcallInfo vc;
+        if (!resolve_vcall(O, obj, slot, &vc) || vc.proto_rva == RVA_NONE) continue;
+        if (!decomp_proto(O->dc, vc.proto_rva, &p) || p.nargs == 0xFF) continue;
+        const u32 co = O->callout.data[oi];
+        if (co != NONE && p.ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p.ret_type, 0);
+        for (u32 k = 1; k + 2 < op.nsrc && k < p.nargs && k < 16; ++k) {
+            u32 av = s[2 + k];
+            if (const PirOp* d = pir_def(f, av))
+                if (d->kind == P_TRUNC && d->aux2 == 0 && O->inl.data[av]) av = d->src[0];
+            set_type_text(O, var_of(O, av), p.arg_type[k], p.arg_size[k] ? p.arg_size[k] : f->ptr);
+        }
+    }
 }
 
 // [receiver sel:arg ...] for an objc_msgSend site with a known selector.
@@ -3046,11 +3233,17 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
     u32 slot = 0;
     const u32 obj = vcall_object(O, op, t, &slot);
     if (obj != NONE) {
-        // C++ virtual call: obj->__vftable[slot](obj, ...)
+        // C++ virtual call: obj->__vftable->method(obj, ...) when resolved via RTTI, else obj->__vftable[slot](obj, ...)
+        RttiVcallInfo vc;
         ex(O, obj, PR_PRIMARY);
         tok(O, DTK_PUNCT, "->");
         tok(O, DTK_VAR, "__vftable");
-        tokf(O, DTK_PUNCT, NONE, "[%u]", slot);
+        if (resolve_vcall(O, obj, slot, &vc) && vc.method[0]) {
+            tok(O, DTK_PUNCT, "->");
+            tok(O, DTK_FUNC, vc.method, vc.unique ? vc.target : RVA_NONE, op.addr);
+        } else {
+            tokf(O, DTK_PUNCT, NONE, "[%u]", slot);
+        }
         named = true;
     }
     if (const PirOp* d = named ? nullptr : pir_def(f, t); d && d->kind == P_LOAD && !d->aux) {
@@ -7104,6 +7297,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
     if (!O->no_names) collect_escaped(O);
     proto_types(O);
     infer_own_params(O);
+    infer_vptr_types(O);
     build_structs(O);
     elem_types(O);
     if (O->no_names) {

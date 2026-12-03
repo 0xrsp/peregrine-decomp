@@ -9,9 +9,9 @@ double fx_total(int n)
 
         unsigned int v4;
         do {
-            __int64 * v3 = fx_make(v1);
-            v2 += v3->__vftable[1](v3);
-            v3->__vftable[0](v3, 1);
+            struct FxShape * v3 = fx_make(v1);
+            v2 += v3->__vftable->area(v3);
+            v3->__vftable->~FxShape(v3, 1);
             v4 = v1 + 1;
             v1 = v4;
         } while (n != v4);

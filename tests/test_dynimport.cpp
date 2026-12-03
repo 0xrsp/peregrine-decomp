@@ -155,7 +155,7 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         const bool is_x64 = strstr(exe, "x64") != nullptr;
         const struct { const char* fn; const char* lib; bool x64_only; } extended[] = {
             { "fx_from_struct1", "fx_struct.dll", false },
-            { "fx_from_struct2", "fx_struct.dll", true },       // x86 pushes [esi] directly across join
+            { "fx_from_struct2", "fx_struct.dll", false },
             { "fx_from_mod_wrapper", "fx_wrapped_mod.dll", false },
             { "fx_from_caller_field", "fx_caller_field.dll", true },
             { "fx_from_env", "fx_env.dll", false },
@@ -192,6 +192,35 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         const DynImport* pr_cleanup = find_dyn(a, DI_PROC, "PR_Cleanup");
         CHECKF(pr_cleanup && pr_cleanup->lib && !_stricmp(pr_cleanup->lib, "nspr4.dll | nss3.dll"),
                "%s: PR_Cleanup library %s", exe, pr_cleanup && pr_cleanup->lib ? pr_cleanup->lib : "-");
+
+        // use_xinput_fallback(): 5-way versioned DLL fallback chain lists all possible DLLs.
+        const char* xinput_fns[] = { "XInputGetCapabilities", "XInputGetState" };
+        for (const char* fn : xinput_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "xinput1_1.dll | xinput1_2.dll | xinput1_3.dll | xinput1_4.dll | xinput9_1_0.dll"),
+                   "%s: %s library %s", exe, fn, g && g->lib ? g->lib : "-");
+        }
+
+        // fx_dsound_init(): lazy-initialized struct-field HMODULE (`if (!a1->h) a1->h = LoadLibraryA("dsound.dll")`).
+        const char* dsound_fns[] = {
+            "DirectSoundCreate8", "DirectSoundCreate", "DirectSoundEnumerateW",
+            "DirectSoundCaptureCreate8", "DirectSoundCaptureCreate", "DirectSoundCaptureEnumerateW",
+        };
+        for (const char* fn : dsound_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "dsound.dll"), "%s: %s library %s", exe, fn,
+                   g && g->lib ? g->lib : "-");
+        }
+
+        // fx_dbghelp_init(): large-frame (__chkstk) multi-branch built-path + fallback LoadLibraryA into lazy struct field.
+        const char* dbghelp_fns[] = {
+            "SymInitialize", "SymCleanup", "StackWalk64", "SymGetOptions", "SymSetOptions", "SymGetSearchPath",
+        };
+        for (const char* fn : dbghelp_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "dbghelp.dll"), "%s: %s library %s", exe, fn,
+                   g && g->lib ? g->lib : "-");
+        }
 
         // use_vulkan_loader() + use_vulkan_device(): string_view -> FilePath -> 2-level LoadLibraryExW wrapper ->
         // out-param *a1 reload across destructor -> GetProcAddress("vkGetInstanceProcAddr") -> *a2 calls & globals.
@@ -350,8 +379,8 @@ TEST(test_dynimport_links, "dynimports: cross-program links") {
             links_hash += c[i].link == XL_HASH && c[i].site.prog == 0;
         }
         CHECKF(links_dyn == 1 && links_hash == 1, "%s: callers of mul %u (%u dynamic, %u hash)", exe, nc, links_dyn, links_hash);
-        WsDep deps[8];
-        const u32 nd = ws_dependencies(ws, 0, deps, 8);
+        WsDep deps[32];
+        const u32 nd = ws_dependencies(ws, 0, deps, 32);
         bool runtime = false;
         for (u32 i = 0; i < nd; ++i) runtime |= deps[i].runtime && deps[i].prog == 1 && deps[i].dynamic >= 5;
         CHECKF(runtime, "%s: run-time dependency", exe);

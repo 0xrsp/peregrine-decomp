@@ -43,8 +43,8 @@ u32 find_canon(const char* s, u32 len, bool match_case, char* out, u32* map);
 bool find_match(const FindQuery* q, const char* canon, u32 n, u32 from, u32* at, u32* mlen);
 // Does the line hold a match?
 bool find_in_line(const FindQuery* q, const char* s, u32 len);
-// Fast SIMD anchor check across an arbitrary-length buffer (used to skip entire decompressed text chunks).
-bool find_anchor_in_buf(const FindQuery* q, const char* s, u32 len);
+// Fast SIMD anchor pre-filter over a raw text buffer (false guarantees no line inside can match `q`).
+bool find_has_anchor(const FindQuery* q, const char* s, u32 len);
 // Scans a contiguous multi-line text buffer where line `i` spans [off(i), off(i+1)) and `off(i)` is the leading u32
 // at `(const u8*)lines + i * line_stride`. Appends matching line indices to `out` (up to `max`); returns count written.
 u32 find_in_lines(const FindQuery* q, const char* text, u32 text_len, const void* lines, u32 line_stride,
@@ -55,6 +55,8 @@ u32 find_spans(const FindQuery* q, const char* s, u32 len, FindSpan* out, u32 ma
 bool find_in_bytes(const FindQuery* q, const u8* mem, u32 mem_size, u32 start, u32 size);
 // Trigram Bloom filter (bits: FIND_BLOOM_WORDS u64s). Sound for both case-insensitive and case-sensitive queries.
 void find_bloom_add_line(u64* bits, const char* s, u32 len);
+// Same without the single-line 4096-byte clamp (for indexing contiguous multi-line function text buffers).
+void find_bloom_add_text(u64* bits, const char* s, u32 len);
 bool find_bloom_may_match(const FindQuery* q, const u64* bits);
 // Lightweight C line syntax colorizer for displayed Find matches: fills `kinds[0, len)` with DcTokKind values.
 void find_c_color_line(const char* s, u32 len, u8* kinds);

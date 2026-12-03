@@ -16,6 +16,7 @@ constexpr u8 DCF_META_COMP = 1u << 2;   // Stream B is raw Deflate compressed
 constexpr u32 DC_DEFLATE_LEVEL = 4;
 
 struct DcTextHdr {
+    u32 func;
     u32 line_count;
     u32 ref_count;
     u32 text_len;
@@ -234,20 +235,21 @@ bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTex
     const u32 N = wh.n_entries;
     const bool nl_delim = (wh.flags & DCF_NL_DELIM) != 0;
 
-    // Parse Column 1: per-entry (line_count, ref_count[, text_len]).
-    // Reuse a small stack array for typical chunks (<= 256 entries) or slot->entry_off scratch.
-    struct EntryMeta { u32 lc, rc, tl; };
+    // Parse Column 1: per-entry (delta func, line_count, ref_count[, text_len]).
+    struct EntryMeta { u32 func, lc, rc, tl; };
     EntryMeta stack_em[256];
     EntryMeta* em = N <= 256 ? stack_em : (EntryMeta*)malloc((size_t)N * sizeof(EntryMeta));
     if (!em) return false;
 
     u64 total_lines = 0, total_refs = 0;
+    u32 prev_func = 0;
     bool ok = true;
     for (u32 e = 0; e < N; ++e) {
-        u32 lc = 0, rc = 0, tl = 0;
-        if (!get_varint(mp, mend, &lc) || !get_varint(mp, mend, &rc)) { ok = false; break; }
+        u32 fcode = 0, lc = 0, rc = 0, tl = 0;
+        if (!get_varint(mp, mend, &fcode) || !get_varint(mp, mend, &lc) || !get_varint(mp, mend, &rc)) { ok = false; break; }
         if (!nl_delim && !get_varint(mp, mend, &tl)) { ok = false; break; }
-        em[e] = EntryMeta{ lc, rc, tl };
+        prev_func += (u32)zigzag_dec(fcode);
+        em[e] = EntryMeta{ prev_func, lc, rc, tl };
         total_lines += lc;
         total_refs += rc;
     }
@@ -266,12 +268,8 @@ bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTex
         return false;
     }
 
-    // For nl_delim: walk text_tmp once per entry to determine exact line lengths & text_len, OR build directly!
-    // We scan Column 2 (RVAs) and Column 3 (refs) sequentially by storing entry headers + lines + refs + text.
-    // Wait: Column 2 has ALL RVAs across all entries, then Column 3 has ALL refs, then Column 4 (if !nl_delim) has line lens.
-    // Pre-pass pointers for each column so we write each entry contiguously in ONE pass!
+    // Pre-pass pointers for each column so we write each entry contiguously in ONE pass.
     const u8* rva_p = mp;
-    // Skip Column 2 (total_lines varints) to locate Column 3 (refs).
     for (u64 i = 0; i < total_lines; ++i) {
         u32 dummy;
         if (!get_varint(mp, mend, &dummy)) { ok = false; break; }
@@ -300,11 +298,9 @@ bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTex
         const u32 eoff = raw_pos;
         slot->entry_off.data[e] = eoff;
 
-        // First compute exact entry_raw_size so we know where lines, refs, and text sit.
         const u8* entry_tp = tp;
         u32 tl = 0;
         if (nl_delim) {
-            // Find end of `lc` newline-delimited lines.
             const u8* scan = tp;
             for (u32 i = 0; i < lc; ++i) {
                 const u8* nl = (const u8*)memchr(scan, '\n', (size_t)(tend - scan));
@@ -321,7 +317,7 @@ bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTex
         const u64 esz = entry_raw_size(lc, rc, tl);
         if (raw_pos + esz > slot->raw.cap && !vec_reserve(&slot->raw, raw_pos + (u32)esz)) { ok = false; break; }
         u8* dst = slot->raw.data + raw_pos;
-        const DcTextHdr hdr = { lc, rc, tl };
+        const DcTextHdr hdr = { em[e].func, lc, rc, tl };
         memcpy(dst, &hdr, sizeof(hdr));
         DcPoolLine* ln = (DcPoolLine*)(dst + sizeof(hdr));
         Rva* rf = (Rva*)(ln + lc + 1);
@@ -365,7 +361,6 @@ bool decompress_chunk_into_slot(const DcTextChunk& ch, DcTextCache* cache, DcTex
         }
         if (!ok) break;
         ln[lc] = DcPoolLine{ acc_off, RVA_NONE };
-
         Rva prev_ref = 0;
         for (u32 i = 0; i < rc; ++i) {
             u32 code = 0;
@@ -406,7 +401,9 @@ void dc_text_store_clear(DcTextStore* ts, DcTextCache* cache) {
     dc_text_cache_invalidate_store(cache, ts);
     for (u32 i = 0; i < ts->chunks.count; ++i) {
         free(ts->chunks.data[i].data);
+        free(ts->chunks.data[i].bloom);
         ts->chunks.data[i].data = nullptr;
+        ts->chunks.data[i].bloom = nullptr;
     }
     ts->chunks.count = 0;
     vec_free(&ts->open_buf);
@@ -514,7 +511,7 @@ void dc_text_render(const DecompOut* o, const Database* db, Rva start,
     sort_unique_rvas(refs);
 }
 
-u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
+u32 dc_text_pack_entry(u32 func, const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const Vec<char>& text,
                        Vec<u8>* dst, u32* off_out) {
     if (off_out) *off_out = 0;
     if (!lines.count || !dst) return 0;
@@ -524,7 +521,7 @@ u32 dc_text_pack_entry(const Vec<DcPoolLine>& lines, const Vec<Rva>& refs, const
     const u32 off = dst->count;
     if (!vec_reserve(dst, off + (u32)need)) return 0;
     u8* p = dst->data + off;
-    const DcTextHdr hdr = { line_count, refs.count, text.count };
+    const DcTextHdr hdr = { func, line_count, refs.count, text.count };
     const size_t lbytes = (size_t)lines.count * sizeof(DcPoolLine);
     const size_t rbytes = (size_t)refs.count * sizeof(Rva);
     memcpy(p, &hdr, sizeof(hdr));
@@ -564,13 +561,17 @@ bool dc_text_compress_raw(const u8* raw, u32 raw_size, Vec<u8>* comp_out, Deflat
     Vec<u8> text_raw = {}, meta_raw = {}, text_comp = {}, meta_comp = {};
     bool ok = vec_reserve(&text_raw, (u32)(est_text + 16)) && vec_reserve(&meta_raw, raw_size / 4 + 64);
 
-    // Build Stream A (text) + Stream B Column 1 (counts).
+    // Build Stream A (text) + Stream B Column 1 (delta func + counts).
+    u32 prev_func = 0;
     for (u32 e = 0; ok && e < N; ++e) {
         const u8* ep = raw + offs[e];
         const DcTextHdr* h = (const DcTextHdr*)ep;
         const DcPoolLine* ln = (const DcPoolLine*)(ep + sizeof(DcTextHdr));
         const u8* tx = (const u8*)(ln + h->line_count + 1) + (size_t)h->ref_count * sizeof(Rva);
-        ok = put_varint(&meta_raw, h->line_count) && put_varint(&meta_raw, h->ref_count);
+        const i32 fdelta = (i32)(h->func - prev_func);
+        prev_func = h->func;
+        ok = put_varint(&meta_raw, zigzag_enc(fdelta)) && put_varint(&meta_raw, h->line_count) &&
+             put_varint(&meta_raw, h->ref_count);
         if (ok && !nl_delim) ok = put_varint(&meta_raw, h->text_len);
         if (!ok) break;
         if (nl_delim) {
@@ -705,6 +706,7 @@ bool dc_text_detach_open(DcTextStore* ts, DcTextPendingChunk* out) {
     const u32 old_open = ts->open_buf.count;
     DcTextChunk& ch = ts->chunks.data[chunk_id];
     ch.data = raw_buf;
+    ch.bloom = nullptr;                         // built lazily in parallel on the first C search
     ch.stored_size = raw_size;
     ch.raw_size = raw_size;
     ch.live_count = live;
@@ -797,6 +799,7 @@ void dc_text_seal(DcTextStore* ts, Vec<u8>* comp_scratch, DeflateState* dst) {
     const u32 old_open = ts->open_buf.count;
     DcTextChunk& ch = ts->chunks.data[chunk_id];
     ch.data = stored_buf;
+    ch.bloom = nullptr;                         // built lazily in parallel on the first C search
     ch.stored_size = stored_size;
     ch.raw_size = raw_size;
     ch.live_count = live;
@@ -830,7 +833,9 @@ void dc_text_drop(DcTextStore* ts, u32 func, DcTextCache* cache) {
     if (!ch.live_count && ch.data) {
         cache_invalidate_chunk(cache, ts->store_id, cid, ch.gen);
         free(ch.data);
+        free(ch.bloom);
         ch.data = nullptr;
+        ch.bloom = nullptr;
         ts->stored_bytes -= ch.stored_size;
         ts->raw_bytes -= ch.raw_size;
         ch.stored_size = ch.raw_size = 0;
@@ -886,7 +891,7 @@ bool dc_text_install(DcTextStore* ts, u32 func, const Vec<DcPoolLine>& lines, co
     if (!vec_reserve(&ts->open_buf, off + (u32)need)) return false;
 
     u8* dst_p = ts->open_buf.data + off;
-    const DcTextHdr hdr = { line_count, refs.count, text.count };
+    const DcTextHdr hdr = { func, line_count, refs.count, text.count };
     const size_t lbytes = (size_t)lines.count * sizeof(DcPoolLine);
     const size_t rbytes = (size_t)refs.count * sizeof(Rva);
     memcpy(dst_p, &hdr, sizeof(hdr));
@@ -942,9 +947,13 @@ bool dc_text_chunk_may_match(const DcTextStore* ts, u32 func, DcTextCache* cache
         if (s.store_id == ts->store_id && s.chunk_id == sl.chunk_id && s.chunk_gen == ch.gen) return true;
     }
 
+    // Fast path: check per-chunk Bloom filter first (zero decompression on miss).
+    const u64* existing_bloom = std::atomic_ref<u64*>(ch.bloom).load(std::memory_order_acquire);
+    if (existing_bloom && q->bloom_count && !find_bloom_may_match(q, existing_bloom)) return false;
+
     // Inflate ONLY Stream A (text) and run whole-chunk SIMD anchor search.
     if (!inflate_chunk_text(ch, &cache->text_tmp)) return true;
-    const bool hit = find_anchor_in_buf(q, (const char*)cache->text_tmp.data, cache->text_tmp.count);
+    const bool hit = find_has_anchor(q, (const char*)cache->text_tmp.data, cache->text_tmp.count);
     cache->skip_store_id = ts->store_id;
     cache->skip_chunk_id = sl.chunk_id;
     cache->skip_chunk_gen = ch.gen;
@@ -1020,4 +1029,255 @@ bool dc_text_get(const DcTextStore* ts, u32 func, DcTextCache* cache, const DcPo
     if (ref_count) *ref_count = h->ref_count;
     if (text) *text = tx;
     return true;
+}
+
+void dc_text_scan_chunk(const DcTextStore* ts, u32 cid, const FindQuery* q, Vec<u8>* raw_buf, Vec<u32>* line_hits,
+                        Vec<DcTextScanHit>* out, u32 cap, u32* more) {
+    if (!ts || !ts->slots || !q || !raw_buf || !line_hits || !out) return;
+
+    auto publish_bloom = [](const DcTextChunk& ch, u64* bloom) {
+        if (!bloom) return;
+        u64* expected = nullptr;
+        if (!std::atomic_ref<u64*>(ch.bloom).compare_exchange_strong(expected, bloom, std::memory_order_release,
+                                                                     std::memory_order_relaxed)) {
+            free(bloom);
+        }
+    };
+
+    // Case 1: uncompressed staging buffer (DC_TEXT_CHUNK_OPEN).
+    if (cid == DC_TEXT_CHUNK_OPEN) {
+        if (!ts->open_live || !ts->open_buf.count) return;
+        const u8* raw = ts->open_buf.data;
+        const u32 raw_size = ts->open_buf.count;
+        u32 pos = 0;
+        while (pos + sizeof(DcTextHdr) <= raw_size) {
+            const DcTextHdr* h = (const DcTextHdr*)(raw + pos);
+            const u64 esz = entry_raw_size(h->line_count, h->ref_count, h->text_len);
+            if (pos + esz > raw_size) break;
+            const u32 f = h->func;
+            if (f < ts->count && ts->slots[f].chunk_id == DC_TEXT_CHUNK_OPEN && ts->slots[f].slot_ref == pos &&
+                h->line_count && h->text_len) {
+                const DcPoolLine* ln = (const DcPoolLine*)(raw + pos + sizeof(DcTextHdr));
+                const char* tx = (const char*)(ln + h->line_count + 1) + (size_t)h->ref_count * sizeof(Rva);
+                if (find_has_anchor(q, tx, h->text_len) && vec_reserve(line_hits, h->line_count)) {
+                    const u32 nh = find_in_lines(q, tx, h->text_len, ln, sizeof(DcPoolLine), h->line_count,
+                                                 line_hits->data, h->line_count);
+                    for (u32 k = 0; k < nh; ++k) {
+                        const u32 li = line_hits->data[k];
+                        if (out->count < cap) vec_push(out, DcTextScanHit{ f, li, ln[li].lo });
+                        else if (more) ++(*more);
+                    }
+                }
+            }
+            pos += (u32)esz;
+        }
+        return;
+    }
+
+    if (cid >= ts->chunks.count) return;
+    const DcTextChunk& ch = ts->chunks.data[cid];
+    if (!ch.data || !ch.live_count || !ch.raw_size) return;
+
+    const u64* existing_bloom = std::atomic_ref<u64*>(ch.bloom).load(std::memory_order_acquire);
+    if (existing_bloom && q->bloom_count && !find_bloom_may_match(q, existing_bloom)) return;
+    u64* build_bloom = existing_bloom ? nullptr : (u64*)calloc(FIND_BLOOM_WORDS, sizeof(u64));
+
+    // Case 2: sealed uncompressed indexed chunk ([u32 N][u32 offs[N]][entries...]).
+    if (!ch.compressed) {
+        if (ch.stored_size < sizeof(u32)) { free(build_bloom); return; }
+        const u32* idx_hdr = (const u32*)ch.data;
+        const u32 N = idx_hdr[0];
+        if (!N || (u64)(1u + N) * sizeof(u32) > ch.stored_size) { free(build_bloom); return; }
+        for (u32 e = 0; e < N; ++e) {
+            const u32 off = idx_hdr[1u + e];
+            if (off + sizeof(DcTextHdr) > ch.stored_size) continue;
+            const DcTextHdr* h = (const DcTextHdr*)(ch.data + off);
+            const u64 esz = entry_raw_size(h->line_count, h->ref_count, h->text_len);
+            if (off + esz > ch.stored_size) continue;
+            const u32 f = h->func;
+            if (f < ts->count && ts->slots[f].chunk_id == cid && ts->slots[f].slot_ref == e &&
+                h->line_count && h->text_len) {
+                const DcPoolLine* ln = (const DcPoolLine*)(ch.data + off + sizeof(DcTextHdr));
+                const char* tx = (const char*)(ln + h->line_count + 1) + (size_t)h->ref_count * sizeof(Rva);
+                if (build_bloom) find_bloom_add_text(build_bloom, tx, h->text_len);
+                if (find_has_anchor(q, tx, h->text_len) && vec_reserve(line_hits, h->line_count)) {
+                    const u32 nh = find_in_lines(q, tx, h->text_len, ln, sizeof(DcPoolLine), h->line_count,
+                                                 line_hits->data, h->line_count);
+                    for (u32 k = 0; k < nh; ++k) {
+                        const u32 li = line_hits->data[k];
+                        if (out->count < cap) vec_push(out, DcTextScanHit{ f, li, ln[li].lo });
+                        else if (more) ++(*more);
+                    }
+                }
+            }
+        }
+        publish_bloom(ch, build_bloom);
+        return;
+    }
+
+    // Case 3: sealed two-stream columnar Deflate chunk.
+    if (ch.stored_size < sizeof(DcChunkWireHdr)) { free(build_bloom); return; }
+    DcChunkWireHdr wh;
+    memcpy(&wh, ch.data, sizeof(wh));
+    const u64 wire_need = sizeof(DcChunkWireHdr) + (u64)wh.text_comp_size + (u64)wh.meta_comp_size;
+    if (wire_need > ch.stored_size || !wh.n_entries) { free(build_bloom); return; }
+
+    // Inflate ONLY Stream A (text) into raw_buf[0 .. text_raw_size).
+    if (!inflate_chunk_text(ch, raw_buf)) { free(build_bloom); return; }
+    if (build_bloom) {
+        if (wh.text_raw_size) find_bloom_add_text(build_bloom, (const char*)raw_buf->data, wh.text_raw_size);
+        publish_bloom(ch, build_bloom);
+    }
+
+    // Whole-chunk SIMD pre-filter: skip Stream B decompression and all metadata decoding on negative chunks.
+    if (!wh.text_raw_size || !find_has_anchor(q, (const char*)raw_buf->data, wh.text_raw_size)) return;
+
+    // Inflate Stream B (metadata) into raw_buf[text_raw_size .. text_raw_size + meta_raw_size).
+    const u64 total_buf = (u64)wh.text_raw_size + (wh.meta_raw_size ? wh.meta_raw_size : 1u);
+    if (total_buf >= 0x7FFFFFFFull || !vec_reserve(raw_buf, (u32)total_buf)) return;
+    u8* meta_dst = raw_buf->data + wh.text_raw_size;
+    const u8* meta_src = ch.data + sizeof(DcChunkWireHdr) + wh.text_comp_size;
+    if (wh.flags & DCF_META_COMP) {
+        u64 out_n = 0;
+        if (inflate_raw_fixed(meta_src, wh.meta_comp_size, meta_dst, wh.meta_raw_size, &out_n) != DEC_OK ||
+            out_n != wh.meta_raw_size)
+            return;
+    } else if (wh.meta_raw_size) {
+        if (wh.meta_comp_size != wh.meta_raw_size) return;
+        memcpy(meta_dst, meta_src, wh.meta_raw_size);
+    }
+
+    const u8* mp = meta_dst;
+    const u8* mend = meta_dst + wh.meta_raw_size;
+    const u32 N = wh.n_entries;
+    const bool nl_delim = (wh.flags & DCF_NL_DELIM) != 0;
+
+    struct EntryMeta { u32 func, lc, rc, tl; };
+    EntryMeta stack_em[256];
+    EntryMeta* em = N <= 256 ? stack_em : (EntryMeta*)malloc((size_t)N * sizeof(EntryMeta));
+    if (!em) return;
+
+    u64 total_lines = 0, total_refs = 0;
+    u32 prev_func = 0;
+    bool ok = true;
+    for (u32 e = 0; e < N; ++e) {
+        u32 fcode = 0, lc = 0, rc = 0, tl = 0;
+        if (!get_varint(mp, mend, &fcode) || !get_varint(mp, mend, &lc) || !get_varint(mp, mend, &rc)) { ok = false; break; }
+        if (!nl_delim && !get_varint(mp, mend, &tl)) { ok = false; break; }
+        prev_func += (u32)zigzag_dec(fcode);
+        em[e] = EntryMeta{ prev_func, lc, rc, tl };
+        total_lines += lc;
+        total_refs += rc;
+    }
+
+    const u8* rva_p = mp;
+    const u8* llen_p = nullptr;
+    if (ok && !nl_delim) {
+        const u8* sp = mp;
+        for (u64 i = 0; i < total_lines; ++i) {
+            u32 dummy;
+            if (!get_varint(sp, mend, &dummy)) { ok = false; break; }
+        }
+        for (u64 i = 0; ok && i < total_refs; ++i) {
+            u32 dummy;
+            if (!get_varint(sp, mend, &dummy)) { ok = false; break; }
+        }
+        llen_p = sp;
+    }
+
+    const u8* tp = raw_buf->data;
+    const u8* tend = raw_buf->data + wh.text_raw_size;
+    u32 rva_entry = 0;
+    u32 llen_entry = 0;
+    Rva prev_lo = 0;
+
+    for (u32 e = 0; ok && e < N; ++e) {
+        const u32 f = em[e].func;
+        const u32 lc = em[e].lc;
+        const u8* entry_tp = tp;
+        u32 entry_len = 0;
+
+        if (nl_delim) {
+            const u8* scan = tp;
+            for (u32 i = 0; i < lc; ++i) {
+                const u8* nl = (const u8*)memchr(scan, '\n', (size_t)(tend - scan));
+                if (!nl) { ok = false; break; }
+                scan = nl + 1;
+            }
+            if (!ok) break;
+            entry_len = (u32)(scan - entry_tp);
+            tp = scan;
+        } else {
+            entry_len = em[e].tl;
+            if ((u64)entry_len > (u64)(tend - tp)) { ok = false; break; }
+            tp += entry_len;
+        }
+
+        if (f >= ts->count || ts->slots[f].chunk_id != cid || ts->slots[f].slot_ref != e || !lc || !entry_len) continue;
+        if (!find_has_anchor(q, (const char*)entry_tp, entry_len)) continue;
+
+        // Catch up RVA delta stream (and line-length stream for !nl_delim) to entry `e`.
+        while (rva_entry < e) {
+            const u32 skip_lc = em[rva_entry].lc;
+            for (u32 i = 0; i < skip_lc; ++i) {
+                u32 code = 0;
+                if (!get_varint(rva_p, mend, &code)) { ok = false; break; }
+                if (code != 0) prev_lo += (Rva)zigzag_dec(code - 1u);
+            }
+            if (!ok) break;
+            ++rva_entry;
+        }
+        if (!ok) break;
+
+        if (nl_delim) {
+            const u8* scan = entry_tp;
+            for (u32 i = 0; i < lc; ++i) {
+                const u8* nl = (const u8*)memchr(scan, '\n', (size_t)(tend - scan));
+                const u32 l = (u32)(nl - scan);
+                u32 code = 0;
+                if (!get_varint(rva_p, mend, &code)) { ok = false; break; }
+                Rva lo = RVA_NONE;
+                if (code != 0) {
+                    prev_lo += (Rva)zigzag_dec(code - 1u);
+                    lo = prev_lo;
+                }
+                if (l && find_in_line(q, (const char*)scan, l)) {
+                    if (out->count < cap) vec_push(out, DcTextScanHit{ f, i, lo });
+                    else if (more) ++(*more);
+                }
+                scan = nl + 1;
+            }
+            ++rva_entry;
+        } else {
+            while (llen_entry < e) {
+                const u32 skip_lc = em[llen_entry].lc;
+                for (u32 i = 0; i < skip_lc; ++i) {
+                    u32 dummy = 0;
+                    if (!get_varint(llen_p, mend, &dummy)) { ok = false; break; }
+                }
+                if (!ok) break;
+                ++llen_entry;
+            }
+            if (!ok) break;
+            const u8* scan = entry_tp;
+            for (u32 i = 0; i < lc; ++i) {
+                u32 code = 0, l = 0;
+                if (!get_varint(rva_p, mend, &code) || !get_varint(llen_p, mend, &l)) { ok = false; break; }
+                Rva lo = RVA_NONE;
+                if (code != 0) {
+                    prev_lo += (Rva)zigzag_dec(code - 1u);
+                    lo = prev_lo;
+                }
+                if (l && find_in_line(q, (const char*)scan, l)) {
+                    if (out->count < cap) vec_push(out, DcTextScanHit{ f, i, lo });
+                    else if (more) ++(*more);
+                }
+                scan += l;
+            }
+            ++rva_entry;
+            ++llen_entry;
+        }
+    }
+
+    if (em != stack_em) free(em);
 }

@@ -1994,7 +1994,7 @@ Val call_arg_joined(const Scan* S, u32 ci, u32 k, bool* saw_add2) {
     return UNK;
 }
 
-constexpr u32 MAX_JOIN_LIBS = 4;        // distinct fallback libraries merged across a join / callers
+constexpr u32 MAX_JOIN_LIBS = 12;       // distinct fallback libraries merged across a join / callers
 
 struct LibPart { const char* s; u32 len; };
 struct LibSet {
@@ -2047,7 +2047,7 @@ const char* libset_finish(Scan* S, LibSet* ls) {
         }
         ls->parts[j] = cur;
     }
-    char buf[MAX_NAME * 2];
+    char buf[MAX_NAME * 4];
     u32 pos = 0;
     for (u32 i = 0; i < ls->count; ++i) {
         if (i) {

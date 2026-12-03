@@ -193,6 +193,14 @@ TEST(test_dynimport_sites, "dynimports: sites") {
         CHECKF(pr_cleanup && pr_cleanup->lib && !_stricmp(pr_cleanup->lib, "nspr4.dll | nss3.dll"),
                "%s: PR_Cleanup library %s", exe, pr_cleanup && pr_cleanup->lib ? pr_cleanup->lib : "-");
 
+        // use_xinput_fallback(): 5-way versioned DLL fallback chain lists all possible DLLs.
+        const char* xinput_fns[] = { "XInputGetCapabilities", "XInputGetState" };
+        for (const char* fn : xinput_fns) {
+            const DynImport* g = find_dyn(a, DI_PROC, fn);
+            CHECKF(g && g->lib && !_stricmp(g->lib, "xinput1_1.dll | xinput1_2.dll | xinput1_3.dll | xinput1_4.dll | xinput9_1_0.dll"),
+                   "%s: %s library %s", exe, fn, g && g->lib ? g->lib : "-");
+        }
+
         // use_vulkan_loader() + use_vulkan_device(): string_view -> FilePath -> 2-level LoadLibraryExW wrapper ->
         // out-param *a1 reload across destructor -> GetProcAddress("vkGetInstanceProcAddr") -> *a2 calls & globals.
         const char* vk_fns[] = {

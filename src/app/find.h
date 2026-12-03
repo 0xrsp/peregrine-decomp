@@ -26,8 +26,8 @@ struct FindStatus {
     u32 hits;                   // in find_hits
     u32 more;                   // found beyond FIND_HITS_MAX
     bool done;                  // the whole text was searched
-    u32 pos, total;             // listing lines searched / all
-    u32 c_done, c_failed, c_total;      // functions searched (cached + streamed), failed, all
+    u32 pos, total;             // listing lines (or C functions) searched / all
+    u32 c_done, c_failed, c_total;      // functions decompiled (cached + streamed), failed, all
     u64 c_bytes;                // compressed C text kept
     bool c_full;                // text cache reached budget
     bool c_streaming;           // streaming uncached functions past budget

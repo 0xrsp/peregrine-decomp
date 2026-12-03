@@ -50,6 +50,7 @@ struct Scan {
     u32 block_pos;                              // listing full scan: next Bloom block
     u32 c_chunk_pos;                            // C chunk scan: next chunk (last index == DC_TEXT_CHUNK_OPEN)
     u32 c_chunk_total;                          // C chunk scan: total chunks + 1 (open_buf)
+    u32 c_init_funcs;                           // cached C functions present when Phase A started
     u32 pos;                                    // listing line progress, or next entry of `from` / DcPoolStore.order
     bool refine;                                // only filter the previous query's hits (`from`)
     bool quiet;                                 // a rescan after an edit: the old hits stay until it is done
@@ -950,6 +951,7 @@ void find_update(Session* s, const char* query, bool match_case, bool c, Rva nea
             const DcTextStore* ts = decomp_pool_store_text_store(st);
             j.c_chunk_pos = 0;
             j.c_chunk_total = ts ? ts->chunks.count + 1u : 0u;
+            j.c_init_funcs = decomp_pool_status(s).done;
         }
     }
     if (any && !c && s->lix->db_version == s->db.version && (!same || !listing_current(j))) {
@@ -1019,6 +1021,29 @@ FindStatus find_status() {
         r.c_bytes = ds.text_bytes;
         r.c_full = ds.full;
         r.c_streaming = ds.streaming;
+        if (j.active && j.c && j.an == s_c_an && ds.total) {
+            const u32 c_done = ds.done + ds.streamed + ds.failed;
+            u64 rem = c_done < ds.total ? ds.total - c_done : 0u;
+            bool pending = !j.done || ds.streaming;
+            if (j.c_chunk_pos < j.c_chunk_total) {
+                pending = true;
+                if (j.c_init_funcs)
+                    rem += ((u64)(j.c_chunk_total - j.c_chunk_pos) * j.c_init_funcs + j.c_chunk_total - 1u) / j.c_chunk_total;
+            }
+            if (const DcPoolStore* st = decomp_pool_store_of(j.an)) {
+                u32 norder = 0;
+                decomp_pool_store_order(st, &norder);
+                if (j.pos < norder) {
+                    pending = true;
+                    rem += norder - j.pos;
+                }
+                if (decomp_pool_store_has_stream_hits(st) || decomp_pool_store_sync_pending(st)) pending = true;
+            }
+            u32 searched = rem < ds.total ? (u32)(ds.total - rem) : 0u;
+            if (pending && searched >= ds.total) searched = ds.total - 1u;
+            r.total = ds.total;
+            r.pos = searched;
+        }
     }
     return r;
 }

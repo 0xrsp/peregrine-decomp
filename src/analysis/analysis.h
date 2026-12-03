@@ -182,6 +182,8 @@ struct Analysis {
 };
 
 void an_build_lookup(Analysis* a);
+void an_build_dynimport_lookup(Analysis* a);
+const DynImport* an_lookup_dynimport_slot(const Analysis* a, Rva slot);
 
 enum AnalysisPhase : u32 { AP_IDLE, AP_DISCOVER, AP_CFG, AP_XREFS, AP_STRINGS, AP_LATE, AP_DONE, AP_COUNT };
 const char* analysis_phase_name(u32 phase);

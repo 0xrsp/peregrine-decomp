@@ -344,14 +344,14 @@ struct SliceCtx {
 };
 }  // namespace
 
-// Sorts one slice's instructions in place while hot in L2/L3 cache (64-bucket MSD + 2-pass LSD inside each L2 bucket).
+// Sorts one slice's instructions in place while hot in L1/L2 cache (256-bucket MSD + single-scan 1-or-2-pass LSD).
 static void sort_slice_insns(Insn* a, Insn* tmp, u32 n, Rva lo, Rva hi) {
     if (n <= 1) return;
     bool sorted = true;
     for (u32 i = 1; i < n; ++i)
         if (a[i].rva < a[i - 1].rva) { sorted = false; break; }
     if (sorted) return;
-    constexpr u32 NB = 64;
+    constexpr u32 NB = 256;
     const u32 span = hi > lo ? hi - lo : 1;
     u32 shift = 0;
     while ((span >> shift) >= NB) ++shift;
@@ -361,37 +361,80 @@ static void sort_slice_insns(Insn* a, Insn* tmp, u32 n, Rva lo, Rva hi) {
     for (u32 bk = 0; bk < NB; ++bk) { off[bk] = sum; sum += count[bk]; count[bk] = off[bk]; }
     off[NB] = sum;
     for (u32 i = 0; i < n; ++i) tmp[count[(a[i].rva - lo) >> shift]++] = a[i];
-    // Sort each L2-sized bucket from tmp into a.
+    // Sort each L1-sized bucket from tmp into a. Within a bucket, (rva - lo) has at most `shift` varying low bits.
     for (u32 bk = 0; bk < NB; ++bk) {
         const u32 s = off[bk], e = off[bk + 1], m = e - s;
         if (!m) continue;
         if (m == 1) { a[s] = tmp[s]; continue; }
-        bool bs = true;
-        u32 diff = 0;
-        const Rva f0 = tmp[s].rva;
-        for (u32 i = 1; i < m; ++i) {
-            if (tmp[s + i].rva < tmp[s + i - 1].rva) bs = false;
-            diff |= tmp[s + i].rva ^ f0;
-        }
-        if (bs) { memcpy(a + s, tmp + s, (size_t)m * sizeof(Insn)); continue; }
         if (m <= 32) {
-            memcpy(a + s, tmp + s, (size_t)m * sizeof(Insn));
+            Insn* dst = a + s;
+            dst[0] = tmp[s];
             for (u32 i = 1; i < m; ++i) {
-                const Insn v = a[s + i];
+                const Insn v = tmp[s + i];
                 u32 j = i;
-                while (j && a[s + j - 1].rva > v.rva) { a[s + j] = a[s + j - 1]; --j; }
-                a[s + j] = v;
+                while (j && dst[j - 1].rva > v.rva) { dst[j] = dst[j - 1]; --j; }
+                dst[j] = v;
             }
             continue;
         }
+        const Insn* src0 = tmp + s;
+        if (shift <= 16) {
+            // Single pass: check sorted + compute byte-0 and (if needed) byte-1 histograms over (rva - lo).
+            bool bs = true;
+            u32 c0[256] = {}, c1[256] = {};
+            const bool two = shift > 8;
+            const u32 k0 = src0[0].rva - lo;
+            ++c0[k0 & 0xFFu];
+            if (two) ++c1[(k0 >> 8) & 0xFFu];
+            u32 diff = 0;
+            for (u32 i = 1; i < m; ++i) {
+                const Rva r = src0[i].rva;
+                if (r < src0[i - 1].rva) bs = false;
+                const u32 k = r - lo;
+                diff |= k ^ k0;
+                ++c0[k & 0xFFu];
+                if (two) ++c1[(k >> 8) & 0xFFu];
+            }
+            if (bs) { memcpy(a + s, src0, (size_t)m * sizeof(Insn)); continue; }
+            const bool p0 = (diff & 0xFFu) != 0;
+            const bool p1 = two && ((diff >> 8) & 0xFFu) != 0;
+            if (p0 && p1) {
+                u32 sm0 = 0, sm1 = 0;
+                for (u32 k = 0; k < 256; ++k) {
+                    const u32 v0 = c0[k]; c0[k] = sm0; sm0 += v0;
+                    const u32 v1 = c1[k]; c1[k] = sm1; sm1 += v1;
+                }
+                Insn* dst0 = a + s;
+                for (u32 i = 0; i < m; ++i) dst0[c0[(src0[i].rva - lo) & 0xFFu]++] = src0[i];
+                Insn* dst1 = tmp + s;
+                for (u32 i = 0; i < m; ++i) dst1[c1[((dst0[i].rva - lo) >> 8) & 0xFFu]++] = dst0[i];
+                memcpy(a + s, dst1, (size_t)m * sizeof(Insn));
+            } else {
+                u32* c = p1 ? c1 : c0;
+                const u32 sh = p1 ? 8u : 0u;
+                u32 sm = 0;
+                for (u32 k = 0; k < 256; ++k) { const u32 v = c[k]; c[k] = sm; sm += v; }
+                Insn* dst = a + s;
+                for (u32 i = 0; i < m; ++i) dst[c[((src0[i].rva - lo) >> sh) & 0xFFu]++] = src0[i];
+            }
+            continue;
+        }
+        bool bs = true;
+        u32 diff = 0;
+        const Rva f0 = src0[0].rva - lo;
+        for (u32 i = 1; i < m; ++i) {
+            if (src0[i].rva < src0[i - 1].rva) bs = false;
+            diff |= (src0[i].rva - lo) ^ f0;
+        }
+        if (bs) { memcpy(a + s, src0, (size_t)m * sizeof(Insn)); continue; }
         Insn *src = tmp + s, *dst = a + s;
-        for (u32 sh = 0; sh < 32; sh += 8) {
+        for (u32 sh = 0; sh < shift; sh += 8) {
             if (!((diff >> sh) & 0xFFu)) continue;
             u32 c2[256] = {};
-            for (u32 i = 0; i < m; ++i) ++c2[(src[i].rva >> sh) & 0xFFu];
+            for (u32 i = 0; i < m; ++i) ++c2[((src[i].rva - lo) >> sh) & 0xFFu];
             u32 sm = 0;
             for (u32 k = 0; k < 256; ++k) { const u32 v = c2[k]; c2[k] = sm; sm += v; }
-            for (u32 i = 0; i < m; ++i) dst[c2[(src[i].rva >> sh) & 0xFFu]++] = src[i];
+            for (u32 i = 0; i < m; ++i) dst[c2[((src[i].rva - lo) >> sh) & 0xFFu]++] = src[i];
             Insn* sw = src; src = dst; dst = sw;
         }
         if (src != a + s) memcpy(a + s, src, (size_t)m * sizeof(Insn));
@@ -433,6 +476,8 @@ static void slice_worker(void* arg) {
     insns->count = 0;
     const u64 est = (u64)(shi - slo) / 4 + 256;
     if (!vec_reserve(insns, (u32)(est < (16u << 20) ? est : (16u << 20)))) { sc->oom = true; return; }
+    Insn* idata = insns->data;
+    u32 icnt = 0, icap = insns->cap;
     for (;;) {
         if (!sc->work.count) {
             if (!sc->call_work.count) break;
@@ -453,7 +498,7 @@ static void slice_worker(void* arg) {
         for (;;) {
             if (++since_check >= 65536) {
                 since_check = 0;
-                if (cancelled(b)) return;
+                if (cancelled(b)) { insns->count = icnt; return; }
             }
             if (rva < slo || rva >= shi) { vec_push(&sc->escape_resume, rva); break; }
             if (!in_exec_fast(img, &ex, rva)) { ++sc->bad_paths; break; }
@@ -487,8 +532,17 @@ static void slice_worker(void* arg) {
                     else vec_push(&sc->escape_resume, rva);
                     break;
                 }
+                // Write only the exact [rva, rva + len) bytes (never past rva + len) to avoid store-to-load
+                // forwarding stalls when the next sequential instruction immediately loads bytes[rva + len].
                 w |= (u64)BF_CODE | ((0x0202020202020202ull & tail_mask) << 8);
-                memcpy(bytes + rva, &w, 8);
+                u8* dst = bytes + rva;
+                if (len == 8) {
+                    memcpy(dst, &w, 8);
+                } else {
+                    if (len >= 4) { u32 w4 = (u32)w; memcpy(dst, &w4, 4); w >>= 32; dst += 4; }
+                    if (len & 2)  { u16 w2 = (u16)w; memcpy(dst, &w2, 2); w >>= 16; dst += 2; }
+                    if (len & 1)  { *dst = (u8)w; }
+                }
             } else {
                 u8 mask = 0;
                 for (u32 k = 1; k < len; ++k) mask |= bytes[rva + k];
@@ -564,12 +618,20 @@ static void slice_worker(void* arg) {
                     break;
             }
             if (in.flow == FLOW_CALL_NORET) stop = true;
-            if (insns->count < insns->cap) insns->data[insns->count++] = in;
-            else if (!vec_push(insns, in)) { sc->oom = true; return; }
+            if (icnt < icap) {
+                idata[icnt++] = in;
+            } else {
+                insns->count = icnt;
+                if (!vec_push(insns, in)) { sc->oom = true; return; }
+                idata = insns->data;
+                icnt = insns->count;
+                icap = insns->cap;
+            }
             if (stop) break;
             rva += len;
         }
     }
+    insns->count = icnt;
     // Sort this slice in place while still hot in L2/L3 cache so b->insns starts out sorted across slices.
     if (insns->count > 1) {
         if (!vec_reserve(sc->tmp, insns->count)) { sc->oom = true; return; }

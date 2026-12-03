@@ -335,16 +335,24 @@ static bool split_blocks(Builder* b) {
 
 // Claims every block reachable from `entry` that no function owns yet, without entering other functions' starts.
 static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry) {
+    if (owner[entry] != NONE) return;
     const Block* blocks = b->blocks.data;
+    const Edge* edges = b->edges.data;
+    const u8* bytes = b->bytes;
+    owner[entry] = func;
     stack->count = 0;
     vec_push(stack, entry);
     while (stack->count) {
         const u32 bi = stack->data[--stack->count];
-        if (owner[bi] != NONE) continue;
-        if (bi != entry && (b->bytes[blocks[bi].start] & BF_FUNC_START)) continue;
-        owner[bi] = func;
         const Block& blk = blocks[bi];
-        for (u32 e = 0; e < blk.edge_count; ++e) vec_push(stack, b->edges.data[blk.first_edge + e].to);
+        const u32 fe = blk.first_edge, ec = blk.edge_count;
+        for (u32 e = 0; e < ec; ++e) {
+            const u32 to = edges[fe + e].to;
+            if (owner[to] != NONE || (bytes[blocks[to].start] & BF_FUNC_START)) continue;
+            owner[to] = func;
+            if (stack->count < stack->cap) stack->data[stack->count++] = to;
+            else vec_push(stack, to);
+        }
     }
 }
 
@@ -633,13 +641,35 @@ static void infer_noreturn(Builder* b) {
     };
     // Only the order of the calls to one callee matters (its first decisive call): grouped by target, in instruction
     // order inside a group, the callees are found by walking the sorted functions alongside.
+    const u32 ni = b->insns.count;
+    const u32 cparts = ni < 65536 ? 1 : job_threads(8);
+    u32 ccount[8] = {}, coff[8] = {};
+    if (cparts > 1) {
+        job_for(cparts, 1, cparts, [&](u32 t, u32) {
+            const u32 lo = (u32)((u64)ni * t / cparts), hi = (u32)((u64)ni * (t + 1) / cparts);
+            u32 c = 0;
+            for (u32 i = lo; i < hi; ++i) c += is_call(insns[i]);
+            ccount[t] = c;
+        });
+    } else {
+        for (u32 i = 0; i < ni; ++i) ccount[0] += is_call(insns[i]);
+    }
     u32 nc = 0;
-    for (u32 i = 0; i < b->insns.count; ++i) nc += is_call(insns[i]);
+    for (u32 t = 0; t < cparts; ++t) { coff[t] = nc; nc += ccount[t]; }
     CallRef* calls = arena_push_array_raw<CallRef>(&b->scratch, (u64)nc * 2 + 2);
     if (calls) {
-        nc = 0;
-        for (u32 i = 0; i < b->insns.count; ++i)
-            if (is_call(insns[i])) calls[nc++] = { insns[i].target, i };
+        if (cparts > 1) {
+            job_for(cparts, 1, cparts, [&](u32 t, u32) {
+                const u32 lo = (u32)((u64)ni * t / cparts), hi = (u32)((u64)ni * (t + 1) / cparts);
+                u32 w = coff[t];
+                for (u32 i = lo; i < hi; ++i)
+                    if (is_call(insns[i])) calls[w++] = { insns[i].target, i };
+            });
+        } else {
+            u32 w = 0;
+            for (u32 i = 0; i < ni; ++i)
+                if (is_call(insns[i])) calls[w++] = { insns[i].target, i };
+        }
         radix_sort(calls, calls + nc, nc, [](const CallRef& c) { return c.target; });
         // On jobs: a callee's calls all go to the job holding its first one (callees are independent).
         job_for(nc, 1u << 14, 8, [&](u32 lo, u32 hi) {

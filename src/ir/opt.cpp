@@ -1180,19 +1180,83 @@ static bool grow(PirFunc* f) {
     S.has_trunc = has_trunc;
     S.mark.count = S.uhead.count = S.pos.count = S.ckey.count = S.logep.count = S.rcop.count = S.dvis.count = n;
     S.in_copies.count = n;
+
+    // Pre-reserve rcval, clog, susp, and unode once, then fuse link_srcs + rc_srcs + log_change + susp into a single
+    // pass over each op's sources (1 PirVal load per source instead of 2).
+    const u32 nvals = f->vals.count;
+    if (S.rc_ok && S.rcval.count < nvals) {
+        const u32 old_rc = S.rcval.count;
+        if (!vec_reserve(&S.rcval, nvals)) S.rc_ok = false;
+        else {
+            memset(S.rcval.data + old_rc, 0, (size_t)(nvals - old_rc) * sizeof(u32));
+            S.rcval.count = nvals;
+        }
+    }
     const bool fresh = (old == 0);
+    const bool rc_ok = S.rc_ok;
+    const bool clog_ok = vec_reserve(&S.clog, S.clog.count + add);
+    const bool susp_ok = rc_ok && vec_reserve(&S.susp, S.susp.count + add);
     vec_reserve(&S.unode, S.unode.count + add * 4);
-    vec_reserve(&S.clog, S.clog.count + add);
+    const PirVal* vals = f->vals.data;
+    const u32* ext = f->ext.data;
+    u32* uhead = S.uhead.data;
+    u32* unode = S.unode.data;
+    u32 ucnt = S.unode.count;
+    u32 ucap = S.unode.cap;
+    u32* rcval = rc_ok ? S.rcval.data : nullptr;
+    u32* rcop = rc_ok ? S.rcop.data : nullptr;
+    u32* logep = S.logep.data;
+    u32* clog = clog_ok ? S.clog.data : nullptr;
+    u32 clog_cnt = S.clog.count;
+    const u32 cse_ep = S.cse_ep;
+    u32* susp = susp_ok ? S.susp.data : nullptr;
+    u32 susp_cnt = S.susp.count;
     for (u32 i = old; i < n; ++i) {
         const PirOp& op = ops[i];
         if (op.flags & OPF_DEAD) continue;
-        link_srcs(f, i, fresh);
-        log_change(S, i);
-        if (!S.rc_ok) continue;
-        rc_srcs(f, pir_srcs(f, &op), op.nsrc, true);
-        add_copy(S, i, op);
-        vec_push(&S.susp, i);                           // nothing may read it
+        const u32 nsrc = op.nsrc;
+        if (nsrc) {
+            if (ucnt + nsrc * 2 > ucap) {
+                S.unode.count = ucnt;
+                if (vec_reserve(&S.unode, ucnt + nsrc * 2 + 64)) {
+                    unode = S.unode.data;
+                    ucap = S.unode.cap;
+                }
+            }
+            const bool can_link = ucnt + nsrc * 2 <= ucap;
+            const u32* s = nsrc <= 3 ? op.src : ext + op.src[0];
+            for (u32 k = 0; k < nsrc; ++k) {
+                const u32 v = s[k];
+                if (v >= nvals) continue;
+                const PirVal& x = vals[v];
+                if (rcval) ++rcval[v];
+                if (x.kind != V_SSA || x.def >= n) continue;
+                const u32 d = x.def;
+                if (rcop) ++rcop[d];
+                if (can_link) {
+                    const u32 h = uhead[d];
+                    if ((!fresh || k > 0) && h != NONE && unode[2 * h] == i) continue;
+                    uhead[d] = ucnt >> 1;
+                    unode[ucnt++] = i;
+                    unode[ucnt++] = h;
+                }
+            }
+        }
+        if (clog && logep[i] != cse_ep) {
+            logep[i] = cse_ep;
+            clog[clog_cnt++] = i;
+        }
+        if (rc_ok) {
+            if (op.kind == P_COPY && !S.in_copies.data[i]) {
+                S.in_copies.data[i] = 1;
+                vec_push(&S.copies, i);
+            }
+            if (susp) susp[susp_cnt++] = i;
+        }
     }
+    S.unode.count = ucnt;
+    S.clog.count = clog_cnt;
+    if (susp) S.susp.count = susp_cnt;
     S.nchg += add;
     return true;
 }
@@ -1496,18 +1560,17 @@ static bool cse(PirFunc* f) {
     const u32 nlog = S.clog.count;
     ++S.cse_ep;                                         // changes from here on go to the next run
     if (!nlog) return false;
-    u32 cap = 16;
-    while (cap < nlog * 2) cap *= 2;
-    if (!vec_reserve(&S.kset, cap) || !vec_reserve(&S.tmp, 2 * S.seq.count + 2)) { S.clog.count = 0; return false; }
-    u64* keys = S.kset.data;                            // the changed ops' keys (0 = empty slot)
-    memset(keys, 0, sizeof(u64) * cap);
-    bool any = false;
-    u64 bloom1 = 0, bloom2 = 0;                         // 2-hash 64-bit bloom filter in registers
+    const u32 nseq = S.seq.count;
+    if (!vec_reserve(&S.tmp, nseq + 2)) { S.clog.count = 0; return false; }
     u64* ckey = S.ckey.data;
     const u32* pos = S.pos.data;
     u64* seq_key = S.seq_key.data;
     const PirOp* ops = f->ops.data;
-    const u32 kmask = cap - 1;
+    u64 uk[4] = {};
+    u32 nuniq = 0;
+    u64 bloom1 = 0, bloom2 = 0;                         // 2-hash 64-bit bloom filter in registers
+    u64* keys = nullptr;
+    u32 kmask = 0;
     for (u32 i = 0; i < nlog; ++i) {
         const u32 c = S.clog.data[i];
         const PirOp& op = ops[c];
@@ -1519,37 +1582,77 @@ static bool cse(PirFunc* f) {
         const u64 k = op_key(f, op);
         ckey[c] = k;
         if (pos[c] != NONE) seq_key[pos[c]] = k;
-        any = true;
+        if (!keys) {
+            bool dup = false;
+            for (u32 u = 0; u < nuniq; ++u) if (uk[u] == k) { dup = true; break; }
+            if (dup) continue;
+            if (nuniq < 4) { uk[nuniq++] = k; continue; }
+            u32 cap = 16;
+            while (cap < nlog * 2) cap *= 2;
+            if (!vec_reserve(&S.kset, cap)) { S.clog.count = 0; return false; }
+            keys = S.kset.data;
+            memset(keys, 0, sizeof(u64) * cap);
+            kmask = cap - 1;
+            for (u32 u = 0; u < 4; ++u) {
+                const u64 pu = uk[u];
+                bloom1 |= 1ull << (pu >> 58);
+                bloom2 |= 1ull << ((pu >> 52) & 63);
+                u32 slot = (u32)(pu ^ (pu >> 32)) & kmask;
+                while (keys[slot]) slot = (slot + 1) & kmask;
+                keys[slot] = pu;
+            }
+        }
         bloom1 |= 1ull << (k >> 58);
         bloom2 |= 1ull << ((k >> 52) & 63);
         u32 slot = (u32)(k ^ (k >> 32)) & kmask;
         while (keys[slot] && keys[slot] != k) slot = (slot + 1) & kmask;
-        keys[slot] = k;
+        if (!keys[slot]) { keys[slot] = k; ++nuniq; }
     }
     // ops logged during this run (copies made below) start the next log
     S.clog.count = 0;
-    if (!any) return false;
-    // members of those groups in sweep order, with their blocks
+    if (!nuniq) return false;
+    // members of those groups in sweep order (op.block is read from f->ops[oi] in the dedup loop below)
     u32* cand = S.tmp.data;
     u32 nc = 0;
     const u32* seq = S.seq.data;
-    for (u32 r = 0; r < f->rpo.count; ++r) {
-        const u32 blk = f->rpo.data[r];
-        const u32 j0 = S.seq_blk.data[r], j1 = S.seq_blk.data[r + 1];
-        for (u32 j = j0; j < j1; ++j) {
+    if (!keys) {
+        if (nuniq == 1) {
+            const u64 k0 = uk[0];
+            for (u32 j = 0; j < nseq; ++j)
+                if (seq_key[j] == k0) cand[nc++] = seq[j];
+        } else if (nuniq == 2) {
+            const u64 k0 = uk[0], k1 = uk[1];
+            for (u32 j = 0; j < nseq; ++j) {
+                const u64 k = seq_key[j];
+                if (k == k0 || k == k1) cand[nc++] = seq[j];
+            }
+        } else {
+            const u64 k0 = uk[0], k1 = uk[1], k2 = uk[2], k3 = nuniq == 4 ? uk[3] : uk[0];
+            for (u32 j = 0; j < nseq; ++j) {
+                const u64 k = seq_key[j];
+                if (k == k0 || k == k1 || k == k2 || k == k3) cand[nc++] = seq[j];
+            }
+        }
+    } else if (nuniq < 48) {
+        for (u32 j = 0; j < nseq; ++j) {
             const u64 k = seq_key[j];
             if (!k) continue;
             if (!((bloom1 >> (k >> 58)) & 1) || !((bloom2 >> ((k >> 52) & 63)) & 1)) continue;
             u32 slot = (u32)(k ^ (k >> 32)) & kmask;
-            bool hit = false;
             while (keys[slot]) {
-                if (keys[slot] == k) { hit = true; break; }
+                if (keys[slot] == k) { cand[nc++] = seq[j]; break; }
                 slot = (slot + 1) & kmask;
             }
-            if (!hit) continue;
-            cand[2 * nc] = seq[j];
-            cand[2 * nc + 1] = blk;
-            ++nc;
+        }
+    } else {
+        for (u32 j = 0; j < nseq; ++j) {
+            const u64 k = seq_key[j];
+            if (!k) continue;
+            u32 slot = (u32)(k ^ (k >> 32)) & kmask;
+            while (keys[slot]) {
+                if (keys[slot] == k) { cand[nc++] = seq[j]; break; }
+                slot = (slot + 1) & kmask;
+            }
         }
     }
     if (nc < 2) return false;
@@ -1562,9 +1665,10 @@ static bool cse(PirFunc* f) {
     const u32 tmask = tcap - 1;
     bool changed = false;
     for (u32 i = 0; i < nc; ++i) {
-        const u32 oi = cand[2 * i], b = cand[2 * i + 1];
+        const u32 oi = cand[i];
         const PirOp& op = f->ops.data[oi];
         if ((op.flags & OPF_DEAD) || !cse_pure(op)) continue;
+        const u32 b = op.block;
         const u64 k = S.ckey.data[oi];
         const u32 khi = (u32)(k >> 32);
         u32 slot = (u32)k & tmask;
@@ -1844,7 +1948,11 @@ bool pir_optimize(PirFunc* f) {
     }
     if (S.count_chg != S.nchg || S.count_kill != S.nkill) {
         if (S.rc_ok && S.rcval.count <= f->vals.count) {
-            for (u32 v = 0; v < f->vals.count; ++v) f->vals.data[v].uses = v < S.rcval.count ? S.rcval.data[v] : 0;
+            PirVal* vals = f->vals.data;
+            const u32* rc = S.rcval.data;
+            const u32 n0 = S.rcval.count, nv = f->vals.count;
+            for (u32 v = 0; v < n0; ++v) vals[v].uses = rc[v];
+            for (u32 v = n0; v < nv; ++v) vals[v].uses = 0;
             S.count_chg = S.nchg;
             S.count_kill = S.nkill;
         } else {
@@ -1855,17 +1963,24 @@ bool pir_optimize(PirFunc* f) {
     return S.nchg != chg0 || S.nkill != kill0;
 }
 
-
-
 u32 pir_find_escapes(PirFunc* f) {
     u32 added = 0;
-    for (u32 i = 0; i < f->ops.count; ++i) {
-        const PirOp* op = &f->ops.data[i];
+    const PirOp* ops = f->ops.data;
+    const u32 nops = f->ops.count;
+    const PirVal* vals = f->vals.data;
+    const u32 nvals = f->vals.count;
+    const u32* ext = f->ext.data;
+    for (u32 i = 0; i < nops; ++i) {
+        const PirOp* op = &ops[i];
         if (op->flags & OPF_DEAD) continue;
-        const u32* s = pir_srcs(f, op);
-        for (u32 k = 0; k < op->nsrc; ++k) {
-            if (!pir_is_stack_const(f, s[k])) continue;
-            const i64 off = (i64)f->vals.data[s[k]].c;
+        const u32 nsrc = op->nsrc;
+        const u32* s = nsrc <= 3 ? op->src : ext + op->src[0];
+        for (u32 k = 0; k < nsrc; ++k) {
+            const u32 sv = s[k];
+            if (sv >= nvals) continue;
+            const PirVal& v = vals[sv];
+            if (v.kind != V_CONST || !(v.vf & VF_STACK)) continue;
+            const i64 off = (i64)v.c;
             if (off < -0x1000000 || off > 0x1000000) continue;
             bool known = false;
             for (u32 r = 0; r + 1 < f->esc_ranges.count && !known; r += 2)

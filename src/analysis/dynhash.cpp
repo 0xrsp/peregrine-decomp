@@ -37,7 +37,7 @@ struct HScan {
 bool hdecode(const HScan* S, Rva rva, HDec* d) {
     if (rva >= S->img->mem_size) return false;
     const u32 left = S->img->mem_size - rva;
-    return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&S->dec, S->img->mem + rva, left < 15 ? left : 15, &d->in, d->op));
+    return zyd_decode_ops(&S->dec, S->img->mem + rva, left < 15 ? left : 15, &d->in, d->op);
 }
 
 u8 hgpr(const HScan* S, ZydisRegister r) {

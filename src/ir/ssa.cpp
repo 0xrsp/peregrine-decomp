@@ -210,7 +210,7 @@ bool pir_build_ssa(PirFunc* f) {
     // Dominance frontiers as (block, frontier block) pairs grouped by block via 1-pass stable counting sort.
     SmallPairs<512> df;
     df.init();
-    u32* df_first = arr<u32>(f, nb + 1);
+    u32* df_first = nullptr;
     for (u32 b = 0; b < nb; ++b) {
         if (B[b].rpo == NONE || B[b].npred < 2) continue;
         for (u32 k = 0; k < B[b].npred; ++k) {
@@ -219,133 +219,142 @@ bool pir_build_ssa(PirFunc* f) {
             const u32 stop = B[b].idom;
             u32 guard = 0;
             while (r != stop && r != NONE && guard++ < nb) {
-                if (df.push(Pair{ r, b })) ++df_first[r + 1];
+                if (df.push(Pair{ r, b })) {
+                    if (!df_first) df_first = arr<u32>(f, nb + 1);
+                    ++df_first[r + 1];
+                }
                 r = B[r].idom;
             }
         }
     }
-    for (u32 b = 0; b < nb; ++b) df_first[b + 1] += df_first[b];
-    u32* df_dst = arr<u32>(f, df.count + 1);
-    {
-        u32* df_cur = arr<u32>(f, nb + 1);
-        memcpy(df_cur, df_first, (size_t)nb * sizeof(u32));
-        for (u32 i = 0; i < df.count; ++i) df_dst[df_cur[df.data[i].a]++] = df.data[i].b;
-    }
-    df.release();
-
-    // Global names and definition sites, grouped by location via 1-pass stable counting sort.
-    u8* global = arr<u8>(f, nl + 1);
-    u32* stamp = arr<u32>(f, nl + 1);
-    u32* def_first = arr<u32>(f, nl + 1);
-    Pair* defs = arr<Pair>(f, f->order.count + 1);      // at most one per op
-    u32 ndefs = 0;
-    memset(stamp, 0xFF, (size_t)nl * sizeof(u32));
-    const PirVal* vals_ro = f->vals.data;
-    const PirOp* ops_ro = f->ops.data;
-    const u32* order_ro = f->order.data;
-    for (u32 b = 0; b < nb; ++b) {
-        if (B[b].rpo == NONE) continue;
-        const u32 end = B[b].first + B[b].count;
-        for (u32 idx = B[b].first; idx < end; ++idx) {
-            const PirOp* op = &ops_ro[order_ro[idx]];
-            const u32* s = pir_srcs(f, op);
-            for (u32 k = 0; k < op->nsrc; ++k) {
-                const u32 sv = s[k];
-                if (sv == NONE) continue;
-                const PirVal& v = vals_ro[sv];
-                if (v.kind == V_LOC && stamp[v.loc] != b) global[v.loc] = 1;
-            }
-            if (op->dst != NONE && vals_ro[op->dst].kind == V_LOC) {
-                const u32 l = vals_ro[op->dst].loc;
-                if (stamp[l] != b) { defs[ndefs++] = Pair{ l, b }; ++def_first[l + 1]; }
-                stamp[l] = b;
-            }
-        }
-    }
-    for (u32 l = 0; l < nl; ++l) def_first[l + 1] += def_first[l];
-    u32* def_blk = arr<u32>(f, ndefs + 1);
-    {
-        u32* def_cur = arr<u32>(f, nl + 1);
-        memcpy(def_cur, def_first, (size_t)nl * sizeof(u32));
-        for (u32 i = 0; i < ndefs; ++i) def_blk[def_cur[defs[i].a]++] = defs[i].b;
-    }
-
-    // Phi placement.
-    SmallPairs<256> phis;          // (block, loc)
-    phis.init();
-    u32* has_phi = arr<u32>(f, nb);
-    u32* in_work = arr<u32>(f, nb);
-    u32* work = arr<u32>(f, nb + 1);
-    memset(has_phi, 0xFF, (size_t)nb * sizeof(u32));
-    memset(in_work, 0xFF, (size_t)nb * sizeof(u32));
-    for (u32 l = 0; l < nl; ++l) {
-        if (!global[l]) continue;
-        const u32 i = def_first[l], j = def_first[l + 1];
-        if (i == j) continue;
-        u32 nw = 0;
-        for (u32 k = i; k < j; ++k) { const u32 blk = def_blk[k]; work[nw++] = blk; in_work[blk] = l; }
-        while (nw) {
-            const u32 x = work[--nw];
-            for (u32 d = df_first[x]; d < df_first[x + 1]; ++d) {
-                const u32 y = df_dst[d];
-                if (has_phi[y] == l) continue;
-                has_phi[y] = l;
-                phis.push(Pair{ y, l });
-                if (in_work[y] != l) { in_work[y] = l; work[nw++] = y; }
-            }
-        }
-    }
-    // Insert the phi ops at block starts (rebuild the order array in place using arena scratch).
-    u32* nphi = arr<u32>(f, nb + 1);
-    for (u32 i = 0; i < phis.count; ++i) ++nphi[phis.data[i].a];
     const u32 base_ops = f->ops.count;
-    u32 srcbuf[256];
-    for (u32 i = 0; i < phis.count; ++i) {
-        const u32 b = phis.data[i].a, l = phis.data[i].b;
-        const u32 lv = f->locs.data[l].val;
-        const u32 np = B[b].npred < 256 ? B[b].npred : 255;
-        for (u32 k = 0; k < np; ++k) srcbuf[k] = lv;
-        const u32 op = pir_op(f, P_PHI, f->vals.data[lv].size, lv, srcbuf, np);
-        f->ops.data[op].block = b;
-        f->ops.data[op].addr = B[b].start;
-    }
-    if (phis.count) {
-        const u32 old_n = f->order.count;
-        u32* old_order = arr<u32>(f, old_n + 1);
-        if (!old_order || !vec_reserve(&f->order, old_n + phis.count)) {
-            phis.release();
-            A->used = mark;
-            return false;
+    if (df.count) {
+        for (u32 b = 0; b < nb; ++b) df_first[b + 1] += df_first[b];
+        u32* df_dst = arr<u32>(f, df.count + 1);
+        {
+            u32* df_cur = arr<u32>(f, nb + 1);
+            memcpy(df_cur, df_first, (size_t)nb * sizeof(u32));
+            for (u32 i = 0; i < df.count; ++i) df_dst[df_cur[df.data[i].a]++] = df.data[i].b;
         }
-        if (old_n) memcpy(old_order, f->order.data, (size_t)old_n * sizeof(u32));
-        u32* cursor = arr<u32>(f, nb + 1);
-        u32 at = base_ops;
-        // phis were appended in `phis` order; collect per block
-        u32* first_phi = arr<u32>(f, nb + 1);
-        u32 sum = 0;
-        for (u32 b = 0; b < nb; ++b) { first_phi[b] = sum; sum += nphi[b]; cursor[b] = first_phi[b]; }
-        u32* byblock = arr<u32>(f, phis.count + 1);
-        for (u32 i = 0; i < phis.count; ++i) byblock[cursor[phis.data[i].a]++] = at++;
-        u32 out_n = 0;
-        u32* dst_order = f->order.data;
+        df.release();
+
+        // Global names and definition sites, grouped by location via 1-pass stable counting sort.
+        u8* global = arr<u8>(f, nl + 1);
+        u32* stamp = arr<u32>(f, nl + 1);
+        u32* def_first = arr<u32>(f, nl + 1);
+        Pair* defs = arr<Pair>(f, f->order.count + 1);      // at most one per op
+        u32 ndefs = 0;
+        memset(stamp, 0xFF, (size_t)nl * sizeof(u32));
+        const PirVal* vals_ro = f->vals.data;
+        const PirOp* ops_ro = f->ops.data;
+        const u32* order_ro = f->order.data;
+        const u32* ext_ro = f->ext.data;
         for (u32 b = 0; b < nb; ++b) {
-            const u32 first = out_n;
-            const u32 np_b = nphi[b];
-            if (np_b) {
-                memcpy(dst_order + out_n, byblock + first_phi[b], (size_t)np_b * sizeof(u32));
-                out_n += np_b;
+            if (B[b].rpo == NONE) continue;
+            const u32 end = B[b].first + B[b].count;
+            for (u32 idx = B[b].first; idx < end; ++idx) {
+                const PirOp* op = &ops_ro[order_ro[idx]];
+                const u32* s = op->nsrc <= 3 ? op->src : ext_ro + op->src[0];
+                const u32 nsrc = op->nsrc;
+                for (u32 k = 0; k < nsrc; ++k) {
+                    const u32 sv = s[k];
+                    if (sv == NONE) continue;
+                    const PirVal& v = vals_ro[sv];
+                    if (v.kind == V_LOC && stamp[v.loc] != b) global[v.loc] = 1;
+                }
+                if (op->dst != NONE && vals_ro[op->dst].kind == V_LOC) {
+                    const u32 l = vals_ro[op->dst].loc;
+                    if (stamp[l] != b) { defs[ndefs++] = Pair{ l, b }; ++def_first[l + 1]; }
+                    stamp[l] = b;
+                }
             }
-            const u32 cnt_b = B[b].count;
-            if (cnt_b) {
-                memcpy(dst_order + out_n, old_order + B[b].first, (size_t)cnt_b * sizeof(u32));
-                out_n += cnt_b;
-            }
-            B[b].first = first;
-            B[b].count = out_n - first;
         }
-        f->order.count = out_n;
+        for (u32 l = 0; l < nl; ++l) def_first[l + 1] += def_first[l];
+        u32* def_blk = arr<u32>(f, ndefs + 1);
+        {
+            u32* def_cur = arr<u32>(f, nl + 1);
+            memcpy(def_cur, def_first, (size_t)nl * sizeof(u32));
+            for (u32 i = 0; i < ndefs; ++i) def_blk[def_cur[defs[i].a]++] = defs[i].b;
+        }
+
+        // Phi placement.
+        SmallPairs<256> phis;          // (block, loc)
+        phis.init();
+        u32* has_phi = arr<u32>(f, nb);
+        u32* in_work = arr<u32>(f, nb);
+        u32* work = arr<u32>(f, nb + 1);
+        memset(has_phi, 0xFF, (size_t)nb * sizeof(u32));
+        memset(in_work, 0xFF, (size_t)nb * sizeof(u32));
+        for (u32 l = 0; l < nl; ++l) {
+            if (!global[l]) continue;
+            const u32 i = def_first[l], j = def_first[l + 1];
+            if (i == j) continue;
+            u32 nw = 0;
+            for (u32 k = i; k < j; ++k) { const u32 blk = def_blk[k]; work[nw++] = blk; in_work[blk] = l; }
+            while (nw) {
+                const u32 x = work[--nw];
+                for (u32 d = df_first[x]; d < df_first[x + 1]; ++d) {
+                    const u32 y = df_dst[d];
+                    if (has_phi[y] == l) continue;
+                    has_phi[y] = l;
+                    phis.push(Pair{ y, l });
+                    if (in_work[y] != l) { in_work[y] = l; work[nw++] = y; }
+                }
+            }
+        }
+        // Insert the phi ops at block starts (rebuild the order array in place using arena scratch).
+        u32* nphi = arr<u32>(f, nb + 1);
+        for (u32 i = 0; i < phis.count; ++i) ++nphi[phis.data[i].a];
+        u32 srcbuf[256];
+        for (u32 i = 0; i < phis.count; ++i) {
+            const u32 b = phis.data[i].a, l = phis.data[i].b;
+            const u32 lv = f->locs.data[l].val;
+            const u32 np = B[b].npred < 256 ? B[b].npred : 255;
+            for (u32 k = 0; k < np; ++k) srcbuf[k] = lv;
+            const u32 op = pir_op(f, P_PHI, f->vals.data[lv].size, lv, srcbuf, np);
+            f->ops.data[op].block = b;
+            f->ops.data[op].addr = B[b].start;
+        }
+        if (phis.count) {
+            const u32 old_n = f->order.count;
+            u32* old_order = arr<u32>(f, old_n + 1);
+            if (!old_order || !vec_reserve(&f->order, old_n + phis.count)) {
+                phis.release();
+                A->used = mark;
+                return false;
+            }
+            if (old_n) memcpy(old_order, f->order.data, (size_t)old_n * sizeof(u32));
+            u32* cursor = arr<u32>(f, nb + 1);
+            u32 at = base_ops;
+            // phis were appended in `phis` order; collect per block
+            u32* first_phi = arr<u32>(f, nb + 1);
+            u32 sum = 0;
+            for (u32 b = 0; b < nb; ++b) { first_phi[b] = sum; sum += nphi[b]; cursor[b] = first_phi[b]; }
+            u32* byblock = arr<u32>(f, phis.count + 1);
+            for (u32 i = 0; i < phis.count; ++i) byblock[cursor[phis.data[i].a]++] = at++;
+            u32 out_n = 0;
+            u32* dst_order = f->order.data;
+            for (u32 b = 0; b < nb; ++b) {
+                const u32 first = out_n;
+                const u32 np_b = nphi[b];
+                if (np_b) {
+                    memcpy(dst_order + out_n, byblock + first_phi[b], (size_t)np_b * sizeof(u32));
+                    out_n += np_b;
+                }
+                const u32 cnt_b = B[b].count;
+                if (cnt_b) {
+                    memcpy(dst_order + out_n, old_order + B[b].first, (size_t)cnt_b * sizeof(u32));
+                    out_n += cnt_b;
+                }
+                B[b].first = first;
+                B[b].count = out_n - first;
+            }
+            f->order.count = out_n;
+        }
+        phis.release();
+    } else {
+        df.release();
     }
-    phis.release();
 
     // Renaming over the dominator tree (packed per-location state + pre-reserved f->vals).
     if (!vec_reserve(&f->vals, f->vals.count + f->order.count + nl + 1)) {
@@ -395,6 +404,33 @@ bool pir_build_ssa(PirFunc* f) {
         if (r.input == NONE) r.input = new_ssa(l, NONE, 0);
         return r.input;
     };
+
+    // Single-block leaf function: rename linearly in one pass without dominator-tree stack or undo log.
+    if (nb == 1 && !B[0].nsucc) {
+        u32* ext_m = f->ext.data;
+        const u32 bend = B[0].first + B[0].count;
+        for (u32 idx = B[0].first; idx < bend; ++idx) {
+            const u32 oi = order[idx];
+            PirOp* op = &ops[oi];
+            u32* s = op->nsrc <= 3 ? op->src : ext_m + op->src[0];
+            const u32 nsrc = op->nsrc;
+            for (u32 j = 0; j < nsrc; ++j) {
+                const u32 sv = s[j];
+                if (sv == NONE) continue;
+                const PirVal& v = vals[sv];
+                if (v.kind == V_LOC) s[j] = current(v.loc);
+            }
+            if (op->dst != NONE && vals[op->dst].kind == V_LOC) {
+                const u32 l = vals[op->dst].loc;
+                LocRename& r = lr[l];
+                const u32 nv = new_ssa(l, oi, ++r.ver);
+                op->dst = nv;
+                r.cur = nv;
+            }
+        }
+        A->used = mark;
+        return true;
+    }
 
     struct Frame {
         u32 b, i, mark;

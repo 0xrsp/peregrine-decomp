@@ -86,8 +86,9 @@ u32 db_lower_bound(const Database* db, u8 table, Rva rva, u32 sub) {
 }
 
 const UserRec* db_find(const Database* db, u8 table, Rva rva, u32 sub) {
-    const u32 i = db_lower_bound(db, table, rva, sub);
     const Vec<UserRec>& t = db->tables[table];
+    if (!t.count) return nullptr;
+    const u32 i = db_lower_bound(db, table, rva, sub);
     return i < t.count && t.data[i].rva == rva && t.data[i].sub == sub ? &t.data[i] : nullptr;
 }
 
@@ -468,12 +469,13 @@ u32 db_format_insn(const Database* db, const Analysis* a, Rva rva, char* buf, u3
     if (rva >= img->mem_size) { snprintf(buf, cap, "??"); return 0; }
     const u32 left = img->mem_size - rva;
     SymCtx c = { db, a };
-    if (an_is_vm_code(a, rva)) {            // bytecode: the ISA table (fmt/vm/isa.h)
+    if ((img->vm || img->isa_range_count) && an_is_vm_code(a, rva)) {            // bytecode: the ISA table (fmt/vm/isa.h)
         IsaCtx ic;
         const u8 isa = isa_ctx_at(img, rva, &ic);
         return isa_format_text(&ic, isa, rva, buf, cap, db_symbolize, &c);
     }
-    return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
+    const u64 cs = a->seg_run_count ? an_cs_base(a, rva) : X86_CS_UNKNOWN;
+    return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, cs, buf, cap,
                          db_symbolize, &c);
 }
 

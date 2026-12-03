@@ -627,17 +627,69 @@ void analysis_free(Analysis* a) {
 
 // ---- queries ---------------------------------------------------------------------------------------
 
+struct AnDynSlot {
+    Rva slot;
+    u32 idx;
+};
+
 struct AnLookup {
     const Rva* fn_starts;       // compact func_count start RVAs (4B vs 40B Func)
     const u32* fn_page;         // fn_page_count + 1 entries (256B pages: rva >> 8)
     u32 fn_page_count;
     const u32* insn_page;       // insn_page_count + 1 entries (1024B pages: rva >> 10)
     u32 insn_page_count;
+    const AnDynSlot* dyn_slots; // open-addressed hash table for an_dynimport_slot (slot == RVA_NONE: empty)
+    u32 dyn_slot_mask;          // table size - 1 (0 when empty)
 };
+
+void an_build_dynimport_lookup(Analysis* a) {
+    if (!a->dynimport_count) return;
+    AnLookup* L = a->lookup;
+    if (!L) {
+        L = arena_push_array<AnLookup>(&a->arena, 1);
+        if (!L) return;
+        a->lookup = L;
+    }
+    u32 valid = 0;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if (d.slot != RVA_NONE && (d.name || d.kind == DI_MODULE)) ++valid;
+    }
+    if (!valid) { L->dyn_slots = nullptr; L->dyn_slot_mask = 0; return; }
+    u32 cap = 16;
+    while (cap < valid * 2) cap <<= 1;
+    AnDynSlot* tbl = arena_push_array_raw<AnDynSlot>(&a->arena, cap);
+    if (!tbl) return;
+    for (u32 i = 0; i < cap; ++i) tbl[i].slot = RVA_NONE;
+    const u32 mask = cap - 1;
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if (d.slot == RVA_NONE || (!d.name && d.kind != DI_MODULE)) continue;
+        u32 s = (d.slot * 2654435761u) & mask;
+        while (tbl[s].slot != RVA_NONE && tbl[s].slot != d.slot) s = (s + 1) & mask;
+        if (tbl[s].slot == RVA_NONE) tbl[s] = { d.slot, i };     // first match wins (matches linear scan)
+    }
+    L->dyn_slots = tbl;
+    L->dyn_slot_mask = mask;
+}
+
+const DynImport* an_lookup_dynimport_slot(const Analysis* a, Rva slot) {
+    const AnLookup* L = a->lookup;
+    if (!L || !L->dyn_slots) return nullptr;
+    const u32 mask = L->dyn_slot_mask;
+    const AnDynSlot* tbl = L->dyn_slots;
+    u32 s = (slot * 2654435761u) & mask;
+    for (;;) {
+        const Rva k = tbl[s].slot;
+        if (k == slot) return &a->dynimports[tbl[s].idx];
+        if (k == RVA_NONE) return nullptr;
+        s = (s + 1) & mask;
+    }
+}
 
 void an_build_lookup(Analysis* a) {
     a->lookup = nullptr;
-    if (!a->func_count && !a->insn_count) return;
+    if (!a->func_count && !a->insn_count && !a->dynimport_count) return;
     AnLookup* L = arena_push_array<AnLookup>(&a->arena, 1);
     if (!L) return;
     const u32 nf = a->func_count;
@@ -692,6 +744,7 @@ void an_build_lookup(Analysis* a) {
         }
     }
     a->lookup = L;
+    if (a->dynimport_count) an_build_dynimport_lookup(a);
 }
 
 u32 an_insn_lower_bound(const Analysis* a, Rva rva) {
@@ -735,6 +788,7 @@ u32 an_insn_containing(const Analysis* a, Rva rva) {
 }
 
 u32 an_func_at(const Analysis* a, Rva rva) {
+    if (a->bytes && rva < a->prog->img.mem_size && !(a->bytes[rva] & BF_FUNC_START)) return NONE;
     if (const AnLookup* L = a->lookup; L && L->fn_page) {
         const u32 pg = rva >> 8;
         if (pg >= L->fn_page_count) return NONE;
@@ -869,12 +923,16 @@ static const char* string_name(const Analysis* a, const StrLit& s, char* buf, u3
 
 const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
     if (rva >= a->prog->img.mem_size) return nullptr;
-    const u32 f = an_func_at(a, rva);
-    if (f != NONE) return an_func_name(a, f, buf, cap);
-    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
-    if (const char* c = an_crypto_label(a, rva)) return c;
-    if (const char* label = an_label_at(a, rva)) return label;
     const u8 flags = a->bytes[rva];
+    if (flags & BF_FUNC_START) {
+        const u32 f = an_func_at(a, rva);
+        if (f != NONE) return an_func_name(a, f, buf, cap);
+    }
+    if (const Symbol* s = program_symbol_at(a->prog, rva)) return s->display;
+    if (a->crypto_count)
+        if (const char* c = an_crypto_label(a, rva)) return c;
+    if (a->label_count)
+        if (const char* label = an_label_at(a, rva)) return label;
     if ((flags & BF_XREF_TO) && a->dynimport_count)
         if (const DynImport* d = an_dynimport_slot(a, rva)) {     // pointer global filled by GetProcAddress & co.
             if (d->kind == DI_MODULE || !d->name) {

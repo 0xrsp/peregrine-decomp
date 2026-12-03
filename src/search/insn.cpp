@@ -34,7 +34,7 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
         if (ins.flow == FLOW_INVALID || !search_scope_ok(img, ins.rva, o->scope)) continue;
         if (ins.rva >= img->mem_size) break;
         const u32 avail = img->mem_size - ins.rva;
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops))) continue;
+        if (!zyd_decode_visible(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops)) continue;
         const u64 va = img->base + ins.rva;
         for (u32 k = 0; k < in.operand_count_visible; ++k) {
             const ZydisDecodedOperand& op = ops[k];
@@ -260,7 +260,7 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
     auto format = [&](const Insn& ins) -> bool {
         if (ins.flow == FLOW_INVALID || ins.rva >= img->mem_size) return false;
         const u32 avail = img->mem_size - ins.rva;
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops))) return false;
+        if (!zyd_decode_visible(&dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops)) return false;
         return ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf.fmt, &in, ops, in.operand_count_visible, text,
                                                             sizeof(text), img->base + ins.rva, (void*)a));
     };

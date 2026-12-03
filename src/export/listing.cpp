@@ -27,15 +27,27 @@ static void end_at(OutBuf* o, char* p) {
     *p = 0;
 }
 
-static const char HEX[] = "0123456789ABCDEF";
+static constexpr char HEX[] = "0123456789ABCDEF";
 
-static char* put_byte(char* p, u8 v) {          // %02X
-    p[0] = HEX[v >> 4];
-    p[1] = HEX[v & 15];
+namespace {
+struct HexPairTable {
+    u16 pair[256];
+};
+constexpr HexPairTable make_hex2() {
+    HexPairTable t = {};
+    for (u32 i = 0; i < 256; ++i)
+        t.pair[i] = (u16)((u8)HEX[i >> 4] | ((u16)(u8)HEX[i & 15] << 8));
+    return t;
+}
+constexpr HexPairTable HEX2 = make_hex2();
+}  // namespace
+
+static inline char* put_byte(char* p, u8 v) {   // %02X
+    memcpy(p, &HEX2.pair[v], 2);
     return p + 2;
 }
 
-static char* put_va(char* p, u64 v) {           // %016llX and two spaces
+static inline char* put_va(char* p, u64 v) {    // %016llX and two spaces
     for (u32 i = 0; i < 8; ++i) p = put_byte(p, (u8)(v >> (56 - i * 8)));
     p[0] = p[1] = ' ';
     return p + 2;
@@ -190,7 +202,8 @@ static Rva list_items(const Analysis* a, const ListingOpts* o, Rva rva, Rva stop
         const u64 va = img->base + rva;
         if (ii < a->insn_count && a->insns[ii].rva == rva) {
             const Insn& in = a->insns[ii];
-            const u32 f = an_func_at(a, rva);
+            const u8 bf = a->bytes[rva];
+            const u32 f = (bf & BF_FUNC_START) ? an_func_at(a, rva) : NONE;
             if (f != NONE) {
                 char flags[32];
                 // the result may be a stable name rather than `name`
@@ -201,7 +214,7 @@ static Rva list_items(const Analysis* a, const ListingOpts* o, Rva rva, Rva stop
                 comment_line(o, rva, EC_FUNC, out);
                 if (o->xrefs) xref_lines(a, rva, out);
                 label_line(va, fname, out);
-            } else if (a->bytes[rva] & BF_XREF_TO) {
+            } else if (bf & BF_XREF_TO) {
                 if (o->xrefs) xref_lines(a, rva, out);
                 if (const char* l = ex_name_at(o->names, a, rva, name, sizeof(name))) label_line(va, l, out);
             }
@@ -257,6 +270,10 @@ struct ListJob {
 }  // namespace
 
 static void list_piece(const Analysis* a, const ListingOpts* o, ListPiece* p, OutBuf* out) {
+    if (!out->v.cap && p->stop > p->from) {
+        const u64 est = (u64)(p->stop - p->from) * 16 + 4096;
+        vec_reserve(&out->v, (u32)(est < (8u << 20) ? est : (8u << 20)));
+    }
     if (p->header) {
         const Segment& s = *p->header;
         const u64 base = a->prog->img.base;

@@ -1061,17 +1061,19 @@ static void web_widths(OutState* O) {
     u32* width = O->width.data;
     const u32* live = O->live.data;
     const u32 nlive = O->live.count;
+    const u32* ext = f->ext.data;
+    const u32* par = O->parent.data;
     for (u32 li = 0; li < nlive; ++li) {
         const PirOp& op = ops[live[li]];
-        const u32* s = pir_srcs(f, &op);
         const u32 nsrc = op.nsrc;
+        const u32* s = nsrc <= 3 ? op.src : ext + op.src[0];
         const bool is_phi = op.kind == P_PHI;
         const bool is_low_trunc = op.kind == P_TRUNC && op.aux2 == 0;
-        const u32 phi_r = is_phi && op.dst < nv ? find(O, op.dst) : NONE;
+        const u32 phi_r = is_phi && op.dst < nv ? (par[op.dst] == op.dst ? op.dst : find(O, op.dst)) : NONE;
         for (u32 k = 0; k < nsrc; ++k) {
             const u32 v = s[k];
             if (v >= nv || vals[v].kind != V_SSA) continue;
-            const u32 r = find(O, v);
+            const u32 r = par[v] == v ? v : find(O, v);
             if (is_phi && phi_r == r) continue;
             u32& w = width[r];
             u32 use_w = 0xFFFF;
@@ -1080,7 +1082,6 @@ static void web_widths(OutState* O) {
             w = w == 0 ? use_w : w == use_w ? w : 0xFFFF;
         }
     }
-    const u32* par = O->parent.data;
     for (u32 v = 0; v < nv; ++v) {
         if (par[v] != v) continue;
         u32& w = width[v];

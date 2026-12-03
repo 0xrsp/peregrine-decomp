@@ -1,5 +1,6 @@
 #include "arch/x86.h"
-#include <Zydis.h>
+#include "arch/x86_fast.h"
+#include "arch/zyd.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -131,7 +132,7 @@ bool x86_far_target(Arch arch, const u8* code, u32 avail, u16* seg, u32* off) {
     return true;
 }
 
-u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
+static u32 x86_decode_cs_zydis(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
     *out = { rva, 1, FLOW_INVALID, 0, RVA_NONE, 0 };
     ZydisDecoderContext ctx;
     ZydisDecodedInstruction in;
@@ -192,14 +193,26 @@ u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 c
     return in.length;
 }
 
+u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
+    if (arch == ARCH_X64) {
+        u32 flen = 0;
+        if (x86_fast_decode64(code, avail, base, rva, out, &flen)) return flen;
+    }
+    return x86_decode_cs_zydis(arch, code, avail, base, rva, cs_base, out);
+}
+
+u32 x86_decode64_zydis(const u8* code, u32 avail, u64 base, Rva rva, Insn* out) {
+    return x86_decode_cs_zydis(ARCH_X64, code, avail, base, rva, X86_CS_UNKNOWN, out);
+}
+
 u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user) {
     return x86_format_cs(arch, code, avail, va, X86_CS_UNKNOWN, buf, cap, sym, user);
 }
 
-u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
+static u32 x86_format_cs_zydis(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) {
+    if (!zyd_decode_visible(decoder(arch), code, avail, &in, ops)) {
         if (avail) snprintf(buf, cap, "db 0x%02X", code[0]);
         else snprintf(buf, cap, "??");
         return 0;
@@ -213,10 +226,22 @@ u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* bu
     return in.length;
 }
 
+u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
+    if (arch == ARCH_X64) {
+        u32 flen = 0;
+        if (x86_fast_format64(code, avail, va, buf, cap, sym, user, &flen)) return flen;
+    }
+    return x86_format_cs_zydis(arch, code, avail, va, cs, buf, cap, sym, user);
+}
+
+u32 x86_format64_zydis(const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user) {
+    return x86_format_cs_zydis(ARCH_X64, code, avail, va, X86_CS_UNKNOWN, buf, cap, sym, user);
+}
+
 u8 x86_mem_access(Arch arch, const u8* code, u32 avail) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) return MEM_NONE;
+    if (!zyd_decode_ops(decoder(arch), code, avail, &in, ops)) return MEM_NONE;
     for (u32 i = 0; i < in.operand_count; ++i) {
         const ZydisDecodedOperand& op = ops[i];
         if (op.type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
@@ -236,7 +261,7 @@ bool x86_is_jump_above(u16 mnemonic) {
 bool x86_cmp_imm(Arch arch, const u8* code, u32 avail, u64* imm) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) return false;
+    if (!zyd_decode_visible(decoder(arch), code, avail, &in, ops)) return false;
     if (in.mnemonic != ZYDIS_MNEMONIC_CMP || in.operand_count_visible != 2) return false;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER || ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
     *imm = ops[1].imm.value.u;
@@ -257,7 +282,7 @@ bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out) {
     *out = { 0, 0xFF, MEM_NONE, 0xFF, 0xFF, 0, 0 };
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (arch != ARCH_X86 || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(&s_dec[0], code, avail, &in, ops))) return false;
+    if (arch != ARCH_X86 || !zyd_decode_ops(&s_dec[0], code, avail, &in, ops)) return false;
     for (u32 i = 0; i < in.operand_count; ++i) {
         const ZydisDecodedOperand& op = ops[i];
         if (op.type == ZYDIS_OPERAND_TYPE_REGISTER && (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) {
@@ -289,7 +314,7 @@ bool x86_reg_use(Arch arch, const u8* code, u32 avail, X86RegUse* out) {
 bool x86_imm_operand(Arch arch, const u8* code, u32 avail, u64* imm) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(decoder(arch), code, avail, &in, ops))) return false;
+    if (!zyd_decode_visible(decoder(arch), code, avail, &in, ops)) return false;
     if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_PUSH) return false;
     const u32 min_size = arch == ARCH_X86_16 ? 16 : 32;            // real mode: 16-bit offsets
     for (u32 i = 0; i < in.operand_count_visible; ++i) {
@@ -345,7 +370,7 @@ bool x86_reg_ops(Arch arch, const u8* code, u32 avail, X86RegOps* out) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     const ZydisDecoder* dec = decoder(arch);
-    if (!avail || !ZYAN_SUCCESS(ZydisDecoderDecodeFull(dec, code, avail, &in, ops))) return false;
+    if (!zyd_decode_ops(dec, code, avail, &in, ops)) return false;
     const ZydisMachineMode mode = dec->machine_mode;
     bool mem_seen = false;
     for (u32 i = 0; i < in.operand_count; ++i) {

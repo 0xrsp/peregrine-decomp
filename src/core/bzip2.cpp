@@ -178,7 +178,7 @@ static bool bz_put(BzOut* o, const u8* p, u64 n) {
         if (want > o->cap) want = o->cap;
         if (!dec_reserve(b, want, o->cap)) return false;
     }
-    memcpy(b->data + b->size, p, (size_t)k);
+    if (k) memcpy(b->data + b->size, p, (size_t)k);
     b->size += k;
     if (k < n) { o->limited = true; return false; }
     return true;

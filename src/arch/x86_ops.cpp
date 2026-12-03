@@ -7,7 +7,7 @@
 
 namespace {
 struct OpsDecoders {
-    ZydisDecoder dec[2];        // [0] = 32-bit, [1] = 64-bit
+    ZydisDecoder dec[3];        // [0] = 32-bit, [1] = 64-bit, [2] = 16-bit real mode
 };
 }  // namespace
 
@@ -16,6 +16,7 @@ static const OpsDecoders* decoders() {
         OpsDecoders o;
         ZydisDecoderInit(&o.dec[0], ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
         ZydisDecoderInit(&o.dec[1], ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+        ZydisDecoderInit(&o.dec[2], ZYDIS_MACHINE_MODE_REAL_16, ZYDIS_STACK_WIDTH_16);
         return o;
     }();
     return &d;
@@ -101,13 +102,13 @@ static bool x86_decode_ops_zydis(Arch arch, const u8* code, u32 avail, u64 va, X
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     const bool x64 = arch == ARCH_X64;
-    if (!zyd_decode_ops(&decoders()->dec[x64], code, avail, &in, ops)) return false;
+    const u32 di = x64 ? 1 : arch == ARCH_X86_16 ? 2 : 0;
+    if (!zyd_decode_ops(&decoders()->dec[di], code, avail, &in, ops)) return false;
     out->len = in.length;
     out->mnemonic = (u16)in.mnemonic;
     out->kind = kind_of(in.mnemonic, &out->cond);
     out->op_size = (u8)(in.operand_width / 8);
-    out->visible = in.operand_count_visible;
-    u32 n = 0;
+    u32 n = 0, vis = 0;
     for (u32 i = 0; i < in.operand_count && n < ARRAY_COUNT(out->ops); ++i) {
         const ZydisDecodedOperand& z = ops[i];
         X86Op& o = out->ops[n];
@@ -136,7 +137,7 @@ static bool x86_decode_ops_zydis(Arch arch, const u8* code, u32 avail, u64 va, X
                     o.disp = (i64)(va + in.length + (u64)o.disp);
                     if (!x64) o.disp &= 0xFFFFFFFF;
                 } else if (!x64 && o.base == GPR_NONE && o.index == GPR_NONE) {
-                    o.disp &= 0xFFFFFFFF;        // absolute disp32
+                    o.disp &= arch == ARCH_X86_16 && in.address_width == 16 ? 0xFFFF : 0xFFFFFFFF;
                 }
                 break;
             case ZYDIS_OPERAND_TYPE_IMMEDIATE:
@@ -148,8 +149,10 @@ static bool x86_decode_ops_zydis(Arch arch, const u8* code, u32 avail, u64 va, X
             default:
                 continue;       // pointer operands (far jmp / call): ignored
         }
+        if (i < in.operand_count_visible) ++vis;
         ++n;
     }
+    out->visible = (u8)vis;
     out->op_count = (u8)n;
     return true;
 }
@@ -189,15 +192,19 @@ static bool modrm_1byte(u8 op) {
 
 // Byte-level screen (the bytes were decoded once already; this only walks prefixes / opcode / ModRM).
 bool x86_may_use_stack(Arch arch, const u8* code, u32 avail) {
+    if (arch == ARCH_X86_16) return true;
     const bool x64 = arch == ARCH_X64;
     u32 i = 0;
+    bool has_67 = false;
     while (i < avail && i < 14) {                               // legacy prefixes
         const u8 c = code[i];
+        if (c == 0x67) has_67 = true;
         if (c == 0x66 || c == 0x67 || c == 0xF0 || c == 0xF2 || c == 0xF3 || c == 0x2E || c == 0x36 || c == 0x3E ||
             c == 0x26 || c == 0x64 || c == 0x65) ++i;
         else break;
     }
-    if (x64 && i < avail && (code[i] & 0xF0) == 0x40) ++i;     // REX
+    bool has_rex = false;
+    if (x64 && i < avail && (code[i] & 0xF0) == 0x40) { has_rex = true; ++i; }     // REX
     if (i >= avail) return true;
     const u8 op = code[i++];
     bool modrm;
@@ -219,8 +226,11 @@ bool x86_may_use_stack(Arch arch, const u8* code, u32 avail) {
             op == 0x9D || op == 0x9A || op == 0xC2 || op == 0xC3 || op == 0xCA || op == 0xCB || op == 0xC8 || op == 0xC9 ||
             op == 0xE8 || op == 0xCF)
             return true;                                        // push / pop / call / ret / iret / enter / leave
+        if (!x64 && (op == 0x06 || op == 0x07 || op == 0x0E || op == 0x16 || op == 0x17 || op == 0x1E || op == 0x1F))
+            return true;                                        // push / pop es, cs, ss, ds
         if (op == 0x62 || op == 0xC4 || op == 0xC5) return true;     // EVEX / VEX (or BOUND / LES / LDS): unsure
         if ((op & 0xF8) == 0xB8 || (op >= 0xA0 && op <= 0xA3)) return true;     // mov reg, imm; mov eax, [moffs]
+        if (has_rex && (op == 0xB4 || op == 0xB5)) return true;                 // mov spl/bpl, imm8
         if ((op & 0xF8) == 0x90) return (op & 7) == 4 || (op & 7) == 5;         // xchg eax, esp / ebp
         if (!x64 && (op & 0xF0) == 0x40) return (op & 7) == 4 || (op & 7) == 5;   // inc / dec esp / ebp
         modrm = modrm_1byte(op);
@@ -230,6 +240,7 @@ bool x86_may_use_stack(Arch arch, const u8* code, u32 avail) {
         }
     }
     if (!modrm) return false;
+    if (!x64 && has_67) return true;                            // 16-bit ModRM addressing ([bp+si/di/disp])
     if (i >= avail) return true;
     const u8 m = code[i];
     const u8 mod = m >> 6, reg = (m >> 3) & 7, rm = m & 7;

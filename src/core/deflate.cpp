@@ -46,6 +46,7 @@ struct BitOut {
 };
 
 FORCE_INLINE void bit_put(BitOut* b, u32 val, u32 nbits) {
+    if (!b->ok) return;
     b->buf |= (u64)val << b->cnt;
     b->cnt += nbits;
     if (b->cnt >= 32) {
@@ -462,6 +463,7 @@ bool deflate_raw(const u8* src, u32 src_len, Vec<u8>* dst, u32 level, DeflateSta
     DeflateState* st = ext_st ? ext_st : deflate_state_new();
     if (!st) return false;
 
+    if (src_len >= 0xFFFFFF00u) return false;
     // Bump monotonic epoch so stale hash entries are ignored without memset.
     if (st->epoch > 0xFFFFFF00u - src_len) {
         memset(st->head, 0, sizeof(st->head));

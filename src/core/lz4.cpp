@@ -172,7 +172,7 @@ emit_last:
 }
 
 bool lz4_decompress(const u8* src, u32 src_len, u8* dst, u32 dst_len) {
-    if (dst_len == 0) return src_len == 0;
+    if (dst_len == 0) return src_len == 0 || (src && src_len == 1 && src[0] == 0);
     if (!src || !src_len || !dst) return false;
 
     const u8* ip = src;
@@ -190,8 +190,8 @@ bool lz4_decompress(const u8* src, u32 src_len, u8* dst, u32 dst_len) {
             for (;;) {
                 if (ip >= iend) return false;
                 const u8 s = *ip++;
+                if (lit_len > (u32)(oend - op) || s > (u32)(oend - op) - lit_len) return false;
                 lit_len += s;
-                if (lit_len > (u32)(oend - op)) return false;
                 if (s != 255) break;
             }
         }
@@ -215,8 +215,8 @@ bool lz4_decompress(const u8* src, u32 src_len, u8* dst, u32 dst_len) {
             for (;;) {
                 if (ip >= iend) return false;
                 const u8 s = *ip++;
+                if (match_len > (u32)(oend - op) || s > (u32)(oend - op) - match_len) return false;
                 match_len += s;
-                if (match_len > (u32)(oend - op)) return false;
                 if (s != 255) break;
             }
         }

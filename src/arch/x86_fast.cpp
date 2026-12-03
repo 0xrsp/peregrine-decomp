@@ -649,7 +649,7 @@ static inline void fb_ch(FmtBuf* b, char c) {
 
 static inline void fb_str(FmtBuf* b, const char* s) {
     const size_t n = strlen(s);
-    if (b->p + n <= b->end) {
+    if ((size_t)(b->end - b->p) >= n) {
         memcpy(b->p, s, n);
         b->p += n;
     } else {
@@ -658,7 +658,7 @@ static inline void fb_str(FmtBuf* b, const char* s) {
 }
 
 static inline void fb_lit(FmtBuf* b, const char* s, u32 n) {
-    if (b->p + n <= b->end) {
+    if ((size_t)(b->end - b->p) >= n) {
         memcpy(b->p, s, n);
         b->p += n;
     } else {
@@ -745,7 +745,7 @@ bool x86_fast_decode64(const u8* code, u32 avail, u64 base, Rva rva, Insn* out, 
     FastDec d;
     if (!fast_decode64(code, avail, &d)) return false;
     Rva target = RVA_NONE;
-    if (d.form == FF_REL || d.mod0_rm5) {
+    if (d.form == FF_REL || (d.mod0_rm5 && d.mnemonic != ZYDIS_MNEMONIC_NOP)) {
         const u64 t = base + rva + d.len + (u64)d.disp;
         if (t >= base && t - base < RVA_NONE) target = (Rva)(t - base);
     }

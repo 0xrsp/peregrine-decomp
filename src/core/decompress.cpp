@@ -177,7 +177,21 @@ u8 zstd_decode(const u8* src, u64 n, u64 cap, DecBuf* out) {
     size_t ret = 1;
     for (;;) {
         if (out->size == out->cap) {
-            if (out->cap >= cap) { st = in.pos < in.size || ret != 0 ? DEC_LIMIT : DEC_OK; break; }
+            if (out->cap >= cap) {
+                if (in.pos == in.size && ret == 0) break;
+                // Give zstd one zero-space probe to finish empty/skippable frames or report corrupt headers when cap == 0.
+                ZSTD_outBuffer o = { out->data, (size_t)out->cap, (size_t)out->size };
+                const size_t in_before = in.pos;
+                ret = ZSTD_decompressStream(z, &o, &in);
+                if (ZSTD_isError(ret)) {
+                    st = ZSTD_getErrorCode(ret) == ZSTD_error_memory_allocation ? DEC_NOMEM : DEC_BAD;
+                    break;
+                }
+                if (in.pos == in.size && ret == 0) break;
+                if (in.pos > in_before) continue;
+                st = DEC_LIMIT;
+                break;
+            }
             if (!dec_reserve(out, out->cap ? out->cap * 2 : 64 * KiB, cap) &&
                 !dec_reserve(out, cap, cap)) { st = DEC_NOMEM; break; }
         }

@@ -95,8 +95,9 @@ static void lzx_reset_bits(LzxBits* s, const u8* src, u32 n, u32 pos) {
 
 // Byte offset of the first unread whole word (only meaningful at a word boundary, after an align).
 static u32 lzx_byte_pos(const LzxBits* s) {
-    const u32 loaded = s->cnt / 16 * 2;
-    return s->pos >= loaded ? s->pos - loaded : 0;
+    const u64 used_bits = (u64)s->pos * 8 + s->over - s->cnt;
+    const u64 at = used_bits / 8;
+    return at < s->n ? (u32)at : s->n;
 }
 
 // ---- canonical Huffman, MSB-first ----
@@ -292,7 +293,6 @@ static bool lzx_read_block_header(LzxDec* d, LzxBits* s) {
             for (u32 k = 0; k < 3; ++k) {
                 const u8* p = s->src + at + 4 * k;
                 d->r[k] = (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
-                if (d->r[k] == 0 || d->r[k] > d->wsize) return false;
             }
             lzx_reset_bits(s, s->src, s->n, at + 12);
             d->block_odd = d->block_remaining & 1;
@@ -353,8 +353,9 @@ static bool lzx_symbols(LzxDec* d, LzxBits* s, u64 target) {
 
 // Undoes the encoder's E8 (x86 CALL) translation on one output frame.
 static void lzx_e8(const LzxDec* d, u8* p, u32 n) {
-    if (!d->e8_size || d->frame_index >= LZX_E8_FRAMES || n <= 10) return;
-    const i64 size = d->e8_size;
+    const i32 e8_s = (i32)d->e8_size;
+    if (e8_s <= 0 || d->frame_index >= LZX_E8_FRAMES || n <= 10) return;
+    const i64 size = e8_s;
     for (u32 i = 0; i < n - 10;) {
         if (p[i] != 0xE8) { ++i; continue; }
         const i64 cur = (i64)(d->frame_pos + i);
@@ -372,7 +373,8 @@ static void lzx_e8(const LzxDec* d, u8* p, u32 n) {
 }
 
 u8 lzx_decode_frame(LzxDec* d, const u8* src, u32 n, u8* dst, u32 out_len) {
-    if (d->failed || out_len == 0 || out_len > LZX_FRAME) { d->failed = true; return DEC_BAD; }
+    if (d->failed || out_len > LZX_FRAME) { d->failed = true; return DEC_BAD; }
+    if (out_len == 0) return DEC_OK;
     LzxBits s;
     lzx_reset_bits(&s, src, n, 0);
     const u64 target = d->frame_pos + out_len;
@@ -461,7 +463,7 @@ u8 cab_folder_decode(u16 type_compress, const LzxBlockRef* blocks, u32 count, u6
             if (r != DEC_OK) { st = r; break; }
             const u64 k = cap - out->size;
             if (k && !dec_reserve(out, cap, cap)) { st = DEC_NOMEM; break; }
-            memcpy(out->data + out->size, tmp, (size_t)k);
+            if (k) memcpy(out->data + out->size, tmp, (size_t)k);
             out->size = cap;
             st = DEC_LIMIT;
             break;
@@ -475,7 +477,7 @@ u8 cab_folder_decode(u16 type_compress, const LzxBlockRef* blocks, u32 count, u6
         u8* dst = out->data + out->size;
         if (method == LZX_CAB_LZX) st = lzx_decode_frame(lzx, b.data, b.size, dst, b.out_size);
         else if (method == LZX_CAB_MSZIP) st = mszip_decode_block(&mz, b.data, b.size, dst, b.out_size);
-        else memcpy(dst, b.data, b.out_size);
+        else if (b.out_size) memcpy(dst, b.data, b.out_size);
         if (st == DEC_OK) out->size += b.out_size;
     }
     lzx_destroy(lzx);

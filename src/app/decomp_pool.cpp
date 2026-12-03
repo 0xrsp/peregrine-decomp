@@ -1,6 +1,7 @@
 #include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/ui.h"
+#include "core/crash.h"
 #include "core/ram_budget.h"
 #include "core/timer.h"
 #include <windows.h>
@@ -1375,6 +1376,11 @@ static void publish_one(const DcPoolBatch& batch, DcPoolDone* r, const Vec<u8>& 
 
 static DWORD WINAPI pool_worker_main(void* param) {
     DcPoolWorker* w = (DcPoolWorker*)param;
+#ifdef PG_CRASH_REPORT
+    wchar_t tname[32];
+    _snwprintf_s(tname, ARRAY_COUNT(tname), _TRUNCATE, L"decomp-worker-%u", w->id);
+    crash_thread_init(tname);
+#endif
     DecompOut scratch = {};
     Vec<DcPoolLine> lines = {};
     Vec<Rva> refs = {};

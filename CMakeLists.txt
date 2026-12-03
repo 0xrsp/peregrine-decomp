@@ -19,7 +19,11 @@ string(REPLACE "/EHsc" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 add_library(pg_flags INTERFACE)
 target_compile_options(pg_flags INTERFACE /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus)
 target_compile_definitions(pg_flags INTERFACE
-    _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+    _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
+    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:PG_CRASH_REPORT=1>)
+
+# In-process crash reporter (always on in Debug; can also be opted into for Release/Profile).
+option(PG_CRASH_REPORT "Enable in-process crash reporting (always on in Debug)" OFF)
 
 # Debug info for the sampling profiler (`profile` preset, DESIGN.md §6.20); code generation stays that of Release.
 option(PG_PROFILE "Release build with a PDB for --profile" OFF)

@@ -1,6 +1,7 @@
 #include "app/find.h"
 #include "app/decomp_pool.h"
 #include "app/ui.h"
+#include "core/crash.h"
 #include "core/jobs.h"
 #include "core/ram_budget.h"
 #include "core/sort.h"
@@ -788,6 +789,9 @@ static void commit_wave_c(const DcPoolStore* st, u32 advanced, WaveScratch* sc) 
 // ---- coordinator thread ---------------------------------------------------------------------------------------
 
 static DWORD WINAPI scan_thread(void*) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"find-scanner");
+#endif
     WaveScratch sc = {};
     ui_db_lock_bg();
     while (!s_quit) {

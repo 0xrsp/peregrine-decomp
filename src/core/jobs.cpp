@@ -1,4 +1,5 @@
 #include "core/jobs.h"
+#include "core/crash.h"
 #include "core/ram_budget.h"
 #include <windows.h>
 #include <atomic>
@@ -18,6 +19,9 @@ static JobWorker* s_idle;
 static std::atomic<u32> s_active_jobs{0};
 
 static DWORD WINAPI worker_main(void* p) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"job-worker");
+#endif
     JobWorker* w = (JobWorker*)p;
     for (;;) {
         WaitForSingleObject(w->go, INFINITE);

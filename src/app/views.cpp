@@ -906,7 +906,7 @@ static void draw_menu(bool* quit) {
         menu_item("Rename...", CMD_RENAME, ready);
         menu_item("Comment...", CMD_COMMENT, ready);
         menu_item("Comment above...", CMD_COMMENT_PRE, ready);
-        menu_item("Bookmark", CMD_BOOKMARK, ready);
+        menu_item("Bookmark...", CMD_BOOKMARK, ready);
         ImGui::Separator();
         menu_item("Define code", CMD_DEFINE_CODE, ready);
         menu_item("Define data", CMD_DEFINE_DATA, ready);

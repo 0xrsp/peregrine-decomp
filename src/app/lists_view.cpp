@@ -564,7 +564,7 @@ static void draw_xrefs(Doc* d) {
     ImGui::End();
 }
 
-// Bookmarks of the database (Ctrl+D toggles one at the cursor): click / Enter goes there.
+// Bookmarks of the database (Ctrl+D adds / edits one at the cursor): click / Enter goes there.
 static void draw_bookmarks(Doc* d) {
     if (!ui_begin_panel(PANEL_BOOKMARKS)) return;
     const Session* s = d ? d->ses : nullptr;
@@ -572,32 +572,42 @@ static void draw_bookmarks(Doc* d) {
     if (!a) { ui_waiting_text(); ImGui::End(); return; }
     const Vec<UserRec>& bm = s->db.tables[UT_BOOKMARK];
     char keys[64];
-    ImGui::TextDisabled("%u bookmark%s    %s: add / remove at the cursor", bm.count, bm.count == 1 ? "" : "s",
+    ImGui::TextDisabled("%u bookmark%s    %s: add / edit at the cursor", bm.count, bm.count == 1 ? "" : "s",
                         cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)));
     ListNav* l = &d->lists[PANEL_BOOKMARKS];
-    if (ImGui::BeginTable("##bookmarks", 3, LIST_TABLE)) {
-        static const char* const cols[] = { "Address", "Name", "Description" };
-        const u8 w[] = { (u8)(addr_digits(s) + 1), 24, 0 };
-        table_setup(cols, w, 3, 2);
+    if (ImGui::BeginTable("##bookmarks2", 2, LIST_TABLE)) {
+        static const char* const cols[] = { "Address", "Note" };
+        const u8 addr_w = (u8)(addr_digits(s) + 1);
+        const u8 w[] = { addr_w < 24 ? (u8)24 : addr_w, 0 };
+        table_setup(cols, w, 2, 1);
         ImGui::PushFont(ui_mono(), 0.0f);
         ImGuiListClipper clip;
         list_begin(l, bm.count, &clip);
         char addr[24], name[256];
+        Rva remove_rva = RVA_NONE;
         while (clip.Step()) {
             for (int r = clip.DisplayStart; r < clip.DisplayEnd; ++r) {
                 const UserRec& b = bm.data[r];
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 snprintf(addr, sizeof(addr), "%0*llX", addr_digits(s), (unsigned long long)ui_va(b.rva));
-                const u32 ev = list_row(l, (u32)r, addr);
+                const char* n = db_name_at(&s->db, a, b.rva, name, sizeof(name));
+                const char* label = n && n[0] ? n : addr;
+                const u32 ev = list_row(l, (u32)r, label);
                 decomp_pool_hint_rva(s, b.rva, DCPRIO_CLICKABLE);
                 row_preview(b.rva);
+                ImGui::PushID(r);
+                if (ImGui::BeginPopupContextItem("##ctx")) {
+                    ImGui::PushFont(g_fonts.regular, 0.0f);
+                    if (ImGui::MenuItem("Edit note...")) edit_ui_open_popup(EP_BOOKMARK, b.rva);
+                    if (ImGui::MenuItem("Remove")) remove_rva = b.rva;
+                    ImGui::PopFont();
+                    ImGui::EndPopup();
+                }
+                ImGui::PopID();
                 if (ev & (RF_CLICK | RF_OPEN)) ui_navigate(b.rva);
                 const char* text = b.v0 ? db_str(&s->db, b.v0) : "";
                 if (ev & RF_COPY) ui_copy_text(addr);
-                ImGui::TableNextColumn();
-                const char* n = db_name_at(&s->db, a, b.rva, name, sizeof(name));
-                ImGui::TextUnformatted(n ? n : "");
                 ImGui::TableNextColumn();
                 ImGui::TextUnformatted(text ? text : "");
             }
@@ -605,6 +615,7 @@ static void draw_bookmarks(Doc* d) {
         list_end(l);
         ImGui::PopFont();
         ImGui::EndTable();
+        if (remove_rva != RVA_NONE) ui_run("bookmark 0x%llX --remove", (unsigned long long)ui_va(remove_rva));
     }
     ImGui::End();
 }

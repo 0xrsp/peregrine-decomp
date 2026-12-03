@@ -166,7 +166,7 @@ void listing_context_menu(Rva item) {
     ImGui::Separator();
     if (ImGui::MenuItem("Rename...", cmd_keys(CMD_RENAME, keys, sizeof(keys)))) edit_ui_command(CMD_RENAME);
     if (ImGui::MenuItem("Comment...", cmd_keys(CMD_COMMENT, keys, sizeof(keys)))) edit_ui_command(CMD_COMMENT);
-    if (ImGui::MenuItem("Bookmark", cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)))) edit_ui_command(CMD_BOOKMARK);
+    if (ImGui::MenuItem("Bookmark...", cmd_keys(CMD_BOOKMARK, keys, sizeof(keys)))) edit_ui_command(CMD_BOOKMARK);
     ImGui::Separator();
     if (ImGui::MenuItem("Assemble...", cmd_keys(CMD_ASSEMBLE, keys, sizeof(keys)), false, insn)) patch_ui_assemble();
     if (ImGui::MenuItem("NOP out", cmd_keys(CMD_PATCH_NOP, keys, sizeof(keys)), false, insn)) patch_ui_quick(QP_NOP);

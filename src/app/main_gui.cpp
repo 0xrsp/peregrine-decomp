@@ -309,14 +309,14 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // The saved placement, if it is still on a monitor; else a default size on the primary work area.
-static void initial_rect(RECT* r, bool* maximized) {
+static bool initial_rect(RECT* r, bool* maximized) {
     *maximized = false;
     if (g_settings.has_placement) {
         const RECT s = { g_settings.x, g_settings.y, g_settings.x + g_settings.w, g_settings.y + g_settings.h };
         if (MonitorFromRect(&s, MONITOR_DEFAULTTONULL)) {
             *r = s;
             *maximized = g_settings.maximized;
-            return;
+            return true;
         }
     }
     RECT work = {};
@@ -328,6 +328,7 @@ static void initial_rect(RECT* r, bool* maximized) {
     r->top = work.top + (work.bottom - work.top - h) / 2;
     r->right = r->left + w;
     r->bottom = r->top + h;
+    return false;
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
@@ -381,17 +382,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RegisterClassExW(&wc);
     RECT rect;
     bool maximized;
-    initial_rect(&rect, &maximized);
+    const bool use_placement = initial_rect(&rect, &maximized);
     s_hwnd = CreateWindowW(wc.lpszClassName, L"Peregrine", WS_OVERLAPPEDWINDOW, rect.left, rect.top, rect.right - rect.left,
                            rect.bottom - rect.top, nullptr, nullptr, inst, nullptr);
-    if (g_settings.has_placement) {         // workspace coordinates, as saved
-        WINDOWPLACEMENT wp = { sizeof(wp) };
-        GetWindowPlacement(s_hwnd, &wp);
-        wp.rcNormalPosition = rect;
-        wp.showCmd = SW_HIDE;
-        SetWindowPlacement(s_hwnd, &wp);
-    }
-    s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(s_hwnd);
     style_title_bar(s_hwnd);
     DragAcceptFiles(s_hwnd, TRUE);
     if (!create_device(s_hwnd)) {
@@ -400,9 +393,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     // A scripted run doesn't take the focus from the user (and ignores the real input, see wnd_proc).
     s_scripted = script_keys[0] != 0;
-    ShowWindow(s_hwnd, s_scripted ? SW_SHOWNOACTIVATE : maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    if (use_placement) {
+        // Apply the saved workspace rect and show in one call: an earlier SetWindowPlacement(..., SW_HIDE) enters
+        // win32k's first-ShowWindow path and consumes STARTF_USESHOWWINDOW / startup foreground activation, causing
+        // the later ShowWindow to open behind other windows.
+        WINDOWPLACEMENT wp = { sizeof(wp) };
+        GetWindowPlacement(s_hwnd, &wp);
+        wp.rcNormalPosition = rect;
+        wp.showCmd = s_scripted ? SW_SHOWNOACTIVATE : maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(s_hwnd, &wp);
+    } else {
+        ShowWindow(s_hwnd, s_scripted ? SW_SHOWNOACTIVATE : SW_SHOWDEFAULT);
+    }
+    if (!s_scripted && !IsIconic(s_hwnd)) SetForegroundWindow(s_hwnd);
     UpdateWindow(s_hwnd);
 
+    s_dpi_scale = ImGui_ImplWin32_GetDpiScaleForHwnd(s_hwnd);
+    s_dpi_changed = false;
     theme_apply_style(s_dpi_scale);
     ImGui_ImplWin32_Init(s_hwnd);
     ImGui_ImplDX11_Init(s_gfx.device, s_gfx.ctx);

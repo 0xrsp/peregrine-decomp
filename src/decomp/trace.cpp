@@ -93,7 +93,8 @@ static bool sum_equal(const FuncSummary* a, const FuncSummary* b) {
     return a->state == b->state && a->int_args == b->int_args && a->float_mask == b->float_mask && a->stack_args == b->stack_args &&
            a->ret_pop == b->ret_pop && a->ret == b->ret && a->noreturn == b->noreturn && a->variadic == b->variadic &&
            a->va_fixed == b->va_fixed && a->written == b->written && !memcmp(a->int_width, b->int_width, sizeof(a->int_width)) &&
-           !memcmp(a->stack_width, b->stack_width, sizeof(a->stack_width));
+           !memcmp(a->stack_width, b->stack_width, sizeof(a->stack_width)) &&
+           !memcmp(a->arg_extent, b->arg_extent, sizeof(a->arg_extent));
 }
 
 // ---- recording ----
@@ -438,7 +439,7 @@ void dc_memo_free_all(DcSumSpec* sp) {
 
 // ---- the PIR before the emitter ----
 
-static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 928, "PirFunc changed: copy the new fields in pir_copy");
+static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 944, "PirFunc changed: copy the new fields in pir_copy");
 
 // Copies the tables (keeping dst's buffers) and the scalars of `src`. The incremental optimizer state is not copied:
 // dst's is reset (the emitter doesn't optimize; a later pir_optimize starts from scratch).
@@ -448,6 +449,7 @@ static bool pir_copy(PirFunc* dst, const PirFunc* src) {
               vec_copy(&dst->vals, src->vals) && vec_copy(&dst->locs, src->locs) && vec_copy(&dst->ext, src->ext) &&
               vec_copy(&dst->names, src->names) && vec_copy(&dst->indirect, src->indirect) &&
               vec_copy(&dst->ind_targets, src->ind_targets) && vec_copy(&dst->escapes, src->escapes) &&
+              vec_copy(&dst->esc_objs, src->esc_objs) &&
               vec_copy(&dst->esc_ranges, src->esc_ranges) && vec_copy(&dst->end_addrs, src->end_addrs) &&
               vec_copy(&dst->pending, src->pending) && vec_copy(&dst->call_masks, src->call_masks) &&
               vec_copy(&dst->blk_wmask, src->blk_wmask);

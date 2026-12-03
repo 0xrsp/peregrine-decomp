@@ -419,7 +419,12 @@ Val written_value(const Scan* S, u32 j, u8 reg, u32 depth) {
                 const i32 sp = sp_at(S, j);
                 if (sp != SP_UNKNOWN) return Val{ V_FRAME, BASE_ENTRY_SP, (u64)(sp + o1.mem.disp.value) };
             }
-            return b != 0xFF && frame_base(S, b) ? Val{ V_FRAME, b, (u64)o1.mem.disp.value } : UNK;
+            if (b != 0xFF) {
+                if (frame_base(S, b)) return Val{ V_FRAME, b, (u64)o1.mem.disp.value };
+                const Val bv = reg_value(S, j, b, depth + 1);
+                if (bv.kind == V_FRAME) return Val{ V_FRAME, bv.x, (u64)((i64)bv.c + o1.mem.disp.value) };
+            }
+            return UNK;
         }
         case ZYDIS_MNEMONIC_XOR:
         case ZYDIS_MNEMONIC_SUB:
@@ -1186,22 +1191,32 @@ bool built_name(Scan* S, u32 ci, const Val& buf, char* out, u32 cap, u32 level) 
             if (++insns > MAX_STACK_INSNS) return false;
             if (!is_call(a->insns[j].flow)) continue;
             if (++S->path_calls > MAX_PATH_CALLS) return false;
+            auto match_buf = [&](const Val& v) -> i64 {
+                if (v.kind != V_FRAME || v.x != buf.x) return -1;
+                const i64 d = (i64)buf.c - (i64)v.c;
+                return d >= 0 && d <= 2 ? d : -1;
+            };
             Val arg[8];
-            u32 at = NONE;
+            u32 at = NONE, near_at = NONE;
             for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
                 ArgReg from;
                 arg[k] = call_arg(S, j, k, 0, &from);
                 if (arg[k].kind == V_UNK && from.at != NONE && !from.mem &&
                     (!S->x64 || k == 0 || arg_reg_written_before(S, j, from.reg)))
                     arg[k] = joined_val(S, from.at, from.reg);
-                if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
+                const i64 d = match_buf(arg[k]);
+                if (d == 0 && at == NONE) at = k;
+                else if (d > 0 && near_at == NONE) near_at = k;
             }
             if (!S->x64 && at == NONE) {                                // x86 __thiscall / __fastcall: dst in ecx / edx
                 for (u32 r = 1; r <= 2 && at == NONE; ++r) {
                     const Val rv = reg_value(S, j, (u8)r, 0);
-                    if (rv.kind == V_FRAME && rv.x == buf.x && rv.c == buf.c) at = 8 + r;
+                    const i64 d = match_buf(rv);
+                    if (d == 0) at = 8 + r;
+                    else if (d > 0 && near_at == NONE) near_at = 8 + r;
                 }
             }
+            if (at == NONE) at = near_at;
             if (at == NONE) continue;
             auto try_arg = [&](const Val& v, u32 f2, bool allow_fmt) -> bool {
                 char s[MAX_NAME];
@@ -1297,11 +1312,16 @@ Val built_arg(Scan* S, u32 ci, const Val& buf, u32 level) {
             if (!is_call(a->insns[j].flow)) continue;
             if (++S->path_calls > MAX_PATH_CALLS) return UNK;
             Val arg[6];
-            u32 at = NONE;
+            u32 at = NONE, near_at = NONE;
             for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
                 arg[k] = call_arg(S, j, k);
-                if (at == NONE && arg[k].kind == V_FRAME && arg[k].x == buf.x && arg[k].c == buf.c) at = k;
+                if (arg[k].kind == V_FRAME && arg[k].x == buf.x) {
+                    const i64 d = (i64)buf.c - (i64)arg[k].c;
+                    if (d == 0 && at == NONE) at = k;
+                    else if (d >= 1 && d <= 2 && near_at == NONE) near_at = k;
+                }
             }
+            if (at == NONE) at = near_at;
             if (at == NONE) continue;
             for (u32 k = 0; k < ARRAY_COUNT(arg); ++k) {
                 if (k == at) continue;
@@ -1716,6 +1736,8 @@ struct Sources {                        // what a register can hold: one address
     u32 nvals, cap;
     bool saw_add2;                      // saw `add reg, 2` along a path (e.g. Crashpad "::" prefix skip)
     bool prefer_first;                  // cmovz puts the flag==0 default value in the first source
+    bool saw_frame_call;                // slot_sources on a frame slot walked past an unknown call
+    bool stop_on_frame_arg;             // stop frame slot_sources at a call taking an enclosing V_FRAME arg
 };
 
 void add_source(const Scan* S, Sources* r, const Val& v) {
@@ -1759,6 +1781,24 @@ bool is_trap_block(const Analysis* a, u32 blk) {
     return m == ZYDIS_MNEMONIC_INT3 || m == ZYDIS_MNEMONIC_UD2;
 }
 
+// True when the call at `j` passes the address of an enclosing stack object `[base + base_off]` covering `[base + disp]`
+// (within 32 bytes, e.g. `&std::wstring` or `&std::optional<std::wstring>` covering its `+16` long data pointer).
+bool call_takes_enclosing_frame(const Scan* S, u32 j, u8 base, i64 disp) {
+    auto covers = [&](const Val& v) {
+        if (v.kind != V_FRAME || v.x != base) return false;
+        const i64 off = disp - (i64)v.c;
+        return off >= 0 && off <= 32;
+    };
+    const u32 n = S->x64 ? 4u : 3u;
+    for (u32 k = 0; k < n; ++k)
+        if (covers(call_arg(S, j, k, MAX_DEPTH - 1))) return true;
+    if (!S->x64) {                                                      // x86 __thiscall / __fastcall: dst in ecx / edx
+        for (u8 r = 1; r <= 2; ++r)
+            if (covers(reg_value(S, j, r, MAX_DEPTH - 1))) return true;
+    }
+    return false;
+}
+
 void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r);
 
 // All definitions of the memory slot `[base + disp]` reaching instruction `ii`, across predecessors.
@@ -1797,6 +1837,14 @@ void slot_sources(const Scan* S, u32 ii, u8 base, i64 disp, u32 depth, Sources* 
                     else add_source(S, r, call_arg(S, j, sa, depth + 1));
                     found = true;
                     continue;
+                }
+                if (is_frame && r->vals) {
+                    if (r->stop_on_frame_arg && call_takes_enclosing_frame(S, j, base, disp)) {
+                        add_source(S, r, Val{ V_DEREF_FRAME, base, (u64)disp });
+                        found = true;
+                        continue;
+                    }
+                    r->saw_frame_call = true;
                 }
                 if (base < 16 && (caller_saved(S) & (1u << base))) { r->bad = true; break; }
                 continue;
@@ -2011,17 +2059,27 @@ void sources(const Scan* S, u32 ii, u8 reg, u32 depth, Sources* r) {
     }
 }
 
-// Collapse collected source values into one value (ignoring null paths). Collapses libc++ SSO pairs
-// `{ V_FRAME(b, off), V_DEREF_FRAME(b, off) }` -> `V_FRAME(b, off)` and `{ V_ARG(k), V_ARG_FIELD(k, 0) }` -> `V_ARG(k)`.
-Val collapse_joined_vals(const Sources& r, const Val* vals) {
+// Collapse collected source values into one value (ignoring null paths). Collapses MSVC STL and libc++ SSO pairs:
+// `{ V_FRAME(b, short_off), V_DEREF_FRAME(b, long_off) }` -> `V_FRAME(b, obj_off)` (diff 0 for MSVC, 14/15 on x64
+// or 6/7 on x86 for libc++ wstring/string) and `{ V_ARG(k), V_ARG_FIELD(k, 0 | long_off) }` -> `V_ARG(k)`.
+Val collapse_joined_vals(const Sources& r, const Val* vals, bool x64) {
     if (r.bad || !r.nvals) return UNK;
     if (r.nvals == 1) return vals[0].kind == V_DEREF_FRAME ? UNK : vals[0];
     if (r.nvals == 2) {
         const Val &a = vals[0], &b = vals[1];
-        if (a.kind == V_FRAME && b.kind == V_DEREF_FRAME && a.x == b.x && a.c == b.c) return a;
-        if (b.kind == V_FRAME && a.kind == V_DEREF_FRAME && a.x == b.x && a.c == b.c) return b;
-        if (a.kind == V_ARG && b.kind == V_ARG_FIELD && a.x == b.x && b.c == 0) return a;
-        if (b.kind == V_ARG && a.kind == V_ARG_FIELD && a.x == b.x && a.c == 0) return b;
+        const i64 long_off = x64 ? 16 : 8;
+        auto sso_frame = [&](const Val& f, const Val& d) -> Val {
+            if (f.kind != V_FRAME || d.kind != V_DEREF_FRAME || f.x != d.x) return UNK;
+            const i64 diff = (i64)d.c - (i64)f.c;
+            if (diff == 0) return f;                                    // MSVC STL SSO: short and long ptr both at +0
+            if (diff == long_off - 2) return Val{ V_FRAME, f.x, (u64)((i64)f.c - 2) };  // libc++ std::wstring (+2 vs +16/+8)
+            if (diff == long_off - 1) return Val{ V_FRAME, f.x, (u64)((i64)f.c - 1) };  // libc++ std::string  (+1 vs +16/+8)
+            return UNK;
+        };
+        if (const Val v = sso_frame(a, b); v.kind != V_UNK) return v;
+        if (const Val v = sso_frame(b, a); v.kind != V_UNK) return v;
+        if (a.kind == V_ARG && b.kind == V_ARG_FIELD && a.x == b.x && (b.c == 0 || (i64)b.c == long_off)) return a;
+        if (b.kind == V_ARG && a.kind == V_ARG_FIELD && a.x == b.x && (a.c == 0 || (i64)a.c == long_off)) return b;
     }
     return UNK;
 }
@@ -2031,9 +2089,16 @@ Val joined_val(const Scan* S, u32 ii, u8 reg, bool* saw_add2, u32 max_insns) {
     Val vals[16];
     Sources r = { RVA_NONE, false, max_insns, vals, 0, ARRAY_COUNT(vals), false };
     sources(S, ii, reg, 0, &r);
-    if (r.bad || !r.nvals) return UNK;
+    Val v = collapse_joined_vals(r, vals, S->x64);
+    if (v.kind == V_UNK && r.saw_frame_call) {
+        Sources r2 = { RVA_NONE, false, max_insns, vals, 0, ARRAY_COUNT(vals), false, false, false, true };
+        sources(S, ii, reg, 0, &r2);
+        v = collapse_joined_vals(r2, vals, S->x64);
+        if (v.kind != V_UNK) r = r2;
+    }
+    if (v.kind == V_UNK) return UNK;
     if (saw_add2) *saw_add2 = r.saw_add2;
-    return collapse_joined_vals(r, vals);
+    return v;
 }
 
 Val joined_arg_val(const Scan* S, const ArgReg& from, bool* saw_add2) {
@@ -2042,7 +2107,13 @@ Val joined_arg_val(const Scan* S, const ArgReg& from, bool* saw_add2) {
     Val vals[16];
     Sources r = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false };
     slot_sources(S, from.at, from.reg, from.disp, 0, &r);
-    return collapse_joined_vals(r, vals);
+    Val v = collapse_joined_vals(r, vals, S->x64);
+    if (v.kind == V_UNK && r.saw_frame_call) {
+        Sources r2 = { RVA_NONE, false, MAX_SOURCES * 2, vals, 0, ARRAY_COUNT(vals), false, false, false, true };
+        slot_sources(S, from.at, from.reg, from.disp, 0, &r2);
+        v = collapse_joined_vals(r2, vals, S->x64);
+    }
+    return v;
 }
 
 // Constant library string reaching `[base + disp]` across a `cmov` or join: accepts one string, or two constant

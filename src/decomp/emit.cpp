@@ -84,6 +84,11 @@ struct VarNameSlot {
     u32 hash;
     u32 var;                        // index into OutState.vars, NONE = empty
 };
+
+struct StackSpan {
+    i64 lo, hi;                     // half-open frame byte range [lo, hi)
+    u32 var;                        // index into OutState.vars
+};
 }  // namespace
 
 struct OutState {
@@ -96,7 +101,7 @@ struct OutState {
     u32 nvals;
     Vec<u32> live;                  // ops that count (live_op), in id order
     Vec<u32> inputs;                // used SSA values without a definition (assign_vars)
-    Vec<i32> slots;                 // frame offsets of the stack variables, sorted (tree_vars)
+    Vec<StackSpan> slots;           // frame byte spans of stack variables, sorted (tree_vars)
     Vec<u32> es_size, es_ause;      // elem_types scratch
     Vec<u8> es_bad, es_uns, es_isf;
     Vec<u8> has_stmts;              // per block: block_has_statements, 0xFF = not known yet
@@ -2316,15 +2321,34 @@ static bool is_end_addr(const PirFunc* f, i64 off) {
     return false;
 }
 
+// Exact escaped stack variable at `off`, or NONE.
+static u32 find_esc_exact(const OutState* O, i64 off) {
+    for (u32 i = 0; i < O->vars.count; ++i)
+        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return i;
+    return NONE;
+}
+
+// Innermost escaped stack variable strictly enclosing `off` (`ev.off < off < ev.off + ev.size`), or NONE.
+static u32 find_esc_enclosing(const OutState* O, i64 off) {
+    const u32 z = sp_zone_of(off);
+    u32 best = NONE;
+    for (u32 i = 0; i < O->vars.count; ++i) {
+        const OutVar& ev = O->vars.data[i];
+        if (ev.kind != VK_ESC || !ev.size || sp_zone_of(ev.off) != z) continue;
+        if ((i64)ev.off < off && off < (i64)ev.off + (i64)ev.size &&
+            (best == NONE || ev.off > O->vars.data[best].off))
+            best = i;
+    }
+    return best;
+}
+
 // A stack address constant printed as `&v` of a variable wider than a byte (const_tok): adding a byte offset to it
-// needs a (char *) cast. Arrays print as their (char) name and need none.
+// needs a (char *) cast. Arrays and interior offsets print as char * and need none.
 static bool wide_stack_addr(OutState* O, u32 v) {
     const PirFunc* f = O->f;
     if (v == NONE || !pir_is_stack_const(f, v)) return false;
-    const i64 off = (i64)f->vals.data[v].c;
-    for (u32 i = 0; i < O->vars.count; ++i)
-        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return !O->vars.data[i].arr && O->vars.data[i].size > 1;
-    return false;
+    const u32 exact = find_esc_exact(O, (i64)f->vals.data[v].c);
+    return exact != NONE && !O->vars.data[exact].arr && O->vars.data[exact].size > 1;
 }
 
 // as_size: print the constant at that (smaller) width, the low bytes in the signedness `want` asks for (a constant
@@ -2339,12 +2363,12 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
     if (x.vf & VF_STACK) {
         const i64 off = (i64)x.c;
         // address of an escaped stack variable
-        for (u32 i = 0; i < O->vars.count; ++i)
-            if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) {
-                if (!O->vars.data[i].arr) tok(O, DTK_PUNCT, "&");     // arrays decay to char *
-                tok(O, DTK_VAR, var_name(O, i), i);
-                return;
-            }
+        const u32 exact = find_esc_exact(O, off);
+        if (exact != NONE) {
+            if (!O->vars.data[exact].arr) tok(O, DTK_PUNCT, "&");     // arrays decay to char *
+            tok(O, DTK_VAR, var_name(O, exact), exact);
+            return;
+        }
         // one past the escaped array below (collect_escaped): `&a[n]`
         u32 below = NONE;
         for (u32 i = 0; i < O->vars.count && is_end_addr(O->f, off); ++i)
@@ -2357,6 +2381,28 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tok(O, DTK_PUNCT, "[");
             tokf(O, DTK_NUMBER, NONE, "%lld", (long long)(off - O->vars.data[below].off));
             tok(O, DTK_PUNCT, "]");
+            return;
+        }
+        // interior offset inside an enclosing escaped stack variable: `&a[delta]` or `((char *)&v + delta)`
+        const u32 enc = find_esc_enclosing(O, off);
+        if (enc != NONE) {
+            const OutVar& ev = O->vars.data[enc];
+            const i64 delta = off - ev.off;
+            if (ev.arr) {
+                tok(O, DTK_PUNCT, "&");
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                tok(O, DTK_PUNCT, "[");
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, "]");
+            } else {
+                tok(O, DTK_PUNCT, "((");
+                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_PUNCT, " *)&");
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, ")");
+            }
             return;
         }
         // inside a bytecode variable whose address is taken (collect_escaped): ((char *)&x + n)
@@ -2477,10 +2523,8 @@ static bool value_float(OutState* O, u32 v);
 static u32 esc_store_var(OutState* O, u32 addr, u32 size) {
     const PirFunc* f = O->f;
     if (!pir_is_stack_const(f, addr)) return NONE;
-    const i64 off = (i64)f->vals.data[addr].c;
-    for (u32 i = 0; i < O->vars.count; ++i)
-        if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == off) return O->vars.data[i].size == size && !O->vars.data[i].arr ? i : NONE;
-    return NONE;
+    const u32 exact = find_esc_exact(O, (i64)f->vals.data[addr].c);
+    return exact != NONE && O->vars.data[exact].size == size && !O->vars.data[exact].arr ? exact : NONE;
 }
 
 static void store_value(OutState* O, u32 v, u32 size, u32 addr = NONE) {
@@ -2628,9 +2672,8 @@ static bool index_expr(OutState* O, u32 addr, u32 size) {
     u32 var = plain_var(O, base);
     bool arr = false;
     if (var == NONE && pir_is_stack_const(f, base) && size == 1) {
-        for (u32 i = 0; i < O->vars.count && var == NONE; ++i)
-            if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].arr && O->vars.data[i].off == (i64)f->vals.data[base].c) var = i;
-        arr = var != NONE;
+        const u32 exact = find_esc_exact(O, (i64)f->vals.data[base].c);
+        if (exact != NONE && O->vars.data[exact].arr) { var = exact; arr = true; }
     }
     // table[i]: a table in the image indexed by a value (`i * size + &table`); unnamed tables by their access size
     // (`dword_140036EA0[i]`, like a direct access to an unnamed global)
@@ -2840,15 +2883,60 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
     if (index_expr(O, addr, size)) return;
     if (pir_is_stack_const(f, addr)) {
         const i64 off = (i64)f->vals.data[addr].c;
-        for (u32 i = 0; i < O->vars.count; ++i) {
-            const OutVar& ov = O->vars.data[i];
-            if (ov.kind != VK_ESC || ov.off != off) continue;
-            if (ov.size == size && !ov.arr) { tok(O, DTK_VAR, var_name(O, i), i); return; }
+        const u32 exact = find_esc_exact(O, off);
+        if (exact != NONE) {
+            const OutVar& ov = O->vars.data[exact];
+            if (ov.size == size && !ov.arr) { tok(O, DTK_VAR, var_name(O, exact), exact); return; }
+            const bool ptr_ty = as_ty && as_ty[0] && as_ty[strlen(as_ty) - 1] == '*';
             tok(O, DTK_PUNCT, "*");
             tok(O, DTK_PUNCT, "(");
-            type_tok(O, size, isf, uns);
-            tok(O, DTK_PUNCT, " *)&");
-            tok(O, DTK_VAR, var_name(O, i), i);
+            if (as_ty) tok(O, DTK_TYPE, as_ty);
+            else type_tok(O, size, isf, uns);
+            tok(O, DTK_PUNCT, ptr_ty ? "*)&" : " *)&");
+            tok(O, DTK_VAR, var_name(O, exact), exact);
+            return;
+        }
+        const u32 enc = find_esc_enclosing(O, off);
+        if (enc != NONE) {
+            const OutVar& ev = O->vars.data[enc];
+            const i64 delta = off - ev.off;
+            if (ev.arr && size == 1 && !isf && !uns && !as_ty) {
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                tok(O, DTK_PUNCT, "[");
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, "]");
+                return;
+            }
+            if (!ev.arr && size == 1 && !isf && !uns && !as_ty) {
+                tok(O, DTK_PUNCT, "*((");
+                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_PUNCT, " *)&");
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
+            const bool ptr_ty = as_ty && as_ty[0] && as_ty[strlen(as_ty) - 1] == '*';
+            tok(O, DTK_PUNCT, "*");
+            tok(O, DTK_PUNCT, "(");
+            if (as_ty) tok(O, DTK_TYPE, as_ty);
+            else type_tok(O, size, isf, uns);
+            if (ev.arr) {
+                tok(O, DTK_PUNCT, ptr_ty ? "*)(" : " *)(");
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, ")");
+            } else {
+                tok(O, DTK_PUNCT, ptr_ty ? "*)((" : " *)((");
+                tok(O, DTK_TYPE, "char");
+                tok(O, DTK_PUNCT, " *)&");
+                tok(O, DTK_VAR, var_name(O, enc), enc);
+                sp(O); tok(O, DTK_PUNCT, "+"); sp(O);
+                tokf(O, DTK_NUMBER, NONE, "%lld", (long long)delta);
+                tok(O, DTK_PUNCT, ")");
+            }
             return;
         }
     }
@@ -3391,8 +3479,8 @@ static void vm_field(OutState* O, const PirOp& op, u32 obj);
 static void vm_receiver(OutState* O, u32 v) {
     PirFunc* f = O->f;
     if (pir_is_stack_const(f, v)) {
-        for (u32 i = 0; i < O->vars.count; ++i)
-            if (O->vars.data[i].kind == VK_ESC && O->vars.data[i].off == (i64)f->vals.data[v].c) { tok(O, DTK_VAR, var_name(O, i), i); return; }
+        const u32 exact = find_esc_exact(O, (i64)f->vals.data[v].c);
+        if (exact != NONE) { tok(O, DTK_VAR, var_name(O, exact), exact); return; }
     }
     if (is_ssa(O, v) && O->inl.data[v]) {
         const PirOp* d = pir_def(f, v);
@@ -4973,10 +5061,12 @@ static void terminator(OutState* O, u32 b, u32 next) {
     }
 }
 
-// Escaped stack variables (accessed through memory): one per accessed / address-taken offset.
+// Escaped stack variables (accessed through memory): one per accessed / address-taken offset,
+// coalescing interior offsets into enclosing PirEscObj or real escaped stack variables.
 static void collect_escaped(OutState* O) {
     PirFunc* f = O->f;
-    struct Acc { i32 off; u32 size; u32 load_dst; };
+    enum : u8 { EA_LOAD = 1, EA_STORE = 2, EA_NONZERO = 4, EA_ADDR = 8 };
+    struct Acc { i32 off; u32 size; u32 load_dst; u8 flags; };
     Vec<Acc> acc = {};
     const PirOp* ops = f->ops.data;
     const PirVal* vals = f->vals.data;
@@ -4991,16 +5081,66 @@ static void collect_escaped(OutState* O) {
             if (off < -0x1000000 || off > 0x1000000) continue;
             u32 size = 0;
             u32 ldst = NONE;
+            u8 flags = 0;
             if (op.kind == P_LOAD && k == 0) {
                 size = op.size;
                 if (op.dst != NONE && op.dst < O->nvals) ldst = op.dst;
+                flags = EA_LOAD;
             } else if (op.kind == P_STORE && k == 0) {
                 size = vsz(O, s[1]);
+                flags = EA_STORE;
+                if (!(pir_is_int(f, s[1]) && vals[s[1]].c == 0)) flags |= EA_NONZERO;
+            } else {
+                flags = EA_ADDR;
             }
-            vec_push(&acc, Acc{ (i32)off, size, ldst });
+            vec_push(&acc, Acc{ (i32)off, size, ldst, flags });
         }
     }
     if (!acc.count) return;
+    // Debug-info / user-renamed stack slots: never swallowed into an earlier escaped variable.
+    DebugVar dv[64];
+    u32 ndv = O->no_names ? 0 : decomp_debug_vars(O->dc, f->an->funcs[f->func].start, dv, 64);
+    if (ndv > 64) ndv = 64;
+    auto has_named_var = [&](i32 off) -> bool {
+        for (u32 k = 0; k < ndv; ++k)
+            if ((dv[k].flags & DV_STACK) && dv[k].frame_off == off && dv[k].name && dv[k].name[0]) return true;
+        if (O->dc->opt.var_name) {
+            char key[24];
+            sfmt(key, sizeof(key), "s%d", off);
+            const char* u = O->dc->opt.var_name(O->dc->opt.user, f->an->funcs[f->func].start, key);
+            if (u && u[0]) return true;
+        }
+        return false;
+    };
+    auto find_esc_obj = [&](i32 off) -> const PirEscObj* {
+        if (f->vm || !f->esc_objs.count) return nullptr;
+        const u32 z = sp_zone_of(off);
+        for (u32 k = 0; k < f->esc_objs.count; ++k) {
+            const PirEscObj& o = f->esc_objs.data[k];
+            if (!o.size || sp_zone_of(o.off) != z) continue;
+            if (o.off <= off && (i64)off < (i64)o.off + (i64)o.size) return &o;
+        }
+        return nullptr;
+    };
+    // Ensure each active PirEscObj's base offset is present when only unnamed interior offsets were touched.
+    if (!f->vm && f->esc_objs.count) {
+        const u32 n0 = acc.count;
+        for (u32 k = 0; k < f->esc_objs.count; ++k) {
+            const PirEscObj& o = f->esc_objs.data[k];
+            if (!o.size) continue;
+            const u32 oz = sp_zone_of(o.off);
+            bool has_start = false, has_unnamed_interior = false;
+            for (u32 a = 0; a < n0; ++a) {
+                const i32 aoff = acc.data[a].off;
+                if (sp_zone_of(aoff) != oz) continue;
+                if (aoff == o.off) { has_start = true; break; }
+                if (o.off < aoff && (i64)aoff < (i64)o.off + (i64)o.size && !has_named_var(aoff))
+                    has_unnamed_interior = true;
+            }
+            if (!has_start && has_unnamed_interior)
+                vec_push(&acc, Acc{ o.off, 0, NONE, 0 });
+        }
+    }
     // sort by offset (insertion sort; small)
     for (u32 i = 1; i < acc.count; ++i) {
         const Acc x = acc.data[i];
@@ -5008,14 +5148,34 @@ static void collect_escaped(OutState* O) {
         while (j && acc.data[j - 1].off > x.off) { acc.data[j] = acc.data[j - 1]; --j; }
         acc.data[j] = x;
     }
+    u32 prev_var = NONE;
+    i32 prev_off = 0;
+    u32 prev_size = 0;
+    u32 prev_cross_size = 0;
+    bool prev_real = false;
     for (u32 i = 0; i < acc.count;) {
         const i32 off = acc.data[i].off;
-        u32 size = 0;
+        u32 direct_size = 0;
+        u32 cross_size = 0;
+        bool had_addr = false;
         u32 j = i;
-        while (j < acc.count && acc.data[j].off == off) { if (acc.data[j].size > size) size = acc.data[j].size; ++j; }
+        while (j < acc.count && acc.data[j].off == off) {
+            const Acc& a = acc.data[j];
+            if (a.size > direct_size) direct_size = a.size;
+            if ((a.flags & (EA_LOAD | EA_NONZERO)) && a.size > cross_size) cross_size = a.size;
+            if (a.flags & EA_ADDR) had_addr = true;
+            ++j;
+        }
+        const PirEscObj* obj = find_esc_obj(off);
+        const bool at_obj_start = obj && obj->off == off;
+        // Interior of a known escaped stack object (PirEscObj): suppressed unless named by debug info / user.
+        if (obj && !at_obj_start && !has_named_var(off)) {
+            i = j;
+            continue;
+        }
         // only the address of a register save slot: the end of the array below it (const_tok prints `&a[n]`)
-        if (!size && O->vars.count && O->vars.data[O->vars.count - 1].kind == VK_ESC && O->vars.data[O->vars.count - 1].arr &&
-            is_end_addr(f, off)) {
+        if (!direct_size && !at_obj_start && O->vars.count && O->vars.data[O->vars.count - 1].kind == VK_ESC &&
+            O->vars.data[O->vars.count - 1].arr && is_end_addr(f, off)) {
             i = j;
             continue;
         }
@@ -5026,6 +5186,25 @@ static void collect_escaped(OutState* O) {
             for (u32 k = 0; k < O->vars.count && !has_base; ++k) has_base = O->vars.data[k].kind == VK_ESC && O->vars.data[k].off == base;
             if (has_base) { i = j; continue; }
         }
+        // Intraprocedural containment (even without f->esc_objs): suppress interior offsets inside the
+        // previous real VK_ESC variable (from a direct load/store, not a guessed address-only array).
+        if (!f->vm && !at_obj_start && prev_var != NONE && prev_real && sp_zone_of(off) == sp_zone_of(prev_off) &&
+            prev_off < off && (i64)off < (i64)prev_off + (i64)prev_size && !has_named_var(off)) {
+            const u32 delta = (u32)(off - prev_off);
+            const bool zero_only = prev_size >= 8 && prev_cross_size <= delta;
+            // Guardrail: a 16B/8B zeroing store (`movaps [p], xmm0` / `mov qword [p], 0`) may initialize
+            // adjacent independent locals; keep aligned full-width or address-taken half-slots separate.
+            const bool split_half = zero_only &&
+                ((prev_size == 16 && (delta % 8 == 0) && (had_addr || direct_size == 8)) ||
+                 (prev_size == 16 && (delta % 4 == 0) && had_addr && direct_size == 4) ||
+                 (prev_size == 8 && delta == 4 && (had_addr || direct_size == 4)));
+            if (!split_half &&
+                (direct_size == 0 || (i64)off + (i64)direct_size <= (i64)prev_off + (i64)prev_size)) {
+                i = j;
+                continue;
+            }
+        }
+        u32 size = direct_size;
         char nb[48];
         stack_slot_name(nb, sizeof(nb), off, 1);
         // bytecode: a variable whose address is taken (PirVmInfo.esc_stride): its own name and type
@@ -5039,7 +5218,25 @@ static void collect_escaped(OutState* O) {
             if (vmk >= 0 && !size) size = f->ptr;
         }
         bool arr = false;
-        if (!size) {
+        if (at_obj_start) {
+            size = direct_size > obj->size ? direct_size : obj->size;
+            bool has_interior = false;
+            const u32 oz = sp_zone_of(off);
+            for (u32 k = j; k < acc.count; ++k) {
+                const i32 koff = acc.data[k].off;
+                if (sp_zone_of(koff) != oz) continue;
+                if ((i64)koff >= (i64)obj->off + (i64)obj->size) break;
+                if (!has_named_var(koff)) { has_interior = true; break; }
+            }
+            if (!direct_size && !has_interior) {
+                // Address-only buffer (e.g. char buf[64] passed to snprintf/strlen): obj->size is only a lower
+                // bound on accessed bytes, so keep the stack gap to the next access when wider.
+                const i32 next = j < acc.count ? acc.data[j].off : (off < 0 ? 0 : off + (i32)f->ptr);
+                const u32 gap = (u32)(next - off);
+                if (gap > size && gap <= 0x10000) size = gap;
+            }
+            if (!direct_size || has_interior) arr = true;
+        } else if (!size) {
             const i32 next = j < acc.count ? acc.data[j].off : (off < 0 ? 0 : off + (i32)f->ptr);
             size = (u32)(next - off);
             if (size == 0 || size > 0x10000) size = f->ptr;
@@ -5062,6 +5259,11 @@ static void collect_escaped(OutState* O) {
             const char* ty = f->vm->types ? f->vm->types[vmk] : nullptr;
             if (ty && ty[0] && strlen(ty) < 39) O->vars.data[var].tytext = add_name(O, ty);
         }
+        prev_var = var;
+        prev_off = off;
+        prev_size = (at_obj_start && !direct_size) ? obj->size : size;
+        prev_cross_size = cross_size;
+        prev_real = direct_size > 0 || at_obj_start;
         i = j;
     }
     vec_free(&acc);
@@ -5130,20 +5332,40 @@ static void header_toks(OutState* O) {
     tok(O, DTK_PUNCT, ")");
 }
 
-static int cmp_i32(const void* a, const void* b) {
-    const i32 x = *(const i32*)a, y = *(const i32*)b;
-    return x < y ? -1 : x > y;
+static int cmp_stack_span(const void* a, const void* b) {
+    const StackSpan* x = (const StackSpan*)a;
+    const StackSpan* y = (const StackSpan*)b;
+    if (x->lo != y->lo) return x->lo < y->lo ? -1 : 1;
+    return x->hi < y->hi ? -1 : x->hi > y->hi;
 }
 
-// Two or more stack variables (VK_STACK / VK_ESC) at frame offset `off` (O->slots: their offsets, sorted).
-static bool shared_slot(const OutState* O, i32 off) {
-    u32 lo = 0, hi = O->slots.count;
-    while (lo < hi) {
-        const u32 m = (lo + hi) / 2;
-        if (O->slots.data[m] < off) lo = m + 1;
-        else hi = m;
+// Marks CVF_SLOT on every stack variable (VK_STACK / VK_ESC) whose frame byte range overlaps another's.
+static void mark_shared_slots(OutState* O) {
+    O->slots.count = 0;
+    for (u32 i = 0; i < O->vars.count; ++i) {
+        const OutVar& v = O->vars.data[i];
+        if (v.kind != VK_STACK && v.kind != VK_ESC) continue;
+        const i64 lo = (i64)v.off;
+        const i64 hi = lo + (v.size ? (i64)v.size : 1);
+        vec_push(&O->slots, StackSpan{ lo, hi, i });
     }
-    return lo + 1 < O->slots.count && O->slots.data[lo] == off && O->slots.data[lo + 1] == off;
+    if (O->slots.count <= 1) return;
+    qsort(O->slots.data, O->slots.count, sizeof(StackSpan), cmp_stack_span);
+    CTree* T = &O->T;
+    u32 max_idx = 0;
+    i64 max_hi = O->slots.data[0].hi;
+    for (u32 i = 1; i < O->slots.count; ++i) {
+        const StackSpan& cur = O->slots.data[i];
+        if (cur.lo < max_hi && sp_zone_of(cur.lo) == sp_zone_of(O->slots.data[max_idx].lo)) {
+            if (cur.var < T->vars.count) T->vars.data[cur.var].flags |= CVF_SLOT;
+            const u32 mv = O->slots.data[max_idx].var;
+            if (mv < T->vars.count) T->vars.data[mv].flags |= CVF_SLOT;
+        }
+        if (cur.hi > max_hi || sp_zone_of(cur.lo) != sp_zone_of(O->slots.data[max_idx].lo)) {
+            max_hi = cur.hi;
+            max_idx = i;
+        }
+    }
 }
 
 // Declaration pieces of every variable for the tree (type, name, array suffix, stack comment) and the blocks where
@@ -5153,10 +5375,6 @@ static void tree_vars(OutState* O) {
     PirFunc* f = O->f;
     T->vars.count = 0;
     T->phi_blocks.count = 0;
-    O->slots.count = 0;
-    for (u32 i = 0; i < O->vars.count; ++i)
-        if (O->vars.data[i].kind == VK_STACK || O->vars.data[i].kind == VK_ESC) vec_push(&O->slots, O->vars.data[i].off);
-    if (O->slots.count > 1) qsort(O->slots.data, O->slots.count, sizeof(i32), cmp_i32);
     for (u32 i = 0; i < O->vars.count; ++i) {
         const OutVar& v = O->vars.data[i];
         CVar* cv = vec_push(&T->vars);
@@ -5165,7 +5383,6 @@ static void tree_vars(OutState* O) {
         cv->suffix = cv->cmt = NONE;
         cv->flags = v.kind == VK_PARAM ? CVF_PARAM : (v.kind == VK_ESC || v.arr) ? CVF_TOP : 0;
         if (v.predecl) cv->flags |= CVF_PREDECL;
-        if ((v.kind == VK_STACK || v.kind == VK_ESC) && shared_slot(O, v.off)) cv->flags |= CVF_SLOT;
         u32 m = ct_mark(T);
         if (v.arr) tok(O, DTK_TYPE, "char");
         else var_type_tok(O, i);
@@ -5187,6 +5404,7 @@ static void tree_vars(OutState* O) {
             T->vars.data[i].cmt = ct_run(T, m);
         }
     }
+    mark_shared_slots(O);
     for (u32 li = 0; li < O->live.count; ++li) {
         const PirOp& op = f->ops.data[O->live.data[li]];
         if (op.kind != P_INTRIN || !is_cpuid(O, op.dst)) continue;

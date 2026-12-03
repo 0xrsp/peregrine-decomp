@@ -2010,6 +2010,35 @@ u32 pir_find_escapes(PirFunc* f) {
     const PirVal* vals = f->vals.data;
     const u32 nvals = f->vals.count;
     const u32* ext = f->ext.data;
+    auto record_esc_obj = [&](u32 sv, u32 obj_sz) {
+        if (!obj_sz || sv >= nvals || !pir_is_stack_const(f, sv)) return;
+        const i64 off = (i64)vals[sv].c;
+        if (off < -0x1000000 || off > 0x1000000) return;
+        if (off >= 0 && off < (i64)f->ptr) return;
+        const i32 o32 = (i32)off;
+        for (u32 e = 0; e < f->end_addrs.count; ++e)
+            if (f->end_addrs.data[e] == o32) return;
+        u32 sz = obj_sz;
+        if (off < 0) {
+            const u32 z = sp_zone_of(off);
+            const i64 lim = z ? sp_zone_base(z) + SP_ZONE_GAP / 2 : 0;
+            if (off >= lim) return;
+            if ((i64)sz > lim - off) sz = (u32)(lim - off);
+        } else if (off + (i64)sz > 0x1000000) {
+            sz = (u32)(0x1000000 - off);
+        }
+        if (!sz) return;
+        for (u32 e = 0; e < f->esc_objs.count; ++e) {
+            PirEscObj& cur = f->esc_objs.data[e];
+            if (cur.off <= o32 && (i64)o32 + (i64)sz <= (i64)cur.off + (i64)cur.size) return;
+            if (cur.off == o32) {
+                if (sz > cur.size) { cur.size = sz; ++added; }
+                return;
+            }
+        }
+        vec_push(&f->esc_objs, PirEscObj{ o32, sz });
+        ++added;
+    };
     for (u32 i = 0; i < nops; ++i) {
         const PirOp* op = &ops[i];
         if (op->flags & OPF_DEAD) continue;
@@ -2029,6 +2058,44 @@ u32 pir_find_escapes(PirFunc* f) {
             if (known) continue;
             vec_push(&f->escapes, (i32)off);
             ++added;
+        }
+        if (op->kind != P_CALL || !f->dc || f->vm || !f->cc || nsrc < 2 || !pir_is_int(f, s[0])) continue;
+        const Rva target = image_rva(&f->prog->img, cv(f, s[0]));
+        const u32 fn = target != RVA_NONE ? an_func_at(f->an, target) : NONE;
+        const FuncSummary* sum = fn != NONE ? decomp_summary(f->dc, fn) : nullptr;
+        if (!sum || sum->state != 2) continue;
+        bool has_ext = false;
+        for (u32 k = 0; k < 6; ++k)
+            if (sum->arg_extent[k]) { has_ext = true; break; }
+        if (!has_ext) continue;
+        const DecompProto* proto = decomp_proto_ref(f->dc, target);
+        const bool has_proto = proto && proto->nargs != 0xFF && !proto->variadic;
+        const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : f->cc;
+        static const u8 fast[2] = { AR_CX, AR_DX };
+        const u8* iregs = ccc->int_args;
+        u32 niregs = ccc->int_arg_count;
+        if (!niregs && sum->int_args) { iregs = fast; niregs = 2; }
+        const u8* sum_regs = f->cc->int_arg_count ? f->cc->int_args : fast;
+        const u32 nsum_regs = f->cc->int_arg_count ? f->cc->int_arg_count : 2u;
+        if (has_proto) {
+            u32 regi = 0, flti = 0;
+            for (u32 a = 0; a < proto->nargs && 2 + a < nsrc; ++a) {
+                const bool fl = proto->arg_kind[a] == ARGK_FLOAT;
+                const u32 pos = ccc->positional ? a : (fl ? flti : regi);
+                if (fl && pos < ccc->float_arg_count) {
+                    ++flti;
+                } else if (!fl && pos < niregs) {
+                    if (pos < 6 && pos < nsum_regs && iregs[pos] == sum_regs[pos] && sum->arg_extent[pos])
+                        record_esc_obj(s[2 + a], sum->arg_extent[pos]);
+                    ++regi;
+                }
+            }
+        } else {
+            const u32 sum_nr = ccc->positional && sum->stack_args ? niregs : sum->int_args < niregs ? sum->int_args : niregs;
+            for (u32 k = 0; k < sum_nr && k < 6 && 2 + k < nsrc; ++k) {
+                if (ccc->positional && ((sum->float_mask >> k) & 1)) continue;
+                if (sum->arg_extent[k]) record_esc_obj(s[2 + k], sum->arg_extent[k]);
+            }
         }
     }
     return added;

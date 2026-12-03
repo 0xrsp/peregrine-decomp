@@ -1954,19 +1954,68 @@ static void find_saves(Lift* L) {
     }
 }
 
-// End of the escape extent that starts at `x`: the next escaped offset, saved-register slot, or the return address.
-static i64 extent_end(Lift* L, i64 x) {
-    if (x >= 0) return x + L->ptr;
+// Upper bound for a stack object at `x` from the stack zone / return address and callee-saved register save slots.
+static i64 save_bound(const Lift* L, i64 x) {
+    if (x >= 0) return 0x1000000;
     // an address at a register save slot is the end of the object below it (`lea rax, [rsp+buf+size]`): code never
     // takes the address of its own saves
     for (u32 i = 0; i < L->nsave; ++i)
         if (L->save_offs[i] == x) return x;
     i64 end = 0;
     if (const u32 z = sp_zone_of(x)) end = sp_zone_base(z) + SP_ZONE_GAP / 2;     // below an alloca
-    for (u32 i = 0; i < L->f->escapes.count; ++i)
-        if (L->f->escapes.data[i] > x && L->f->escapes.data[i] < end) end = L->f->escapes.data[i];
     for (u32 i = 0; i < L->nsave; ++i)
         if (L->save_offs[i] > x && L->save_offs[i] < end) end = L->save_offs[i];
+    return end;
+}
+
+static i64 esc_obj_end(const Lift* L, const PirEscObj& o) {
+    const i64 lim = save_bound(L, o.off);
+    const i64 hi = (i64)o.off + (i64)o.size;
+    return hi < lim ? hi : lim;
+}
+
+// End of the escape extent that starts at `x`: the next escaped offset, saved-register slot, or the return address.
+// Interior escapes inside a known escaped object (PirFunc.esc_objs) do not truncate the object's span.
+static i64 extent_end(Lift* L, i64 x) {
+    if (x >= 0) {
+        i64 end = x + L->ptr;
+        for (u32 i = 0; i < L->f->esc_objs.count; ++i) {
+            const PirEscObj& o = L->f->esc_objs.data[i];
+            const i64 ohi = esc_obj_end(L, o);
+            if (o.off <= x && x < ohi && ohi > end) end = ohi;
+        }
+        return end;
+    }
+    const i64 save_end = save_bound(L, x);
+    if (save_end == x) return x;
+    i64 min_end = x;
+    for (u32 i = 0; i < L->f->esc_objs.count; ++i) {
+        const PirEscObj& o = L->f->esc_objs.data[i];
+        const i64 ohi = esc_obj_end(L, o);
+        if (o.off <= x && x < ohi) {
+            const i64 cap = ohi < save_end ? ohi : save_end;
+            if (cap > min_end) min_end = cap;
+        }
+    }
+    if (min_end > x) {
+        bool grew = true;
+        while (grew) {
+            grew = false;
+            for (u32 i = 0; i < L->f->esc_objs.count; ++i) {
+                const PirEscObj& o = L->f->esc_objs.data[i];
+                const i64 ohi = esc_obj_end(L, o);
+                if (o.off < min_end && ohi > min_end) {
+                    const i64 cap = ohi < save_end ? ohi : save_end;
+                    if (cap > min_end) { min_end = cap; grew = true; }
+                }
+            }
+        }
+    }
+    i64 end = save_end;
+    for (u32 i = 0; i < L->f->escapes.count; ++i) {
+        const i64 y = L->f->escapes.data[i];
+        if (y > x && y < end && y >= min_end) end = y;
+    }
     return end;
 }
 
@@ -1974,6 +2023,11 @@ static bool escaped_range(Lift* L, i64 lo, i64 hi) {
     for (u32 i = 0; i < L->f->escapes.count; ++i) {
         const i64 x = L->f->escapes.data[i];
         if (lo < extent_end(L, x) && hi > x) return true;
+    }
+    for (u32 i = 0; i < L->f->esc_objs.count; ++i) {
+        const PirEscObj& o = L->f->esc_objs.data[i];
+        const i64 ohi = esc_obj_end(L, o);
+        if (ohi > o.off && lo < ohi && hi > o.off) return true;
     }
     return false;
 }
@@ -1985,6 +2039,64 @@ struct Group {
     bool escaped;
 };
 }  // namespace
+
+// Clamps PirFunc.esc_objs to stack zone / save bounds, expands each object's end across strictly overlapping
+// provisional slot groups, merges strictly overlapping objects into sorted non-overlapping spans, and records them
+// in PirFunc.esc_ranges.
+static void normalize_esc_objs(Lift* L, const Group* g0, u32 ng0) {
+    PirFunc* f = L->f;
+    if (!f->esc_objs.count) return;
+    u32 kept = 0;
+    for (u32 i = 0; i < f->esc_objs.count; ++i) {
+        const PirEscObj o = f->esc_objs.data[i];
+        const i64 lo = o.off;
+        const i64 lim = save_bound(L, lo);
+        i64 hi = lo + (i64)o.size;
+        if (hi > lim) hi = lim;
+        if (hi <= lo) continue;
+        for (u32 k = 0; k < ng0; ++k) {
+            if ((i64)g0[k].lo < hi && (i64)g0[k].hi > lo) {
+                const i64 nhi = (i64)g0[k].hi < lim ? (i64)g0[k].hi : lim;
+                if (nhi > hi) hi = nhi;
+            }
+        }
+        f->esc_objs.data[kept++] = PirEscObj{ (i32)lo, (u32)(hi - lo) };
+    }
+    f->esc_objs.count = kept;
+    if (!kept) return;
+    for (u32 i = 1; i < kept; ++i) {
+        const PirEscObj x = f->esc_objs.data[i];
+        u32 j = i;
+        while (j > 0 && (f->esc_objs.data[j - 1].off > x.off ||
+                         (f->esc_objs.data[j - 1].off == x.off && f->esc_objs.data[j - 1].size < x.size))) {
+            f->esc_objs.data[j] = f->esc_objs.data[j - 1];
+            --j;
+        }
+        f->esc_objs.data[j] = x;
+    }
+    u32 out_n = 0;
+    for (u32 i = 0; i < kept; ++i) {
+        const PirEscObj cur = f->esc_objs.data[i];
+        if (out_n) {
+            PirEscObj& prev = f->esc_objs.data[out_n - 1];
+            const i64 prev_hi = (i64)prev.off + (i64)prev.size;
+            if ((i64)cur.off < prev_hi) {
+                const i64 cur_hi = (i64)cur.off + (i64)cur.size;
+                const i64 lim = save_bound(L, prev.off);
+                const i64 nhi = cur_hi < lim ? cur_hi : lim;
+                if (nhi > prev_hi) prev.size = (u32)(nhi - prev.off);
+                continue;
+            }
+        }
+        f->esc_objs.data[out_n++] = cur;
+    }
+    f->esc_objs.count = out_n;
+    for (u32 i = 0; i < out_n; ++i) {
+        const PirEscObj& o = f->esc_objs.data[i];
+        vec_push(&f->esc_ranges, o.off);
+        vec_push(&f->esc_ranges, (i32)((i64)o.off + (i64)o.size));
+    }
+}
 
 // One piece [lo, hi) of a value `v` stored at slot offset `voff` that straddles groups: `t = trunc(v)` written into
 // group `gr` (copy or insert), placed before op `anchor`. With `reuse`, op `anchor` itself becomes the write.
@@ -2021,7 +2133,10 @@ static void group_slots(Lift* L) {
     for (u32 i = 0; i < f->escapes.count; ++i)
         if (f->escapes.data[i] < 0 && extent_end(L, f->escapes.data[i]) == f->escapes.data[i]) vec_push(&f->end_addrs, f->escapes.data[i]);
     const u32 n = L->slots.count;
-    if (!n) return;
+    if (!n) {
+        normalize_esc_objs(L, nullptr, 0);
+        return;
+    }
     // sort slots by offset (insertion sort on a copy: slot counts are small)
     SlotKey* s = arena_push_array<SlotKey>(&L->dc->arena, n);
     u32* group_of = arena_push_array<u32>(&L->dc->arena, n);
@@ -2030,7 +2145,10 @@ static void group_slots(Lift* L) {
     i32* pts = arena_push_array<i32>(&L->dc->arena, 2 * n);
     const u32 nprov = f->locs.count;
     u32* prov = arena_push_array<u32>(&L->dc->arena, nprov);
-    if (!s || !group_of || !g || !g0 || !pts || !prov) return;
+    if (!s || !group_of || !g || !g0 || !pts || !prov) {
+        normalize_esc_objs(L, nullptr, 0);
+        return;
+    }
     memcpy(s, L->slots.data, n * sizeof(SlotKey));
     for (u32 i = 1; i < n; ++i) {
         const SlotKey k = s[i];
@@ -2048,6 +2166,7 @@ static void group_slots(Lift* L) {
             g0[ng0++] = Group{ lo, hi, NONE, false };
         }
     }
+    normalize_esc_objs(L, g0, ng0);
     u32 ng = 0;
     for (u32 i = 0, first = 0; i < ng0; ++i) {
         u32 last = first;

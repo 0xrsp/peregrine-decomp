@@ -4,6 +4,7 @@
 #include "analysis/dynimport.h"
 #include "decomp/trace.h"
 #include "ir/vl.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,13 +53,63 @@ static void proto_reset(DecompProto* p) {
 static DcSumMemo* family_memo(Decompiler* d);
 static DcProtoEntry* proto_slot(DcSumMemo* m, Rva target);
 
+static bool is_main_name(const char* name, bool* wide) {
+    if (!name || !name[0]) return false;
+    if (!strcmp(name, "main") || !strcmp(name, "_main")) { if (wide) *wide = false; return true; }
+    if (!strcmp(name, "wmain") || !strcmp(name, "_wmain")) { if (wide) *wide = true; return true; }
+    return false;
+}
+
+// Built-in prototypes for standard program / DLL entry functions when neither debug info, user prototypes nor the
+// bundled type libraries declare them (main / wmain / DllMain / _DllMainCRTStartup / dllmain_dispatch / PE DLL entry).
+static bool entry_proto(Decompiler* d, Rva target, const char* name, DecompProto* out) {
+    const Image& img = d->an->prog->img;
+    if (d->opt.no_debug_vars || img.vm || an_func_at(d->an, target) == NONE) return false;
+    const bool pe = img.format == FMT_PE;
+    const bool x86 = img.arch == ARCH_X86;
+    bool wide = false;
+    if (is_main_name(name, &wide)) {
+        out->cc = x86 ? ACC_CDECL : ACC_DEFAULT;
+        out->nargs = 2;
+        out->ret = RET_INT;
+        out->ret_size = 4;
+        snprintf(out->ret_type, sizeof(out->ret_type), "int");
+        out->arg_kind[0] = ARGK_INT; out->arg_size[0] = 4; out->arg_names[0] = "argc";
+        snprintf(out->arg_type[0], sizeof(out->arg_type[0]), "int");
+        out->arg_kind[1] = ARGK_INT; out->arg_size[1] = 0; out->arg_names[1] = "argv";
+        snprintf(out->arg_type[1], sizeof(out->arg_type[1]), "%s", wide ? "wchar_t **" : "char **");
+        // Optional 3rd parameter (only shown if the function actually reads it).
+        out->arg_kind[2] = ARGK_INT; out->arg_size[2] = 0; out->arg_names[2] = "envp";
+        snprintf(out->arg_type[2], sizeof(out->arg_type[2]), "%s", wide ? "wchar_t **" : "char **");
+        return true;
+    }
+    const bool dll_std = pe && ((img.is_dll && target == img.entry) ||
+                                (name && (!strcmp(name, "DllMain") || !strcmp(name, "_DllMainCRTStartup") ||
+                                          !strcmp(name, "DllMainCRTStartup") || !strcmp(name, "DllEntryPoint"))));
+    const bool dll_cdecl = pe && name && !strcmp(name, "dllmain_dispatch");
+    if (dll_std || dll_cdecl) {
+        out->cc = x86 ? (dll_std ? ACC_STDCALL : ACC_CDECL) : ACC_WIN64;
+        out->nargs = 3;
+        out->ret = RET_INT;
+        out->ret_size = 4;
+        snprintf(out->ret_type, sizeof(out->ret_type), "BOOL");
+        out->arg_kind[0] = ARGK_INT; out->arg_size[0] = 0; out->arg_names[0] = "hinstDLL";
+        snprintf(out->arg_type[0], sizeof(out->arg_type[0]), "HINSTANCE");
+        out->arg_kind[1] = ARGK_INT; out->arg_size[1] = 4; out->arg_names[1] = "fdwReason";
+        snprintf(out->arg_type[1], sizeof(out->arg_type[1]), "DWORD");
+        out->arg_kind[2] = ARGK_INT; out->arg_size[2] = 0; out->arg_names[2] = "lpvReserved";
+        snprintf(out->arg_type[2], sizeof(out->arg_type[2]), "LPVOID");
+        return true;
+    }
+    return false;
+}
+
 // Answers are cached per top-level decompile (decomp_calls_begin; with DecompOptions.frozen for the decompiler's life):
 // the same call targets are asked for again and again by summaries and nested decompilations, and a lookup (names,
 // type libraries, type text) is not cheap.
 const DecompProto* decomp_proto_ref(Decompiler* d, Rva target) {
     if (target == RVA_NONE) return nullptr;
     const bool vm = d->an->prog->img.vm != nullptr;
-    if (!d->opt.proto && !vm) return nullptr;
     DcSumMemo* m = family_memo(d);
     DcProtoEntry* slot = m ? proto_slot(m, target) : nullptr;
     if (!slot) return nullptr;
@@ -68,17 +119,29 @@ const DecompProto* decomp_proto_ref(Decompiler* d, Rva target) {
     proto_reset(out);
     bool ok;
     if (!d->opt.proto) {
-        ok = vl_proto(d->an, target, out);                                  // bytecode: module signatures
+        if (vm) ok = vl_proto(d->an, target, out);                          // bytecode: module signatures
+        else {
+            char buf[64];
+            ok = entry_proto(d, target, target_name(d, target, buf, sizeof(buf)), out);
+        }
     } else if (vm && vl_proto_first(d->an, target) && vl_proto(d->an, target, out)) {
         ok = true;                                                          // managed metadata
     } else {
         proto_reset(out);
         char buf[64];
         const char* name = target_name(d, target, buf, sizeof(buf));
-        ok = true;
-        if (!d->opt.proto(d->opt.user, target, name, out)) {
+        ok = d->opt.proto(d->opt.user, target, name, out);
+        if (!ok) {
             proto_reset(out);
-            ok = vm && vl_proto(d->an, target, out);                        // bytecode: module signatures
+            ok = vm ? vl_proto(d->an, target, out) : entry_proto(d, target, name, out);
+        } else if (!vm) {
+            bool wide = false;
+            if (is_main_name(name, &wide) && out->nargs == 2 && !out->arg_names[2]) {
+                out->arg_kind[2] = ARGK_INT;
+                out->arg_size[2] = 0;
+                out->arg_names[2] = "envp";
+                if (!out->arg_type[2][0]) snprintf(out->arg_type[2], sizeof(out->arg_type[2]), "%s", wide ? "wchar_t **" : "char **");
+            }
         }
         if (ok && out->nargs > 16 && out->nargs != 0xFF) out->nargs = 16;
     }

@@ -62,9 +62,6 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 h
 - **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
   splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
 - **Program main** (DESIGN.md §6.5):
-  - `main` / `wmain` prototypes (`int main(int argc, char** argv, char** envp)`) in the ucrt / posix type libraries.
-    Today only WinMain / wWinMain get typed parameters. Needs a `typelibs` regeneration.
-  - DllMain behind `_DllMainCRTStartup` / `dllmain_dispatch`.
   - Static-CRT main with no signature names on the helpers is taken as narrow; the helpers' code doesn't show it.
   - Delphi, Go and Rust entry points (`main.main` / `std::rt::lang_start`), and x86 ELF PIE when the GOT slot isn't
     resolved.

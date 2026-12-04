@@ -542,10 +542,11 @@ Consumers:
 - Workspace links (§6.15) use them across programs.
 
 **Program main** (`analysis/entry_main.cpp`, `an_find_main`). The program's own entry function behind the runtime
-startup code is named `main` / `wmain` / `WinMain` / `wWinMain` when no symbol, PDB, signature or other function has
-that name. It runs last, on the finished tables, and is recomputed from them (no table of its own). `info` prints it.
+startup code is named `main` / `wmain` / `WinMain` / `wWinMain` / `DllMain` (and `_DllMainCRTStartup` on PE DLLs) when
+no symbol, PDB, signature or other function has that name. It runs last, on the finished tables, and is recomputed from
+them (no table of its own). `info` prints it.
 
-- PE (not DLLs): candidates are the signature-named `__scrt_common_main_seh` / `__tmainCRTStartup`, the entry stub's
+- PE EXEs: candidates are the signature-named `__scrt_common_main_seh` / `__tmainCRTStartup`, the entry stub's
   tail-jump target, the entry function, and (stubs of ≤ 16 instructions, MinGW) its direct callees. In each one, the
   main call is the single direct call whose arguments look like main's and whose result is kept for exit.
   - WinMain's arguments: hInstance is the image base (`lea rcx, [__ImageBase]` / `push 0x400000`) and hPrevInstance
@@ -561,12 +562,23 @@ that name. It runs last, on the finished tables, and is recomputed from them (no
   2. With /MT, the names of what those helpers call (`common_initialize_environment_nolock<wchar_t>`).
   3. Older CRTs load argv from a global: the calls in the functions that reference that global (`__wgetmainargs`).
   4. For WinMain only, the command-line helper's code: word or byte reads while it skips the program name.
+- PE DLLs: candidates are signature-named `dllmain_dispatch` / `__DllMainCRTStartup` / `_DllMainCRTStartup` /
+  `DllMainCRTStartup`, the entry stub's tail-jump targets and direct callees (stubs of ≤ 32 instructions), and the
+  entry function. In each one, `DllMain` is the single 3-argument Win64 / stdcall direct call immediately followed along
+  a short conditional path (`reason == 1 && !result`) by a rollback call to the same target with reason 0 (covering MSVC
+  /MT & /MD, Windows OS CRT, and MinGW). Fallback for direct cookie-init wrappers (`if (reason == 1) __security_init_cookie();
+  return DllMain(...)`, e.g. `ucrtbase.dll`): the single non-cookie callee / tail-jump target. When `DllMain` is found
+  behind a wrapper, the entry function is named `_DllMainCRTStartup` if unnamed.
 - ELF: `_start` passes main to `__libc_start_main` / `__uClibc_main` (rdi, or the last push; i386 PIE through the GOT
   slot).
 
-The name pulls in the type library's prototype, so the decompiler prints deadlock.exe's `sub_1400046C0` as `int
-WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd)`. main / wmain have no
-prototype in the bundled libraries yet.
+The name pulls in the type library's or built-in entry prototype (`calls.cpp` / `db_types.cpp`): `WinMain` / `wWinMain`
+get `(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR/LPWSTR lpCmdLine, int nShowCmd)`, `main` / `wmain` get
+`(int argc, char**/wchar_t** argv[, envp])`, and `DllMain` / `_DllMainCRTStartup` / `dllmain_dispatch` (and any PE DLL
+entry) get `(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)`. For `DllMain` / `_DllMainCRTStartup` /
+`dllmain_dispatch`, `emit.cpp` automatically substitutes `DLL_PROCESS_DETACH` (0), `DLL_PROCESS_ATTACH` (1),
+`DLL_THREAD_ATTACH` (2), and `DLL_THREAD_DETACH` (3) in equality/inequality comparisons and `switch` cases on the
+reason parameter (respecting explicit user equates).
 
 Accuracy is measured, not guessed: the fixture corpus has PDBs, so function-start recall / precision and
 block counts vs the PDB are reported by `peregrine-tests` and tracked in §14 (ELF / Mach-O: DWARF and `nm`).

@@ -1,7 +1,7 @@
 // The program's own entry function behind the runtime's startup code (DESIGN.md §6.5, "Program main"): main / wmain /
-// WinMain / wWinMain, found from how the startup code calls it, then named when nothing else named it.
+// WinMain / wWinMain / DllMain, found from how the startup code calls it, then named when nothing else named it.
 //
-// PE (MSVC CRT 2015+, older __tmainCRTStartup, MinGW): the entry stub tail-jumps (or calls) the CRT's common main
+// PE EXEs (MSVC CRT 2015+, older __tmainCRTStartup, MinGW): the entry stub tail-jumps (or calls) the CRT's common main
 // function. In there, the main call is the one direct call that
 //   - gets WinMain's arguments: hInstance = the image base (`lea rcx, [__ImageBase]` / `push 0x400000`), hPrevInstance
 //     = 0 (x64: and r8 / r9 set); or main's: x64 ecx, rdx and r8 set since the previous call, x86 `add esp, 0Ch` after;
@@ -9,6 +9,11 @@
 // Narrow or wide: names of the CRT helpers that produced the arguments (imports with /MD, signature names of what they
 // call with /MT, the __wgetmainargs call that fills an argv global in older CRTs), else for WinMain the command-line
 // helper's code (byte or word reads); narrow when nothing says.
+// PE DLLs (MSVC dllmain_dispatch, Windows OS __DllMainCRTStartup, MinGW): the entry stub (_DllMainCRTStartup) calls or
+// tail-jumps the dispatch function, where DllMain is the single 3-argument stdcall/Win64 direct call immediately
+// followed along a short conditional path (reason == 1 && !result) by a rollback call to the same target with reason 0.
+// Fallback when the entry stub only initializes the PE security cookie on reason == 1 and tail-jumps/calls a single
+// target (e.g. ucrtbase.dll): that target is DllMain.
 // ELF: `_start` passes main as the first argument of __libc_start_main (rdi / the last push).
 #include "analysis/internal.h"
 #include "arch/zyd.h"
@@ -441,35 +446,226 @@ bool find_elf_main(const EmScan* S, EntryMain* out) {
     return false;
 }
 
+// 3-argument DllMain call shape at insns[ci]: x64 rcx/rdx/r8 set (rdx zero iff want_zero_reason), x86 3 stdcall pushes.
+bool dll_call_shape(const EmScan* S, u32 ci, bool want_zero_reason) {
+    const Analysis* a = S->a;
+    const u32 blk = a->insns[ci].block;
+    if (S->x64) {
+        enum { W_NONE, W_ZERO, W_OTHER };
+        u8 rcx = W_NONE, rdx = W_NONE, r8 = W_NONE;
+        for (u32 i = ci, steps = 0; i > 0 && steps < 16; ++steps) {
+            const Insn* in = insn_at(a, --i);
+            if (!in || in->block != blk || is_call_flow(in->flow)) break;
+            EmDec d;
+            if (!decode(S, in->rva, &d)) return false;
+            const ZydisRegister r = dst_reg(S, d);
+            u8* slot = r == ZYDIS_REGISTER_RCX ? &rcx : r == ZYDIS_REGISTER_RDX ? &rdx : r == ZYDIS_REGISTER_R8 ? &r8 : nullptr;
+            if (!slot || *slot != W_NONE) continue;
+            *slot = zeroes(d) ? W_ZERO : W_OTHER;
+        }
+        if (rcx == W_NONE || rdx == W_NONE || r8 == W_NONE) return false;
+        return want_zero_reason ? rdx == W_ZERO : rdx != W_ZERO;
+    }
+    EmDec d;
+    if (decode(S, a->insns[ci].rva + a->insns[ci].len, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_ADD &&
+        d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[0].reg.value == ZYDIS_REGISTER_ESP &&
+        d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d.op[1].imm.value.u >= 8)
+        return false;                                   // cdecl, not stdcall DllMain
+    u32 pushes = 0;
+    for (u32 i = ci, steps = 0; i > 0 && steps < 12 && pushes < 3; ++steps) {
+        const Insn* in = insn_at(a, --i);
+        if (!in || in->block != blk || is_call_flow(in->flow) || !decode(S, in->rva, &d)) return false;
+        if (d.in.mnemonic == ZYDIS_MNEMONIC_PUSH) ++pushes;
+        else if (dst_reg(S, d) == ZYDIS_REGISTER_ESP) return false;
+    }
+    return pushes == 3;
+}
+
+// Immediately after `call DllMain(inst, reason, reserved)`, CRT dispatch checks `reason == 1 && !result` and invokes
+// `DllMain(inst, 0, reserved)` on the failure rollback path with no other call in between.
+bool has_dllmain_rollback(const EmScan* S, u32 func, u32 ci) {
+    const Analysis* a = S->a;
+    const Rva target = a->insns[ci].target;
+    const u32 b0 = a->insns[ci].block;
+    const Block& blk0 = a->blocks[b0];
+    for (u32 k = ci + 1; k < blk0.first_insn + blk0.insn_count; ++k)
+        if (is_call_flow(a->insns[k].flow)) return false;
+    struct Node { u32 blk; u8 depth; bool cond; };
+    Node q[16];
+    u32 head = 0, tail = 0;
+    u32 seen[16], nseen = 0;
+    auto push = [&](u32 nb, u8 depth, bool cond) {
+        if (tail == ARRAY_COUNT(q) || nb >= a->block_count || a->blocks[nb].func != func) return;
+        for (u32 s = 0; s < nseen; ++s)
+            if (seen[s] == nb) return;
+        if (nseen < ARRAY_COUNT(seen)) seen[nseen++] = nb;
+        q[tail++] = { nb, depth, cond };
+    };
+    for (u32 e = blk0.first_edge; e < blk0.first_edge + blk0.edge_count; ++e) {
+        const Edge& ed = a->edges[e];
+        if (ed.kind == EDGE_SWITCH || ed.kind == EDGE_EH) continue;
+        push(ed.to, 1, ed.kind == EDGE_COND_TAKEN || ed.kind == EDGE_COND_FALL);
+    }
+    while (head < tail) {
+        const Node cur = q[head++];
+        const Block& blk = a->blocks[cur.blk];
+        bool had_call = false;
+        for (u32 k = blk.first_insn; k < blk.first_insn + blk.insn_count; ++k) {
+            const Insn& in = a->insns[k];
+            if (!is_call_flow(in.flow)) continue;
+            had_call = true;
+            if (cur.cond && in.flow == FLOW_CALL && in.target == target && dll_call_shape(S, k, true)) return true;
+            break;
+        }
+        if (had_call || cur.depth >= 4) continue;
+        for (u32 e = blk.first_edge; e < blk.first_edge + blk.edge_count; ++e) {
+            const Edge& ed = a->edges[e];
+            if (ed.kind == EDGE_SWITCH || ed.kind == EDGE_EH) continue;
+            push(ed.to, (u8)(cur.depth + 1), cur.cond || ed.kind == EDGE_COND_TAKEN || ed.kind == EDGE_COND_FALL);
+        }
+    }
+    return false;
+}
+
+bool scan_dll_dispatch(const EmScan* S, u32 func, u32* call_idx) {
+    const Analysis* a = S->a;
+    const Func& f = a->funcs[func];
+    Rva found_target = RVA_NONE;
+    u32 best_ci = NONE;
+    for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (in.flow != FLOW_CALL || in.target == RVA_NONE) continue;
+            const u32 callee = an_func_at(a, in.target);
+            if (callee == NONE || callee == func) continue;
+            if (!dll_call_shape(S, i, false) || !has_dllmain_rollback(S, func, i)) continue;
+            if (found_target != RVA_NONE && found_target != in.target) return false;
+            found_target = in.target;
+            best_ci = i;
+        }
+    }
+    if (best_ci == NONE) return false;
+    *call_idx = best_ci;
+    return true;
+}
+
+bool is_cookie_init(const EmScan* S, u32 func) {
+    const Analysis* a = S->a;
+    const Func& f = a->funcs[func];
+    if (f.name && !strcmp(f.name, "__security_init_cookie")) return true;
+    if (S->img->security_cookie == RVA_NONE || f.insn_count > 64) return false;
+    for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i)
+            if (a->insns[i].target == S->img->security_cookie) return true;
+    }
+    return false;
+}
+
+bool find_pe_dllmain(const EmScan* S, EntryMain* out) {
+    const Analysis* a = S->a;
+    const u32 e = an_func_at(a, S->img->entry);
+    if (e == NONE) return false;
+    u32 cand[16], n = 0;
+    auto add = [&](u32 f) {
+        if (f == NONE || n == ARRAY_COUNT(cand)) return;
+        for (u32 k = 0; k < n; ++k)
+            if (cand[k] == f) return;
+        cand[n++] = f;
+    };
+    for (u32 f = 0; f < a->func_count; ++f) {
+        const char* nm = a->funcs[f].name;
+        if (nm && (a->funcs[f].flags & FN_SIG) &&
+            (!strcmp(nm, "dllmain_dispatch") || !strcmp(nm, "__DllMainCRTStartup") ||
+             !strcmp(nm, "_DllMainCRTStartup") || !strcmp(nm, "DllMainCRTStartup")))
+            add(f);
+    }
+    const Func& ef = a->funcs[e];
+    for (u32 b = ef.first_block; b < ef.first_block + ef.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        const Insn& last = a->insns[blk.first_insn + blk.insn_count - 1];
+        if ((blk.flags & BLK_TAILCALL) && last.flow == FLOW_JMP && last.target != RVA_NONE) add(an_func_at(a, last.target));
+    }
+    if (ef.insn_count <= 32)
+        for (u32 b = ef.first_block; b < ef.first_block + ef.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i)
+                if (a->insns[i].flow == FLOW_CALL && a->insns[i].target != RVA_NONE) add(an_func_at(a, a->insns[i].target));
+        }
+    add(e);
+    for (u32 k = 0; k < n; ++k) {
+        u32 ci = NONE;
+        if (!scan_dll_dispatch(S, cand[k], &ci)) continue;
+        *out = { a->insns[ci].target, a->insns[ci].rva, EM_DLLMAIN };
+        return true;
+    }
+    // Direct cookie-init wrapper (`if (reason == 1) __security_init_cookie(); return DllMain(...);`, e.g. ucrtbase.dll).
+    if (ef.insn_count <= 32) {
+        bool has_cookie = false;
+        u32 target_ci = NONE;
+        u32 other_targets = 0;
+        for (u32 b = ef.first_block; b < ef.first_block + ef.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                const bool is_tail = (i + 1 == blk.first_insn + blk.insn_count) && (blk.flags & BLK_TAILCALL) && in.flow == FLOW_JMP;
+                if ((in.flow != FLOW_CALL && !is_tail) || in.target == RVA_NONE) continue;
+                const u32 callee = an_func_at(a, in.target);
+                if (callee == NONE || callee == e) continue;
+                if (is_cookie_init(S, callee)) { has_cookie = true; continue; }
+                target_ci = i;
+                ++other_targets;
+            }
+        }
+        if (has_cookie && other_targets == 1) {
+            *out = { a->insns[target_ci].target, a->insns[target_ci].rva, EM_DLLMAIN };
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_real_symbol_at(const Program* p, Rva rva) {
+    for (const Symbol* s = program_symbol_at(p, rva); s && s < p->syms + p->sym_count && s->rva == rva; ++s)
+        if (s->kind != SYM_ENTRY) return true;
+    return false;
+}
+
+void try_name_func(Analysis* a, Rva rva, const char* name) {
+    const u32 f = an_func_at(a, rva);
+    if (f == NONE || a->funcs[f].name || has_real_symbol_at(a->prog, rva)) return;
+    for (u32 k = 0; k < a->func_count; ++k)             // never a second function of that name
+        if (a->funcs[k].name && !strcmp(a->funcs[k].name, name)) return;
+    if (program_symbol_named(a->prog, name)) return;
+    a->funcs[f].name = name;
+}
+
 }  // namespace
 
 const char* entry_main_name(u8 kind) {
-    static const char* const names[] = { "", "main", "wmain", "WinMain", "wWinMain" };
+    static const char* const names[] = { "", "main", "wmain", "WinMain", "wWinMain", "DllMain" };
     return kind < ARRAY_COUNT(names) ? names[kind] : "";
 }
 
 bool an_find_main(const Analysis* a, EntryMain* out) {
     *out = { RVA_NONE, RVA_NONE, EM_NONE };
     const Image* img = &a->prog->img;
-    if (img->entry == RVA_NONE || img->is_dll || !a->insn_count || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) return false;
+    if (img->entry == RVA_NONE || !a->insn_count || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) return false;
     EmScan S;
     S.a = a;
     S.img = img;
     S.x64 = img->arch == ARCH_X64;
     zyd_decoder(&S.dec, img->arch);
-    if (img->format == FMT_PE) return find_pe_main(&S, out);
-    if (img->format == FMT_ELF) return find_elf_main(&S, out);
+    if (img->format == FMT_PE) return img->is_dll ? find_pe_dllmain(&S, out) : find_pe_main(&S, out);
+    if (img->format == FMT_ELF && !img->is_dll) return find_elf_main(&S, out);
     return false;
 }
 
 void name_entry_main(Analysis* a) {
     EntryMain m;
     if (!an_find_main(a, &m)) return;
-    const u32 f = an_func_at(a, m.rva);
-    if (f == NONE || a->funcs[f].name || program_symbol_at(a->prog, m.rva)) return;
-    const char* name = entry_main_name(m.kind);
-    for (u32 k = 0; k < a->func_count; ++k)             // never a second function of that name
-        if (a->funcs[k].name && !strcmp(a->funcs[k].name, name)) return;
-    if (program_symbol_named(a->prog, name)) return;
-    a->funcs[f].name = name;
+    try_name_func(a, m.rva, entry_main_name(m.kind));
+    if (m.kind == EM_DLLMAIN && m.rva != a->prog->img.entry)
+        try_name_func(a, a->prog->img.entry, "_DllMainCRTStartup");
 }

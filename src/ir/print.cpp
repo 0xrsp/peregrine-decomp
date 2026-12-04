@@ -25,8 +25,12 @@ static void loc_name(const PirFunc* f, u32 loc, char* buf, u32 cap) {
     const PirLoc& l = f->locs.data[loc];
     switch (l.space) {
         case LS_REG:
-            if (l.reg < 48) snprintf(buf, cap, "%s", abi_reg_name((u8)l.reg, f->ptr == 4 && l.reg < 16 ? 4 : 8));
-            else if (l.reg < PR_MM0) snprintf(buf, cap, "fp%u", l.reg - PR_ST0);
+            if (arch_is_arm(f->arch)) {
+                if (l.reg < 64) snprintf(buf, cap, "%s", abi_reg_name(f->arch, (u8)l.reg, (u8)(l.size > 255 ? 0 : l.size)));
+                else snprintf(buf, cap, "reg%u", l.reg);
+            } else if (l.reg < 48) {
+                snprintf(buf, cap, "%s", abi_reg_name(f->arch, (u8)l.reg, f->ptr == 4 && l.reg < 16 ? 4 : 8));
+            } else if (l.reg < PR_MM0) snprintf(buf, cap, "fp%u", l.reg - PR_ST0);
             else if (l.reg < PR_K0) snprintf(buf, cap, "mm%u", l.reg - PR_MM0);
             else if (l.reg < PR_SEG) snprintf(buf, cap, "k%u", l.reg - PR_K0);
             else snprintf(buf, cap, "seg%u", l.reg - PR_SEG);

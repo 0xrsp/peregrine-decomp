@@ -559,6 +559,29 @@ static bool fold_cond(PirFunc* f, u32 oi) {
             const u16 ck = cc == CC_E ? P_EQ : cc == CC_NE ? P_NE : cc == CC_S ? P_SLT : P_SGE;
             return cmp_to(f, oi, ck, r, zero(a));
         }
+        case FK_ARM_SBC: {
+            if (b == NONE || prev == NONE) return false;
+            const u32 s = vsz(f, a);
+            // ARM sbc/sbcs computes a - b - (1 - C), where C=1 means no borrow.
+            // In PIR, FK_SUB/FK_SBB/FK_ARM_SBC encode borrow in CC_B (!C), whereas FK_ADD/FK_ADC/FK_CF encode carry in CC_B (C).
+            const PirOp* pfl = pir_def(f, prev);
+            const bool prev_carry_is_cc_b = pfl && pfl->kind == P_FLAGS &&
+                                            (pfl->aux == FK_ADD || pfl->aux == FK_ADC || pfl->aux == FK_CF);
+            if (cc == CC_B || cc == CC_AE) {
+                if (!prev_carry_is_cc_b && same_value(f, a, b)) return retarget();
+                const u32 borrow_in = mk_cond(f, oi, prev_carry_is_cc_b ? CC_AE : CC_B, prev);
+                // borrow out: a < b, or a == b with a borrow in
+                const u32 v = mk(f, oi, P_LOR, 1, mk(f, oi, P_ULT, 1, a, b),
+                                 mk(f, oi, P_LAND, 1, mk(f, oi, P_EQ, 1, a, b), borrow_in));
+                return cc == CC_B ? to_copy(f, oi, v) : set2(f, oi, P_LNOT, v, NONE);
+            }
+            if (cc != CC_E && cc != CC_NE && cc != CC_S && cc != CC_NS) return false;
+            const u32 borrow_in = mk_cond(f, oi, prev_carry_is_cc_b ? CC_AE : CC_B, prev);
+            const u32 bz = s == 1 ? borrow_in : mk(f, oi, P_ZEXT, (u8)s, borrow_in);
+            const u32 r = mk(f, oi, P_SUB, (u8)s, mk(f, oi, P_SUB, (u8)s, a, b), bz);
+            const u16 ck = cc == CC_E ? P_EQ : cc == CC_NE ? P_NE : cc == CC_S ? P_SLT : P_SGE;
+            return cmp_to(f, oi, ck, r, zero(a));
+        }
         case FK_ZERO:
             if (cc == CC_E) return cmp_to(f, oi, P_EQ, a, zero(a));
             if (cc == CC_NE) return cmp_to(f, oi, P_NE, a, zero(a));
@@ -2039,7 +2062,7 @@ u32 pir_find_escapes(PirFunc* f) {
         if (!obj_sz || sv >= nvals || !pir_is_stack_const(f, sv)) return;
         const i64 off = (i64)vals[sv].c;
         if (off < -0x1000000 || off > 0x1000000) return;
-        if (off >= 0 && off < (i64)f->ptr) return;
+        if (arch_is_x86(f->arch) && off >= 0 && off < (i64)f->ptr) return;
         const i32 o32 = (i32)off;
         for (u32 e = 0; e < f->end_addrs.count; ++e)
             if (f->end_addrs.data[e] == o32) return;
@@ -2090,18 +2113,19 @@ u32 pir_find_escapes(PirFunc* f) {
         const FuncSummary* sum = fn != NONE ? decomp_summary(f->dc, fn) : nullptr;
         if (!sum || sum->state != 2) continue;
         bool has_ext = false;
-        for (u32 k = 0; k < 6; ++k)
+        for (u32 k = 0; k < 8; ++k)
             if (sum->arg_extent[k]) { has_ext = true; break; }
         if (!has_ext) continue;
         const DecompProto* proto = decomp_proto_ref(f->dc, target);
         const bool has_proto = proto && proto->nargs != 0xFF && !proto->variadic;
         const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : f->cc;
         static const u8 fast[2] = { AR_CX, AR_DX };
+        const bool is_x86 = arch_is_x86(f->arch);
         const u8* iregs = ccc->int_args;
         u32 niregs = ccc->int_arg_count;
-        if (!niregs && sum->int_args) { iregs = fast; niregs = 2; }
-        const u8* sum_regs = f->cc->int_arg_count ? f->cc->int_args : fast;
-        const u32 nsum_regs = f->cc->int_arg_count ? f->cc->int_arg_count : 2u;
+        if (!niregs && sum->int_args && is_x86) { iregs = fast; niregs = 2; }
+        const u8* sum_regs = f->cc->int_arg_count ? f->cc->int_args : (is_x86 ? fast : nullptr);
+        const u32 nsum_regs = f->cc->int_arg_count ? f->cc->int_arg_count : (is_x86 ? 2u : 0u);
         if (has_proto) {
             u32 regi = 0, flti = 0;
             for (u32 a = 0; a < proto->nargs && 2 + a < nsrc; ++a) {
@@ -2110,14 +2134,14 @@ u32 pir_find_escapes(PirFunc* f) {
                 if (fl && pos < ccc->float_arg_count) {
                     ++flti;
                 } else if (!fl && pos < niregs) {
-                    if (pos < 6 && pos < nsum_regs && iregs[pos] == sum_regs[pos] && sum->arg_extent[pos])
+                    if (pos < 8 && pos < nsum_regs && iregs[pos] == sum_regs[pos] && sum->arg_extent[pos])
                         record_esc_obj(s[2 + a], sum->arg_extent[pos]);
                     ++regi;
                 }
             }
         } else {
             const u32 sum_nr = ccc->positional && sum->stack_args ? niregs : sum->int_args < niregs ? sum->int_args : niregs;
-            for (u32 k = 0; k < sum_nr && k < 6 && 2 + k < nsrc; ++k) {
+            for (u32 k = 0; k < sum_nr && k < 8 && 2 + k < nsrc; ++k) {
                 if (ccc->positional && ((sum->float_mask >> k) & 1)) continue;
                 if (sum->arg_extent[k]) record_esc_obj(s[2 + k], sum->arg_extent[k]);
             }

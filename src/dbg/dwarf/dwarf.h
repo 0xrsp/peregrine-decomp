@@ -16,6 +16,10 @@
 // (types, abstract origins, specifications, signatures) are resolved after the walk.
 #include "dbg/dwarf/elf_sections.h"
 #include "core/arena.h"
+#include "fmt/image.h"
+
+struct Program;
+struct DebugVar;
 
 constexpr u32 DW_NONE = 0xFFFFFFFFu;
 constexpr u64 DW_KEY_TYPES = 1ull << 63;    // DIE keys: offset in .debug_info, or this bit | offset in .debug_types
@@ -106,7 +110,8 @@ struct DwLoc {
     i64 value;
     i64 offset;                 // DWL_WASM_LOCAL: trailing DW_OP_plus_uconst offset (0 if none)
     u32 expr_off, expr_len;     // raw expression bytes (always set)
-    u8 kind, reg, expr_sec;     // DwLocKind, DWARF register (or wasm kind 0..3), DwSec of the expression bytes
+    u16 reg;                    // DWARF register (up to 287+ for ARM32 D0..D31, or wasm kind 0..3)
+    u8 kind, expr_sec;          // DwLocKind, DwSec of the expression bytes
     u8 pieces;                  // DW_OP_piece count (> 0 means kind describes only the first piece)
 };
 
@@ -236,3 +241,7 @@ u32 dwarf_type_complete(const Dwarf* d, u32 t);
 const char* dwarf_type_kind_name(u8 kind);
 // Formats a type as C-like text ("const char *", "struct node", "int [3][4]") into buf; returns buf.
 const char* dwarf_type_name(const Dwarf* d, u32 type, char* buf, u32 cap);
+// Maps a DWARF register number to the shared PIR AbiReg numbering (arch/abi.h), or AR_NONE (0xFF).
+u8 dwarf_reg_abi(Arch arch, u16 dw_reg);
+// DWARF debug-info variables (parameters first, in declaration order) of `func`.
+u32 dwarf_debug_vars(const Program* p, Rva func, DebugVar* out, u32 cap);

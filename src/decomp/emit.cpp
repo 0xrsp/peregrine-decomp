@@ -23,6 +23,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+static bool is_float_reg(Arch arch, u16 reg) {
+    if (arch == ARCH_ARM64) return reg >= A64_V0 && reg < A64_V0 + 32;
+    if (arch == ARCH_ARM32) return reg >= A32_D0 && reg < A32_D0 + 32;
+    return reg >= AR_XMM0 && reg < AR_XMM0 + 32;
+}
+
 enum VarKind : u8 { VK_LOCAL, VK_PARAM, VK_STACK, VK_INPUT, VK_TEMP, VK_ESC };
 
 namespace {
@@ -455,7 +461,7 @@ static void prepare(OutState* O) {
                 const PirVal& x = f->vals.data[v];
                 if (x.kind != V_SSA || x.def != NONE || !x.uses || x.loc == NONE) return false;
                 const PirLoc& l = f->locs.data[x.loc];
-                return l.space == LS_REG && l.reg >= 16 && l.reg < 48;
+                return l.space == LS_REG && is_float_reg(f->arch, l.reg);
             };
             auto is_int_bitop = [](const PirOp& op) -> bool {
                 if ((op.kind >= P_ADD && op.kind <= P_NOT) || (op.kind >= P_ULT && op.kind <= P_SGE) ||
@@ -1390,7 +1396,8 @@ static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
         if (i >= 0) return i;
         const int fi = abi_float_arg_index(cc, (u8)l.reg);
         if (fi >= 0) return cc->positional ? fi : cc->int_arg_count + fi;
-        if (!cc->int_arg_count && (l.reg == AR_CX || l.reg == AR_DX)) return l.reg == AR_CX ? 0 : 1;   // thiscall / fastcall
+        if (arch_is_x86(O->f->arch) && !cc->int_arg_count && (l.reg == AR_CX || l.reg == AR_DX))
+            return l.reg == AR_CX ? 0 : 1;   // thiscall / fastcall
         return -1;
     }
     if (l.space == LS_STACK && l.off >= cc->stack_arg_offset) {
@@ -1881,7 +1888,7 @@ static void assign_vars(OutState* O) {
     }
     // parameters: function inputs in argument locations
     u32 nreg_x86 = 0;
-    if (!f->cc->int_arg_count) {
+    if (arch_is_x86(f->arch) && !f->cc->int_arg_count) {
         for (u32 ii = 0; ii < O->inputs.count; ++ii) {
             const PirVal& x = f->vals.data[O->inputs.data[ii]];
             if (x.loc == NONE) continue;
@@ -1902,9 +1909,9 @@ static void assign_vars(OutState* O) {
         const int p = arg_position(O, f->locs.data[x.loc], nreg_x86);
         if (p < 0 || p >= 32) continue;
         // Win64 positions are shared by rcx.. and xmm0..: an integer register wins unless only the float one is read
-        const bool is_int = f->locs.data[x.loc].space != LS_REG || f->locs.data[x.loc].reg < 16;
+        const bool is_int = f->locs.data[x.loc].space != LS_REG || !is_float_reg(f->arch, f->locs.data[x.loc].reg);
         if (pv[p] == NONE || (is_int && f->locs.data[f->vals.data[pv[p]].loc].space == LS_REG &&
-                              f->locs.data[f->vals.data[pv[p]].loc].reg >= 16)) {
+                              is_float_reg(f->arch, f->locs.data[f->vals.data[pv[p]].loc].reg))) {
             pv[p] = v;
             psize[p] = f->vm ? f->locs.data[x.loc].size : web_width(O, v);   // bytecode: the declared width
         }
@@ -1972,7 +1979,7 @@ static void assign_vars(OutState* O) {
         else sfmt(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE                                 ? psize[i]
                          : has_proto && i < 16 && proto->arg_size[i]  ? proto->arg_size[i]
-                         : sum && i < 6 && sum->int_width[i]          ? sum->int_width[i]
+                         : sum && i < 8 && sum->int_width[i]          ? sum->int_width[i]
                                                                       : f->ptr;
         char key[16];
         if (!O->no_names) sfmt(key, sizeof(key), "p%u", i);
@@ -2068,7 +2075,9 @@ static void assign_vars(OutState* O) {
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {
             const PirLoc& l = f->locs.data[loc];
-            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            const u32 max_abi = arch_is_arm(f->arch) ? 64u : 48u;
+            const u8 rsz = arch_is_arm(f->arch) ? (u8)(l.size > 255 ? 0 : l.size) : (u8)f->ptr;
+            if (l.space == LS_REG && l.reg < max_abi) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name(f->arch, (u8)l.reg, rsz));
             else sfmt(nb, sizeof(nb), "in_%u", loc);
             sfmt(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
@@ -5005,7 +5014,9 @@ static void ex_impl(OutState* O, u32 v, int ctx, u8 want) {
         if (x.kind == V_SSA && x.loc != NONE) {
             char nb[32];
             const PirLoc& l = f->locs.data[x.loc];
-            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            const u32 max_abi = arch_is_arm(f->arch) ? 64u : 48u;
+            const u8 rsz = arch_is_arm(f->arch) ? (u8)(l.size > 255 ? 0 : l.size) : (u8)f->ptr;
+            if (l.space == LS_REG && l.reg < max_abi) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name(f->arch, (u8)l.reg, rsz));
             else sfmt(nb, sizeof(nb), "in_%u", x.loc);
             tok(O, DTK_VAR, nb);
         } else {

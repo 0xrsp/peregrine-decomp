@@ -15,7 +15,7 @@ enum PirReg : u16 {
     PR_MM0 = 56,                    // 56..63: MMX
     PR_K0 = 64,                     // 64..71: AVX-512 masks
     PR_SEG = 72,                    // 72..77: es cs ss ds fs gs (selectors)
-    PR_COUNT = 78,
+    PR_COUNT = 80,
     PR_NONE = 0xFFFF,
 };
 
@@ -160,6 +160,7 @@ enum FlagKind : u8 {
     FK_RESULT,                      // ZF / SF / PF from result s0, CF / OF unknown (shifts, ...)
     FK_UMUL, FK_SMUL,               // mul / imul of s0 * s1: CF = OF = the product does not fit (others undefined)
     FK_ADC, FK_SBB,                 // s0 + s1 + CF / s0 - s1 - CF, the carry in from the flags s2
+    FK_ARM_SBC,                     // ARM sbc/sbcs: s0 - s1 - !CF (ARM carry=1 means no borrow)
     FK_ZERO,                        // only ZF = (s0 == 0) (bsf / bsr: source zero)
     FK_ZF,                          // only ZF = s0 (bool) (lsl / cmpxchg16b success)
     FK_CMPSTR,                      // pcmpistri / pcmpistrm of s0, s1, imm s2: _mm_cmpistr{c,z,s,o,a}
@@ -191,7 +192,10 @@ struct PirOp {
 // first instruction
 enum PirBlockFlags : u16 { PB_SYNTH = 1 /* tail-call stub, block in front of a looping entry (ssa.cpp) */, PB_UNREACHABLE = 2,
                            PB_PIECE = 4 };
-constexpr u64 PIR_BLK_CALL = 1ull << 63;   // PirFunc.blk_wmask: the block contains a call
+struct PirBlkMask {
+    u64 regs;                       // registers written after the block's last call
+    u8 has_call;                    // 1 if the block contains a call
+};
 
 struct PirBlock {
     Rva start;                      // RVA_NONE for synthetic blocks
@@ -345,7 +349,7 @@ struct PirFunc {
     Vec<i32> end_addrs;             // escaped stack offsets at register save slots: one past the object below
     Vec<u32> pending;               // (anchor op, new op) pairs inserted by passes, applied by pir_apply_inserts
     Vec<u64> call_masks;            // (call op, registers written since the previous call) pairs from the lifter
-    Vec<u64> blk_wmask;             // per lifted block: registers written after its last call (PIR_BLK_CALL: has a call)
+    Vec<PirBlkMask> blk_wmask;      // per lifted block: registers written after its last call + has_call flag
     const PirVmInfo* vm;            // bytecode function (MANAGED.md §2.8), null for native code
     u8 ret_kind;                    // RetKind of this function (pir_fix_returns)
     u8 ret_size;
@@ -425,7 +429,9 @@ const char* pir_flag_name(u8 kind);                         // FlagKind
 
 // ---- pipeline (ir/*.cpp) ----
 
-bool pir_lift(PirFunc* f, Decompiler* dc, u32 func);       // lift.cpp: blocks + ops, pre-SSA
+bool pir_lift(PirFunc* f, Decompiler* dc, u32 func);       // lift.cpp: blocks + ops, pre-SSA (dispatches by arch)
+bool pir_lift_arm64(PirFunc* f, Decompiler* dc, u32 func); // arm64_lift.cpp: AArch64 -> pre-SSA PIR
+bool pir_lift_arm32(PirFunc* f, Decompiler* dc, u32 func); // arm32_lift.cpp: ARM32/Thumb-2 -> pre-SSA PIR
 void pir_build_cfg_info(PirFunc* f);                         // ssa.cpp: preds, RPO, dominators
 bool pir_build_ssa(PirFunc* f);                              // ssa.cpp
 bool pir_dominates(const PirFunc* f, u32 a, u32 b);          // block a dominates block b

@@ -199,6 +199,7 @@ static void split_entry(PirFunc* f) {
     f->blocks.data[n].first = f->order.count;
     f->blocks.data[n].count = 1;
     vec_push(&f->order, op);
+    if (f->blk_wmask.count == n) vec_push(&f->blk_wmask, PirBlkMask{ 0, 1 });
     f->entry = n;
 }
 

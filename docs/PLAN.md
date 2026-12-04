@@ -62,8 +62,6 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 h
   graph node grouping; first-frame `members_view` cost (~230 ms on libcef.dll).
 - **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
 - **Run-time imports**: no delay-load fixture (the no-CRT link has no delayimp helper).
-- **ARM / ARM64 support**: ARM VIXL is vendored and building (`third_party/vixl/`, `cmake/vixl.cmake`); loader,
-  VIXL wrapper, analysis, and PIR lifter/decompiler phases are planned in [HANDOFF_PLAN.md](HANDOFF_PLAN.md) §2.
 - **Unified ISA engine**: future `pgisa` x86/ARM encoder+decoder to replace Zydis + VIXL ([ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md)).
 - **Projects (GUI)**: remove a program, add files through a dialog, show `dyn_` links in the callers table with
   their kind.

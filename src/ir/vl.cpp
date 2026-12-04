@@ -20,8 +20,8 @@ const VlLifterDesc* vl_lifter(u8 isa) {
 
 const CallConvDesc* vl_cc(u8 ptr_size) {
     // No argument registers or stack: parameters are LS_VAR locations, call arguments exact lists.
-    static const CallConvDesc cc4 = { "", 4, {}, 0, {}, 0, true, 0, 0, false, AR_AX, AR_DX, AR_XMM0, 0 };
-    static const CallConvDesc cc8 = { "", 8, {}, 0, {}, 0, true, 0, 0, false, AR_AX, AR_DX, AR_XMM0, 0 };
+    static const CallConvDesc cc4 = { "", 4, {}, 0, {}, 0, true, 0, 0, false, AR_AX, AR_DX, AR_XMM0, 0, AR_SP, AR_BP, AR_NONE, AR_NONE };
+    static const CallConvDesc cc8 = { "", 8, {}, 0, {}, 0, true, 0, 0, false, AR_AX, AR_DX, AR_XMM0, 0, AR_SP, AR_BP, AR_NONE, AR_NONE };
     return ptr_size == 8 ? &cc8 : &cc4;
 }
 
@@ -65,7 +65,7 @@ bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
     }
     if (!row->lift(f, dc, func)) return false;
     split_entry(f);
-    for (u32 b = 0; b < f->blocks.count; ++b) vec_push(&f->blk_wmask, PIR_BLK_CALL);
+    for (u32 b = 0; b < f->blocks.count; ++b) vec_push(&f->blk_wmask, PirBlkMask{ 0, 1 });
     return true;
 }
 

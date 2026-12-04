@@ -1,6 +1,8 @@
 // Callee information for call sites: prototypes from the type system (callback) or a summary computed from the
 // callee's code — register arguments live at entry (callee liveness), stack arguments read, `ret N`, x87 returns.
 #include "ir/x86_code.h"
+#include "ir/arm64_code.h"
+#include "ir/arm32_code.h"
 #include "analysis/dynimport.h"
 #include "decomp/trace.h"
 #include "ir/vl.h"
@@ -158,8 +160,9 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u32 self
                 // a variadic callee spills every register, but only its named arguments must come from here
                 const u32 named = s->va_fixed ? s->va_fixed : 1u;
                 const u32 na = s->variadic && s->int_args > named ? named : s->int_args;
-                for (u32 i = 0; i < na; ++i)
-                    if ((s->int_mask >> i) & 1) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i % 6] : fast[i & 1]);
+                const u32 nreg = cc->int_arg_count ? (cc->int_arg_count < 8 ? (u32)cc->int_arg_count : 8u) : 2u;
+                for (u32 i = 0; i < na && i < nreg; ++i)
+                    if ((s->int_mask >> i) & 1) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i] : fast[i & 1]);
                 for (u32 i = 0; i < 8; ++i)
                     if ((s->float_mask >> i) & 1 && i < cc->float_arg_count) *use |= 1ull << cc->float_args[i];
             }
@@ -186,8 +189,8 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u32 self
 
 // Widths at which the callee of a call / tail jump reads its integer register arguments (prototype, else summary);
 // 0 = unknown or not read.
-static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]) {
-    for (u32 i = 0; i < 6; ++i) w[i] = 0;
+static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[8]) {
+    for (u32 i = 0; i < 8; ++i) w[i] = 0;
     if (!d.ok || (d.in.meta.category != ZYDIS_CATEGORY_CALL && d.in.meta.category != ZYDIS_CATEGORY_UNCOND_BR &&
                   d.in.meta.category != ZYDIS_CATEGORY_COND_BR))
         return;
@@ -203,14 +206,14 @@ static void callee_widths(Decompiler* dc, const DInsn& d, u8 w[6]) {
         for (u32 i = 0; i < p->nargs && i < 16; ++i) {
             const bool fl = p->arg_kind[i] == ARGK_FLOAT;
             const u32 k = cc->positional ? i : fl ? NONE : ni++;
-            if (!fl && k < 6 && k < cc->int_arg_count) w[k] = p->arg_size[i] ? p->arg_size[i] : (u8)cc->ptr_size;
+            if (!fl && k < 8 && k < cc->int_arg_count) w[k] = p->arg_size[i] ? p->arg_size[i] : (u8)cc->ptr_size;
         }
         return;
     }
     if (kind != CALLEE_FUNC) return;
     const FuncSummary* s = decomp_summary(dc, fn);
     if (s && s->state == 2)
-        for (u32 i = 0; i < 6; ++i) w[i] = s->int_width[i];
+        for (u32 i = 0; i < 8; ++i) w[i] = s->int_width[i];
 }
 
 // Argument widths: how wide each argument register is read while it may still hold the value the caller passed (int
@@ -223,9 +226,9 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
     const u32 n = c->nblocks;
     if (entry >= n) return true;
     const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
-    const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
+    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 8 ? (u32)cc->int_arg_count : 8u) : 2u;
     u64 arg_mask = 0;
-    for (u32 r = 0; r < nr && r < 6; ++r) arg_mask |= 1ull << (regs ? regs[r] : (r ? AR_DX : AR_CX));
+    for (u32 r = 0; r < nr; ++r) arg_mask |= 1ull << (regs ? regs[r] : (r ? AR_DX : AR_CX));
     u64* held = arena_push_array<u64>(&dc->arena, n);
     if (!held) return false;
     held[entry] = arg_mask;
@@ -263,7 +266,7 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
                         }
                         for (u32 q = 0; q < 2; ++q) {
                             if (gs[q] < 0 || !((m >> gs[q]) & 1)) continue;
-                            for (u32 r = 0; r < nr && r < 6; ++r)
+                            for (u32 r = 0; r < nr; ++r)
                                 if ((regs ? regs[r] : (r ? AR_DX : AR_CX)) == (u8)gs[q] && s->int_width[r] < sz) s->int_width[r] = (u8)sz;
                         }
                     }
@@ -271,9 +274,9 @@ static bool arg_widths(Decompiler* dc, FuncCode* c, const u64* def, u32 entry, F
                 const u8 cat = d.in.meta.category;
                 if (cat == ZYDIS_CATEGORY_CALL || cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
                     // a call / tail jump passing an argument on: the callee's width
-                    u8 cw[6];
+                    u8 cw[8];
                     callee_widths(dc, d, cw);
-                    for (u32 r = 0; r < nr && r < 6; ++r) {
+                    for (u32 r = 0; r < nr; ++r) {
                         const u8 reg = regs ? regs[r] : (r ? AR_DX : AR_CX);
                         if (cw[r] && ((m >> reg) & 1) && s->int_width[r] < cw[r]) s->int_width[r] = cw[r];
                     }
@@ -318,8 +321,8 @@ static bool arg_state_meet(ArgPtrState* dst, const ArgPtrState& src) {
     return false;
 }
 
-static void record_extent(u16 ext[6], u8 arg, i64 total, u32 sz) {
-    if (arg >= 6 || !sz) return;
+static void record_extent(u16 ext[8], u8 arg, i64 total, u32 sz) {
+    if (arg >= 8 || !sz) return;
     if (total < 0 || total >= ARG_EXT_MAX) return;
     const i64 end = total + (i64)sz;
     if (end <= 0 || end > ARG_EXT_MAX) return;
@@ -348,7 +351,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
     const CallConvDesc* cc = abi_cc(dc->cc);
     const u8 ptr_size = cc->ptr_size;
     const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
-    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 6 ? (u32)cc->int_arg_count : 6u) : 2u;
+    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 8 ? (u32)cc->int_arg_count : 8u) : 2u;
     Track t = c->entry[b];
     const u32 end = c->blk_insn[b + 1];
     for (u32 i = c->blk_insn[b]; i < end; ++i) {
@@ -380,8 +383,8 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                     if (esz) {
                         const i64 bytes = t.r[AR_CX].v * (i64)esz;
                         if (bytes > 0 && bytes <= ARG_EXT_MAX) {
-                            if (cur->r[AR_DI].arg < 6) record_extent(ext, cur->r[AR_DI].arg, cur->r[AR_DI].off, (u32)bytes);
-                            if (is_movs && cur->r[AR_SI].arg < 6)
+                            if (cur->r[AR_DI].arg < 8) record_extent(ext, cur->r[AR_DI].arg, cur->r[AR_DI].off, (u32)bytes);
+                            if (is_movs && cur->r[AR_SI].arg < 8)
                                 record_extent(ext, cur->r[AR_SI].arg, cur->r[AR_SI].off, (u32)bytes);
                         }
                     }
@@ -395,7 +398,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                     if (o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) continue;
                     u32 bsz = 0, boff = 0;
                     const int gb = gpr_of(o.mem.base, &bsz, &boff);
-                    if (gb >= 0 && gb < 16 && cur->r[gb].arg < 6) {
+                    if (gb >= 0 && gb < 16 && cur->r[gb].arg < 8) {
                         const i64 total = (i64)cur->r[gb].off + o.mem.disp.value;
                         const u32 sz = o.size / 8 ? (u32)(o.size / 8) : 1u;
                         record_extent(ext, cur->r[gb].arg, total, sz);
@@ -411,7 +414,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                     if (cs && cs->state == 2) {
                         for (u32 m = 0; m < nr; ++m) {
                             const u8 reg = regs ? regs[m] : (m ? AR_DX : AR_CX);
-                            if (cur->r[reg].arg < 6 && cs->arg_extent[m] > 0)
+                            if (cur->r[reg].arg < 8 && cs->arg_extent[m] > 0)
                                 record_extent(ext, cur->r[reg].arg, cur->r[reg].off, cs->arg_extent[m]);
                         }
                     }
@@ -432,14 +435,14 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                             t.r[cc->int_args[2]].v > 0 && t.r[cc->int_args[2]].v <= ARG_EXT_MAX) {
                             const u32 sz = (u32)t.r[cc->int_args[2]].v;
                             const u8 r0 = cc->int_args[0], r1 = cc->int_args[1];
-                            if (cur->r[r0].arg < 6) record_extent(ext, cur->r[r0].arg, cur->r[r0].off, sz);
-                            if (mik == 1 && cur->r[r1].arg < 6) record_extent(ext, cur->r[r1].arg, cur->r[r1].off, sz);
+                            if (cur->r[r0].arg < 8) record_extent(ext, cur->r[r0].arg, cur->r[r0].off, sz);
+                            if (mik == 1 && cur->r[r1].arg < 8) record_extent(ext, cur->r[r1].arg, cur->r[r1].off, sz);
                         }
                     } else if (mik == 3) {
                         if (t.r[cc->int_args[1]].kind == AV_CONST &&
                             t.r[cc->int_args[1]].v > 0 && t.r[cc->int_args[1]].v <= ARG_EXT_MAX) {
                             const u8 r0 = cc->int_args[0];
-                            if (cur->r[r0].arg < 6)
+                            if (cur->r[r0].arg < 8)
                                 record_extent(ext, cur->r[r0].arg, cur->r[r0].off, (u32)t.r[cc->int_args[1]].v);
                         }
                     }
@@ -492,10 +495,10 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                             cur->sp[si] = { ARG_EXT_UNK, 0 };
                         }
                     }
-                    const ArgPtrState sv = cur->r[gs].arg < 6 ? cur->r[gs] : ArgPtrState{ ARG_EXT_UNK, 0 };
+                    const ArgPtrState sv = cur->r[gs].arg < 8 ? cur->r[gs] : ArgPtrState{ ARG_EXT_UNK, 0 };
                     if (match < *nspills) {
                         cur->sp[match] = sv;
-                    } else if (!ext && sv.arg < 6 && *nspills < ARG_EXT_SPILLS &&
+                    } else if (!ext && sv.arg < 8 && *nspills < ARG_EXT_SPILLS &&
                                so >= -0x100000 && so <= 0x100000) {
                         const u32 si = (*nspills)++;
                         spill_off[si] = (i32)so;
@@ -547,7 +550,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                             const i64 so = t.r[gb].v + d.op[1].mem.disp.value;
                             for (u32 si = 0; si < *nspills; ++si) {
                                 if (spill_off[si] == so) {
-                                    cur->r[gd] = cur->sp[si].arg < 6 ? cur->sp[si] : ArgPtrState{ ARG_EXT_UNK, 0 };
+                                    cur->r[gd] = cur->sp[si].arg < 8 ? cur->sp[si] : ArgPtrState{ ARG_EXT_UNK, 0 };
                                     handled = true;
                                     break;
                                 }
@@ -558,7 +561,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                            d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].mem.index == ZYDIS_REGISTER_NONE) {
                     u32 bsz = 0, boff = 0;
                     const int gb = gpr_of(d.op[1].mem.base, &bsz, &boff);
-                    if (gb >= 0 && cur->r[gb].arg < 6) {
+                    if (gb >= 0 && cur->r[gb].arg < 8) {
                         const i64 noff = (i64)cur->r[gb].off + d.op[1].mem.disp.value;
                         if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX)
                             cur->r[gd] = { cur->r[gb].arg, (i32)noff };
@@ -571,7 +574,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                 } else if ((d.in.mnemonic == ZYDIS_MNEMONIC_ADD || d.in.mnemonic == ZYDIS_MNEMONIC_SUB) &&
                            d.in.operand_count_visible >= 2 && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
                     const i64 iv = d.op[1].imm.is_signed ? d.op[1].imm.value.s : (i64)d.op[1].imm.value.u;
-                    if (cur->r[gd].arg < 6 && iv >= -ARG_EXT_MAX * 2 && iv <= ARG_EXT_MAX * 2) {
+                    if (cur->r[gd].arg < 8 && iv >= -ARG_EXT_MAX * 2 && iv <= ARG_EXT_MAX * 2) {
                         const i64 noff = d.in.mnemonic == ZYDIS_MNEMONIC_ADD ? (i64)cur->r[gd].off + iv : (i64)cur->r[gd].off - iv;
                         if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX) cur->r[gd].off = (i32)noff;
                         else cur->r[gd] = { ARG_EXT_UNK, 0 };
@@ -580,7 +583,7 @@ static void arg_ext_step_block(Decompiler* dc, const FuncCode* c, u32 b, u32 ent
                     }
                     handled = true;
                 } else if (d.in.mnemonic == ZYDIS_MNEMONIC_INC || d.in.mnemonic == ZYDIS_MNEMONIC_DEC) {
-                    if (cur->r[gd].arg < 6) {
+                    if (cur->r[gd].arg < 8) {
                         const i64 noff = (i64)cur->r[gd].off + (d.in.mnemonic == ZYDIS_MNEMONIC_INC ? 1 : -1);
                         if (noff >= -ARG_EXT_MAX && noff <= ARG_EXT_MAX) cur->r[gd].off = (i32)noff;
                         else cur->r[gd] = { ARG_EXT_UNK, 0 };
@@ -607,7 +610,7 @@ static bool arg_extents(Decompiler* dc, FuncCode* c, u32 entry, FuncSummary* s) 
     const u32 n = c->nblocks;
     if (!n || entry >= n || !s->int_args) return true;
     const u8* regs = cc->int_arg_count ? cc->int_args : nullptr;
-    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 6 ? (u32)cc->int_arg_count : 6u) : 2u;
+    const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 8 ? (u32)cc->int_arg_count : 8u) : 2u;
     const u64 mark = dc->arena.used;
     ArgBlkState* in = arena_push_array_raw<ArgBlkState>(&dc->arena, n);
     u8* dirty = arena_push_array<u8>(&dc->arena, n);
@@ -651,13 +654,13 @@ static bool arg_extents(Decompiler* dc, FuncCode* c, u32 entry, FuncSummary* s) 
         }
         if (!changed) break;
     }
-    u16 ext[6] = {};
+    u16 ext[8] = {};
     for (u32 b = 0; b < n; ++b) {
         if (!reached[b]) continue;
         ArgBlkState cur = in[b];
         arg_ext_step_block(dc, c, b, entry, &cur, in, dirty, spill_off, &nspills, nullptr, ext);
     }
-    for (u32 k = 0; k < 6; ++k) s->arg_extent[k] = k < s->int_args ? ext[k] : 0;
+    for (u32 k = 0; k < 8; ++k) s->arg_extent[k] = k < s->int_args ? ext[k] : 0;
     dc->arena.used = mark;
     return true;
 }
@@ -881,10 +884,10 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             if (iu & ~bd & 0xFFFF) {
                 // a callee reading an argument register no wider than every path wrote it (`mov r9b, 1; call f`
                 // with f reading r9b, or full-width overwrite) does not read the caller's entry value
-                u8 cw[6];
+                u8 cw[8];
                 callee_widths(dc, d, cw);
-                const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
-                for (u32 r = 0; r < nr && r < 6; ++r) {
+                const u32 nr = cc->int_arg_count ? (cc->int_arg_count < 8 ? (u32)cc->int_arg_count : 8u) : 2u;
+                for (u32 r = 0; r < nr; ++r) {
                     const u8 reg = cc->int_arg_count ? cc->int_args[r] : (r ? AR_DX : AR_CX);
                     if ((cw[r] && low[reg] >= cw[r]) || low[reg] >= cc->ptr_size) iu &= ~(1ull << reg);
                 }
@@ -1204,7 +1207,7 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         if ((in >> AR_CX) & 1) { s->int_args = 1; s->int_mask |= 1u; }
         if ((in >> AR_DX) & 1) { s->int_args = 2; s->int_mask |= 2u; }
     }
-    for (u32 k = 0; k < 6; ++k)
+    for (u32 k = 0; k < 8; ++k)
         if (!((s->int_mask >> k) & 1)) s->int_width[k] = 0;
     for (u32 i = 0; i < cc->float_arg_count && i < 8; ++i)
         if ((in >> cc->float_args[i]) & 1) s->float_mask |= (u8)(1u << i);
@@ -1214,7 +1217,7 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             if ((s->float_mask >> i) & 1 && s->int_args < i + 1) s->int_args = (u8)(i + 1);
     }
     if (!arg_extents(dc, c, entry, s)) return false;
-    for (u32 k = 0; k < 6; ++k)
+    for (u32 k = 0; k < 8; ++k)
         if (!((s->int_mask >> k) & 1)) s->arg_extent[k] = 0;
     s->stack_args = (u8)(stack_args > 32 ? 32 : stack_args);
     s->written = written;
@@ -1530,7 +1533,7 @@ static bool have_summary(Decompiler* d, u32 func) { return d->sums[func].state |
 
 static const FuncSummary* summary_get(Decompiler* d, u32 func) {
     if (!d->sums || func >= d->an->func_count) return nullptr;
-    if (!isa_is_x86(d->an->funcs[func].isa)) return nullptr;      // bytecode: prototypes come from the module (ir/vl.h)
+    if (!isa_is_native(d->an->funcs[func].isa)) return nullptr;      // bytecode: prototypes come from the module (ir/vl.h)
     FuncSummary* s = &d->sums[func];
     if (s->state || pull_summary(d, func)) {
         rec_dep(d, func, s);
@@ -1552,10 +1555,17 @@ static const FuncSummary* summary_get(Decompiler* d, u32 func) {
         r->frames.data[r->frames.count++] = ++r->next_id;
     }
     if (!d->spec || !shared_take(d, func, s)) {
-        FuncCode c;
-        if (code_load(d, func, &c)) {
-            compute(d, &c, s);
-            code_release(d, &c);
+        const Arch arch = d->an->prog->img.arch;
+        if (arch == ARCH_ARM64) {
+            arm64_summarize(d, func, s);
+        } else if (arch == ARCH_ARM32) {
+            arm32_summarize(d, func, s);
+        } else {
+            FuncCode c;
+            if (code_load(d, func, &c)) {
+                compute(d, &c, s);
+                code_release(d, &c);
+            }
         }
         if (framed) shared_publish(d, func, s, first);
         if (DecompSumCache* sc = d->opt.sums) {

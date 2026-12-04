@@ -2513,6 +2513,8 @@ static void group_slots(Lift* L) {
 
 bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const Analysis* a = dc->an;
+    if (a->prog->img.arch == ARCH_ARM64) return pir_lift_arm64(f, dc, func);
+    if (a->prog->img.arch == ARCH_ARM32) return pir_lift_arm32(f, dc, func);
     if (func < a->func_count && !isa_is_x86(a->funcs[func].isa)) return false;     // bytecode: no lifter yet (MANAGED.md T4)
     pir_reset(f);
     f->an = a;
@@ -2586,9 +2588,9 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
         }
         L.d = last;
         lift_terminator(&L, b, last);
-        vec_push(&f->blk_wmask, L.wmask | (L.blk_call ? PIR_BLK_CALL : 0));
+        vec_push(&f->blk_wmask, PirBlkMask{ L.wmask, (u8)(L.blk_call ? 1 : 0) });
     }
-    while (f->blk_wmask.count < f->blocks.count) vec_push(&f->blk_wmask, PIR_BLK_CALL);   // tail-call stubs
+    while (f->blk_wmask.count < f->blocks.count) vec_push(&f->blk_wmask, PirBlkMask{ 0, 1 });   // tail-call stubs
     // Tail-call stubs for conditional jumps to other functions.
     for (u32 i = 0; i < L.stubs.count; ++i) {
         const PendingStub ps = L.stubs.data[i];

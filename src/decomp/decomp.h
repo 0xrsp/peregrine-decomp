@@ -136,12 +136,12 @@ struct FuncSummary {
     u8 ret;                         // RetKind
     u8 ret_size;                    // return byte width when known (e.g. 8 for x86 edx:eax), 0 = default/ptr
     u8 noreturn;
-    u8 int_width[6];                // widest read of each integer argument register (0 = not read directly)
+    u8 int_width[8];                // widest read of each integer argument register (0 = not read directly)
     u8 variadic;                    // takes the address of its stack arguments (va_start)
     u8 va_fixed;                    // variadic: named arguments before that address (0 = unknown)
     u8 stack_width[16];             // widest read of each stack argument slot (0 = not read; pointer size: whole or
                                     // address taken / read at an offset inside the slot)
-    u16 arg_extent[6];              // max byte extent (disp + size, capped at 4096) accessed through integer arg
+    u16 arg_extent[8];              // max byte extent (disp + size, capped at 4096) accessed through integer arg
                                     // register k (0 = none/unknown)
     u64 written;                    // registers (AbiReg 0..47) some path may write, callees included; volatile ones
                                     // outside it keep their value across a call (MSVC LTCG relies on that)

@@ -79,6 +79,16 @@ u32 pir_loc(PirFunc* f, u8 space, u16 reg, u32 size, i32 off) {
 }
 
 static u32 reg_size(const PirFunc* f, u16 reg) {
+    if (f->arch == ARCH_ARM64) {
+        if (reg <= 30 || reg == A64_SP) return 8;
+        if (reg >= A64_V0 && reg < A64_V0 + 32) return 16;
+        return 8;
+    }
+    if (f->arch == ARCH_ARM32) {
+        if (reg < 16) return 4;
+        if (reg >= A32_D0 && reg < A32_D0 + 32) return 8;
+        return 4;
+    }
     if (reg < 16) return f->ptr;
     if (reg < PR_ST0) return 64;
     if (reg < PR_MM0) return 8;
@@ -223,7 +233,7 @@ u8 pir_cond_negate(u8 cc) { return cc ^ 1; }
 
 const char* pir_flag_name(u8 kind) {
     static const char* const n[] = { "sub", "add", "logic", "inc", "dec", "neg", "fcmp", "cf", "result", "umul", "smul",
-                                     "adc", "sbb", "zero", "zf", "cmpstr", "unknown" };
+                                     "adc", "sbb", "arm_sbc", "zero", "zf", "cmpstr", "unknown" };
     static_assert(ARRAY_COUNT(n) == FK_UNKNOWN + 1, "one name per FlagKind");
     return kind < ARRAY_COUNT(n) ? n[kind] : "x";
 }

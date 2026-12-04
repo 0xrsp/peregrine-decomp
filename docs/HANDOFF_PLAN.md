@@ -2,7 +2,7 @@
 
 **Worktree**: `K:\source\peregrine-decomp\.claude\worktrees\analysis-decomp-arm`
 **Branch**: `feat/analysis-decomp-arm` (cut from `dev` @ `58f0b8b`)
-**Baseline status**: Both `release` and `debug` presets build warning-free (`-j 6`, `clang-cl` / LLVM 23.1.5 / Ninja). Full test suite passes **100%: 573 tests, 1,243,732 checks, 0 failed**.
+**Current status**: **Waves 1–4C COMPLETE** (all Track 1–4 work done; only Future Work Package C `pgisa` custom encoder/decoder remains). Both `release` and `debug` presets build warning-free (`-j 6`, `clang-cl` / LLVM 23.1.5 / Ninja). Full test suite passes **100%: 611 tests, 1,314,872 checks, 0 failed**.
 
 > **Build / Workflow reminders (`CLAUDE.md`)**:
 > - Stay strictly inside the worktree `K:\source\peregrine-decomp\.claude\worktrees\analysis-decomp-arm` on `feat/analysis-decomp-arm`.
@@ -41,6 +41,18 @@
 - **ARM VIXL** (`https://gitlab.arm.com/runtimes/vixl`, rev `294fb659be4b6d22fe57a7c3dd8f85573e117023`, BSD-3-Clause) vendored cleanly into `third_party/vixl/` (simulator/debugger omitted, zero edits to `third_party/vixl/`).
 - **`cmake/vixl.cmake`**: automatically picked up by `CMakeLists.txt`, compiles `vixl.lib` (AArch64 + A32 + T32/Thumb-2) warning-free on both `release` and `debug` presets, and **already links `vixl` privately into `peregrine_core`**.
 - **`docs/ISA_ENGINE_PLAN.md`**: 5-phase future roadmap for building our own unified `pgisa` x86-16/32/64 + ARM32/Thumb-2/ARM64 encoder+decoder library to eventually replace both Zydis and VIXL behind `src/arch/`.
+
+### Commit `eee11d8` — Wave 3: Managed T4 & Group B Native-Runtime (Work Package A — DONE)
+- Shared bytecode `AnalysisOptions` (`deleted`/`data`/`strings`/`funcs`), loop-header prologues (`vl_prologue_begin`/`end`), `PirIndirect::case_base` for JVM `tableswitch` & Dalvik `packed-switch`.
+- WebAssembly: EH arms & `try_table`/`delegate`, `wasm_post_ssa` SIMD folding, stripped `__stack_pointer`, `WINIT_REF_NULL` + active element table map `call_indirect`, passive/multi-memory/`__heap_base`/`__memory_base`, external DWARF, Source Map v3 VLQ, `DW_OP_WASM_location` locals & DWARF globals (`tests/test_wasm_ext.cpp`).
+- .NET CIL & R2R: merged ref-type widening, string local propagation, parameter width preservation, edge-copy deduplication, Portable PDB sequence points (`cli_line_at` + external `<stem>.pdb`), `cil_call_proto` generic substitution, `stobj`/`initobj`, multi-block exception filters, `lock`/`using`/`foreach` (`cil_idioms.{h,cpp}`), R2R `InstanceMethodEntryPoints` (section 109), delay-load thunks (section 106), manifest metadata (section 112), `__generic_ctx`, and helper name audit.
+- JVM & Dalvik: non-single-entry Dalvik try regions (`Exc.resources` & `Exc.nestedTry` unskipped across all 7 DEX fixtures), mid-block `synchronized`, JVM `jsr`/`ret` subroutine inlining, `StackMapTable`, shared Kotlin `@Metadata` (`kotlin_meta.{h,cpp}`), Dalvik iterative register type inference, and `javac`/`d8` idioms (`java_idioms.{h,cpp}`: lambdas, duplicated `finally`, string/enum switches, try-with-resources, `access$NNN`).
+- Group B Native-Runtime: `DFO_RUNTIME` PIR & CTree passes (`runtime_idioms.{h,cpp}`), field/global type propagation, IL2CPP v16..23 / v104+ / obfuscation / `il2cpp_init` fallback / `TK_ENUM`, NativeAOT generics / `InvokeMap` / `VirtualInvokeMap` / RTTI vtables & types, GraalVM `ImageCodeInfo` / `DynamicHub` vtables (21 & 25+) / Linux ELF uncompressed refs / `ACC_GRAAL64` / heap ref symbolization (`tests/test_groupb_ext.cpp`).
+
+### Commits `9822b37` & `fcaf8f3` & Wave 4C — Track 4: ARM32 / Thumb-2 / ARM64 Support (Work Package B — DONE)
+- **Wave 4A (`9822b37`)**: `ARCH_ARM32`/`ARCH_ARM64`, `ISA_ARM32`/`ISA_THUMB`/`ISA_ARM64`, 8 ARM `Abi` values, `arch_is_64`/`isa_is_native` sweep, `src/arch/arch.{h,cpp}`, `Analysis.isa_runs` + `an_cache` v8, CLI `--arch`, GUI `load_ui.cpp`, PE (`ARM64`/`ARM64EC`/`ARM64X` CHPE `CodeMap`/`ARMNT`/8-byte `.pdata`), COFF, TE, Raw, ELF (`EM_AARCH64`/`EM_ARM`, `$a`/`$t`/`$d`/`$x`, `.ARM.exidx`, relocs, PLT, `_start`), Mach-O (`ARM64`/`ARM32`, fat slices, ARM64E chained fixups, `__objc_stubs`, dyld slide v3/v5), freestanding cross-compiled ARM fixtures (`tests/fixtures/arm.cmake`), and `tests/test_arm_loaders.cpp`.
+- **Wave 4B (`fcaf8f3`)**: pure-POD VIXL wrappers (`src/arch/arm64.{h,cpp}`, `src/arch/arm32.{h,cpp}`) + colored `ISA_REGISTER`, `src/analysis/arm_pcrel.cpp`, ARM discovery/CFG/mode propagation/switches (ARM64 jump tables, Thumb-2 `TBB`/`TBH`, ARM32 `ADDLS`/`LDRLS`), gaps/overlaps/xrefs/crypto, PE/Mach-O/CFG ARM frames, PE ARM64 EH, ARM64 ObjC, Linux/Darwin/Windows `SVC` syscalls, entry/`main`, search/diff/sigs/BinExport, listing/stack-names, `tests/test_arm_disasm.cpp`, and `tests/test_arm_analysis.cpp` (>= 99% recall & precision across all 12 fixtures).
+- **Wave 4C**: `CallConvDesc` 8-arg ARM conventions (`ACC_AAPCS64`/`WIN64_ARM64`/`DARWIN_ARM64`/`AAPCS32`/`WIN32_ARM`), `PirBlkMask`, arch-neutral PIR/decompiler guards, DWARF & CodeView PDB ARM register maps, `src/ir/arm64_code.{h,cpp}` + `arm64_lift.cpp`, `src/ir/arm32_code.{h,cpp}` + `arm32_lift.cpp`, `calls.cpp` ARM dispatch, and `tests/test_arm_decomp.cpp`.
 
 ---
 
@@ -273,10 +285,10 @@ Fully specified in [docs/ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md): a 5-phase plan
 
 ## 4. Recommended Wave Schedule for Claude
 
-| Wave | Scope | Parallel Subagents | Gate |
+| Wave | Scope | Status | Gate |
 |---|---|---|---|
-| **Wave 3** | **Track 3 — Managed T4 + Group B** | 4 agents: (3A) Shared bytecode + Wasm, (3B) .NET CIL + type/edge-copy fixes + Portable PDB lines, (3C) JVM + Dalvik + `Exc.resources`/`Exc.nestedTry` + Kotlin `@Metadata`, (3D) Group B (`DFO_RUNTIME`, field/global types, IL2CPP, NativeAOT/R2R, GraalVM) | All `test_sem_*`, `test_vl_*`, `test_il2cpp`, `test_aot`, `test_wasm`, `test_fuzz` 100% pass |
-| **Wave 4A** | **Track 4 Phase B.1 — ARM Foundation & Loaders** | 3 agents: (4A-1) Enums + `arch_is_64`/`isa_is_native` sweep + `src/arch/arch.*` + `an_cache`/CLI/GUI, (4A-2) PE/COFF/TE/Raw ARM loaders, (4A-3) ELF + Mach-O ARM loaders + `tests/fixtures/arm.cmake` | Full x86/managed suite 100% pass; ARM fixtures load cleanly |
-| **Wave 4B** | **Track 4 Phase B.2 — VIXL Wrappers & ARM Analysis** | 3 agents: (4B-1) `src/arch/arm64.{h,cpp}` + `src/arch/arm32.{h,cpp}` wrapping `third_party/vixl`, (4B-2) `arm_pcrel.cpp` + discovery/CFG/mode propagation/switches/xrefs/gaps, (4B-3) frames/EH/RTTI/ObjC/syscalls/entry/search/diff/listing | ARM64 & ARM32/Thumb-2 accuracy >= 99% vs `llvm-nm`/`llvm-pdbutil`; disasm vs `llvm-objdump` |
-| **Wave 4C** | **Track 4 Phase B.3 + B.4 — ARM PIR Lifters & Decompiler** | 3 agents: (4C-1) `CallConvDesc`/`PirBlkMask`/PIR/decompiler arch guards + DWARF/PDB ARM regs, (4C-2) `arm64_code.*` + `arm64_lift.cpp` + `calls.cpp` ARM64, (4C-3) `arm32_code.*` + `arm32_lift.cpp` + `calls.cpp` ARM32 + `tests/test_arm_decomp.cpp` | Full test suite (release + debug, 0 warnings) + ARM decomp tests 100% pass |
-| **Future** | **Work Package C — `pgisa`** | Follow [docs/ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md) Phases 1–5 | Differential equivalence vs Zydis & VIXL; remove `third_party/zydis` & `third_party/vixl` |
+| **Wave 3** | **Track 3 — Managed T4 + Group B** | **DONE (`eee11d8`)** | All `test_sem_*`, `test_vl_*`, `test_il2cpp`, `test_aot`, `test_wasm`, `test_wasm_ext`, `test_groupb_ext`, `test_fuzz` 100% pass |
+| **Wave 4A** | **Track 4 Phase B.1 — ARM Foundation & Loaders** | **DONE (`9822b37`)** | Full x86/managed suite + `test_arm_loaders` 100% pass |
+| **Wave 4B** | **Track 4 Phase B.2 — VIXL Wrappers & ARM Analysis** | **DONE (`fcaf8f3`)** | ARM64 & ARM32/Thumb-2 accuracy >= 99% vs `llvm-nm`/`llvm-pdbutil`; disasm & 30K fuzz 100% pass |
+| **Wave 4C** | **Track 4 Phase B.3 + B.4 — ARM PIR Lifters & Decompiler** | **DONE** | Full test suite (release + debug, 0 warnings, 611/611 tests, 1,314,872 checks, 0 failed) + `test_arm_decomp` 100% pass |
+| **Future** | **Work Package C — `pgisa`** | **Deferred (out of scope)** | Follow [docs/ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md) Phases 1–5 |

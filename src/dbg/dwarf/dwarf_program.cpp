@@ -3,6 +3,7 @@
 // (FN_DEBUG), DW_AT_noreturn functions join the noreturn set, and program_line_at answers source-line queries.
 #include "analysis/program.h"
 #include "analysis/gopclntab.h"
+#include "arch/abi.h"
 #include "core/sort.h"
 #include "core/vec.h"
 #include "dbg/dwarf/debugfile.h"
@@ -297,4 +298,93 @@ bool program_line_at(const Program* p, Rva rva, const char** file, u32* line) {
     if (p->wasm_sm && wasm_sourcemap_line_at(p->wasm_sm, rva, file, line)) return true;
     if (const CliModule* cli = cli_module_of(&p->img); cli && cli_line_at(cli, rva, file, line)) return true;
     return false;
+}
+
+static u32 dwarf_type_byte_size(const Dwarf* d, u32 ti) {
+    for (u32 hop = 0; hop < 8 && ti < d->type_count; ++hop) {
+        const DwType& t = d->types[ti];
+        if (t.kind == DWT_TYPEDEF || t.kind == DWT_CONST || t.kind == DWT_VOLATILE || t.kind == DWT_RESTRICT ||
+            t.kind == DWT_ATOMIC) {
+            if (t.target == DW_NONE || t.target == ti) break;
+            ti = t.target;
+            continue;
+        }
+        if ((t.flags & DWTF_SIZE_KNOWN) && t.size <= 0xFFFFFFFFull) return (u32)t.size;
+        break;
+    }
+    return 0;
+}
+
+u32 dwarf_debug_vars(const Program* p, Rva func, DebugVar* out, u32 cap) {
+    const Dwarf* dw = p ? p->dwarf : nullptr;
+    if (!dw || p->img.format == FMT_WASM) return 0;
+    const u64 va = p->img.base + func;
+    const u32 fi = dwarf_func_at(dw, va);
+    if (fi == DW_NONE || fi >= dw->func_count) return 0;
+    const DwFunc& df = dw->funcs[fi];
+    if (df.low != va) return 0;
+    const Arch arch = p->img.arch;
+    const CallConvDesc* cc = abi_cc(abi_default_cc(p->img.abi, arch));
+    const u32 ptr = image_ptr_size(&p->img);
+    bool have_fb = false;
+    i64 fb_bias = 0;
+    if (df.frame_base_count && df.frame_base < dw->loc_count) {
+        const DwLoc& fb = dw->locs[df.frame_base];
+        if (fb.kind == DWL_CFA) {
+            have_fb = true;
+            fb_bias = arch_is_x86(arch) ? (i64)ptr : 0;
+        } else if (fb.kind == DWL_REG && dwarf_reg_abi(arch, fb.reg) == cc->sp_reg) {
+            have_fb = true;
+            fb_bias = 0;
+        } else if (fb.kind == DWL_BREG && dwarf_reg_abi(arch, fb.reg) == cc->sp_reg) {
+            have_fb = true;
+            fb_bias = fb.value;
+        }
+    }
+    u32 n = 0;
+    for (u32 i = 0; i < df.var_count; ++i) {
+        const u32 vi = df.first_var + i;
+        if (vi >= dw->var_count) break;
+        const DwVar& dv = dw->vars[vi];
+        if (dv.func != fi || (dv.kind != DWV_PARAM && dv.kind != DWV_LOCAL)) continue;
+        const char* name = dwarf_str(dw, dv.name);
+        if (!name[0]) continue;
+        const bool param = dv.kind == DWV_PARAM;
+        DebugVar v = {};
+        v.name = name;
+        v.size = dwarf_type_byte_size(dw, dv.type);
+        v.reg = AR_NONE;
+        for (u32 k = 0; k < dv.loc_count; ++k) {
+            const u32 li = dv.first_loc + k;
+            if (li >= dw->loc_count) break;
+            const DwLoc& l = dw->locs[li];
+            if (l.pieces > 1) continue;
+            if (l.kind == DWL_FBREG && have_fb && !(v.flags & DV_STACK)) {
+                const i64 fo = l.value + fb_bias;
+                if (fo >= -0x1000000 && fo <= 0x1000000) {
+                    v.frame_off = (i32)fo;
+                    v.flags |= DV_STACK;
+                }
+            }
+            if (l.kind == DWL_REG && (!(v.flags & DV_REG) || (param && l.lo <= df.low && df.low < l.hi))) {
+                const u8 r = dwarf_reg_abi(arch, l.reg);
+                if (r != AR_NONE) {
+                    v.reg = r;
+                    v.flags |= DV_REG;
+                }
+            }
+        }
+        if (param) v.flags |= DV_PARAM;
+        if (n < cap) out[n] = v;
+        ++n;
+    }
+    const u32 m = n < cap ? n : cap;
+    u32 w = 0;
+    for (u32 i = 0; i < m; ++i) {
+        if (!(out[i].flags & DV_PARAM)) continue;
+        const DebugVar t = out[i];
+        for (u32 k = i; k > w; --k) out[k] = out[k - 1];
+        out[w++] = t;
+    }
+    return n;
 }

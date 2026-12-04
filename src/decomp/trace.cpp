@@ -388,7 +388,7 @@ const char* dc_trace_fed_text(Decompiler* d, u8 kind, u32 func, u32 k) {
 
 // ---- the PIR before the emitter ----
 
-static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 944, "PirFunc changed: copy the new fields in pir_copy");
+static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 952, "PirFunc changed: copy the new fields in pir_copy");
 
 static void pir_copy_scalars(PirFunc* dst, const PirFunc* src) {
     dst->an = src->an;

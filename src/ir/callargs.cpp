@@ -159,11 +159,12 @@ static bool variadic_callee(PirFunc* f, u32 target, u32* fixed) {
 // Stored to the outgoing argument area it is a register save (`mov [rsp+20h], rdi` in a shrink-wrapped prologue), never
 // an argument.
 static bool saved_input(PirFunc* f, u32 v) {
-    if (f->arch != ARCH_X64 || v == NONE || v >= f->vals.count) return false;
+    if (!arch_is_64(f->arch) || v == NONE || v >= f->vals.count) return false;
     const PirVal& x = f->vals.data[v];
     if (x.kind != V_SSA || x.def != NONE || x.loc == NONE) return false;
     const PirLoc& l = f->locs.data[x.loc];
-    return l.space == LS_REG && l.reg < 48 && l.reg != AR_SP && !abi_is_volatile(f->cc, (u8)l.reg);
+    const u32 max_abi = arch_is_arm(f->arch) ? 64u : 48u;
+    return l.space == LS_REG && l.reg < max_abi && l.reg != f->cc->sp_reg && !abi_is_volatile(f->cc, (u8)l.reg);
 }
 
 // Stack arguments [first, first + n) past the `min` the callee reads: drop trailing register saves.
@@ -259,8 +260,8 @@ bool pir_prune_calls(PirFunc* f) {
                 for (u32 i = 0; i < B.npred; ++i) {
                     const u32 p = f->preds.data[B.pred + i];
                     if (p >= nb || f->blocks.data[p].rpo == NONE) continue;
-                    const u64 w = f->blk_wmask.data[p];
-                    m |= (w & PIR_BLK_CALL) ? w & ~PIR_BLK_CALL : blk_in[p] | w;
+                    const PirBlkMask w = f->blk_wmask.data[p];
+                    m |= w.has_call ? w.regs : blk_in[p] | w.regs;
                 }
                 if (m != blk_in[b]) { blk_in[b] = m; changed = true; }
             }
@@ -307,8 +308,8 @@ bool pir_prune_calls(PirFunc* f) {
             if (sum && sum->state == 2 && sum->int_mask) {
                 if (f->opt.count_chg != f->opt.nchg || f->opt.count_kill != f->opt.nkill) pir_count_uses(f);
                 static const u8 fast[2] = { AR_CX, AR_DX };
-                const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
-                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
+                const u8* iregs = cc->int_arg_count ? cc->int_args : (arch_is_x86(f->arch) ? fast : nullptr);
+                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : (arch_is_x86(f->arch) ? 2u : 0u);
                 const bool is_tail = (op->flags & OPF_TAIL) != 0;
                 for (u32 pos = 0; pos < nr && pos < niregs && 2 + pos < total; ++pos) {
                     const bool fl = cc->positional && ((sum->float_mask >> pos) & 1);
@@ -329,8 +330,8 @@ bool pir_prune_calls(PirFunc* f) {
             // Prune trailing unread register positions when no stack arguments follow.
             if (sum && sum->state == 2 && sum->int_mask && m == 2 + nr) {
                 static const u8 fast[2] = { AR_CX, AR_DX };
-                const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
-                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
+                const u8* iregs = cc->int_arg_count ? cc->int_args : (arch_is_x86(f->arch) ? fast : nullptr);
+                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : (arch_is_x86(f->arch) ? 2u : 0u);
                 while (m > 2) {
                     const u32 pos = m - 3;
                     const bool fl = cc->positional && ((sum->float_mask >> pos) & 1);
@@ -640,7 +641,7 @@ bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
         if (proto_size == 8) {
             ret64 = true;
         } else if (!proto_size) {
-            const u32 dxloc = f->reg_loc[AR_DX];
+            const u32 dxloc = f->cc->ret_int_hi < PR_COUNT ? f->reg_loc[f->cc->ret_int_hi] : NONE;
             bool any_ret = false, dx_all = true;
             for (u32 i = 0; i < f->ops.count && dx_all; ++i) {
                 const PirOp& op = f->ops.data[i];

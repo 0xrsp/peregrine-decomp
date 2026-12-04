@@ -128,3 +128,4 @@ bool find_strings(Builder* b);                // strings.cpp
 void prepare_signatures(Builder* b);          // sigpass.cpp: the sets for this image
 void match_signatures(Builder* b);            // sigpass.cpp: after each round's CFG, before the noreturn set
 const SigHit* sig_hit_at(const Builder* b, Rva rva);
+bool vm_analyze(Analysis* a, const AnalysisOptions* opts);

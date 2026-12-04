@@ -241,6 +241,13 @@ Il2Info* attach(Program* p, const u8* data, u64 size, char* err, u32 err_cap) {
     if (!arena_init(&info->arena, ARENA_RESERVE)) { free(info); snprintf(err, err_cap, "out of address space"); return nullptr; }
     const f64 t0 = timer_now();
     if (!il2_meta_parse(&info->meta, &info->arena, data, size, err, err_cap)) {
+        // Even when metadata is encrypted/unreadable, try partial il2_bin probe via il2cpp_init to report any found registrations.
+        u64 cr = 0, mr = 0;
+        if (il2_locate_from_init(&p->img, &cr, &mr)) {
+            const size_t n = strlen(err);
+            snprintf(err + n, err_cap - n, " (partial il2_bin: code_reg=0x%llX, meta_reg=0x%llX)",
+                     (unsigned long long)cr, (unsigned long long)mr);
+        }
         arena_free(&info->arena);
         free(info);
         return nullptr;

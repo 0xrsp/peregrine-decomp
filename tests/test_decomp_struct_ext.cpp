@@ -134,7 +134,9 @@ bool x64_proto_cb(void* user, Rva target, const char* /*name*/, DecompProto* out
     return false;
 }
 
-bool x64_field_cb(void* /*user*/, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+bool x64_field_cb(void* /*user*/, const char* ptr_type, u32 off, u32 size, char* path, u32 cap, char* ftype, u32 ftype_cap) {
+    (void)ftype;
+    (void)ftype_cap;
     if (!ptr_type || strcmp(ptr_type, "struct S *") != 0) return false;
     if (off == 0 && size == 0) { if (cap) path[0] = 0; return true; }
     if (off == 0x10 && size == 4) { snprintf(path, cap, "val"); return true; }

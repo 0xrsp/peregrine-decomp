@@ -54,8 +54,14 @@ typedef u8 (*DecompInlineFn)(void* user, Rva at, bool func);
 
 // Member path of the bytes [p + off, p + off + size) for a variable declared as `T *` with T a struct / union (the
 // prototype's C type text, "struct Game_Player_o *"): writes "fields.hp" and returns true, false when no member starts
-// there with that size. db_decomp_field (user = the Database*) answers from the program's type table.
-typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
+// there with that size. When `ftype` / `ftype_cap` are non-null / non-zero, also writes the leaf field's C type text
+// ("" if anonymous / by-value aggregate). db_decomp_field (user = the Database*) answers from the program's type table.
+typedef bool (*DecompFieldFn)(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                              char* ftype, u32 ftype_cap);
+
+// Declared C type text of a global data item starting at `rva` (user UT_DATATYPE, else debug / IL2CPP / AOT global
+// type): writes C type text into `type_buf` and returns true when known. db_decomp_data_type answers from the Database*.
+typedef bool (*DecompGlobalTypeFn)(void* user, Rva rva, char* type_buf, u32 cap);
 
 // Name of the function pointer at byte offset `off` of the table that the function behind `target` (a function start or
 // an import slot) returns: run-time import tables of other programs (db_decomp_table). Tables of the program itself are
@@ -78,7 +84,8 @@ enum DecompFold : u32 {
     DFO_GOTO = 1 << 10,             // fewer gotos: jumps to returns duplicated, gotos over code made ifs, dead code dropped
     DFO_BOOL = 1 << 11,             // && / || / ! simplification
     DFO_NAMES = 1 << 12,            // locals named by role: fl1.. for words of bit flags (v |= 4, v & 8) instead of v<n>
-    DFO_ALL = (1 << 13) - 1,
+    DFO_RUNTIME = 1 << 13,          // collapse managed/AOT runtime write barriers, null/bounds guards, init guards
+    DFO_ALL = (1 << 14) - 1,
 };
 enum DecompDecls : u8 { DDECL_SCOPE, DDECL_TOP };            // declarations where used / all at the top
 enum DecompInlineMode : u8 { DINL_AUTO, DINL_NONE, DINL_SMALL };  // thunks / wrappers / getters; nothing; small callees too
@@ -102,6 +109,7 @@ struct DecompOptions {
     DecompInlineFn inline_choice;   // user records (inline this call / always inline this function), null = none
     DecompTableFn table;            // members of tables imported functions return, called with `user`; null = none
     DecompFieldFn field;            // members of typed struct pointers (`p->fields.hp`), called with `user`; null = none
+    DecompGlobalTypeFn data_type;   // declared C type text of global data items, called with `user`; null = none
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
     bool frozen;                    // nothing behind the callbacks changes while the decompiler lives: prototype
                                     // answers are kept from one function to the next

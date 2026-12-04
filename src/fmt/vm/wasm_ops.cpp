@@ -610,18 +610,38 @@ Rva global_slot(const IsaCtx* c, const WasmInfo* w, u64 index) {
 
 // Linear address -> Rva when it falls inside a placed data segment (strict: constants are mostly not addresses), or
 // anywhere in the mapped linear memory (`any_mapped`: memarg offsets above the lowest data segment).
-Rva data_addr(const WasmInfo* w, u64 addr, bool any_mapped) {
-    if (!w || w->mem_base == RVA_NONE || addr >= w->mem_mapped) return RVA_NONE;
-    if (any_mapped) return addr >= w->data_low ? w->mem_base + (Rva)addr : RVA_NONE;
-    u32 lo = 0, hi = w->data_by_off_count;           // last placed segment starting at or before addr
+Rva data_addr(const WasmInfo* w, u32 mem_idx, u64 addr, bool any_mapped) {
+    if (!w) return RVA_NONE;
+    Rva mbase = RVA_NONE;
+    u64 mmapped = 0;
+    u64 dlow = ~0ull;
+    const u32* by_off = nullptr;
+    u32 by_off_count = 0;
+    if (w->mem_maps && mem_idx < w->mem_count) {
+        const WasmMemMap& mm = w->mem_maps[mem_idx];
+        mbase = mm.base;
+        mmapped = mm.mapped;
+        dlow = mm.data_low;
+        by_off = mm.data_by_off;
+        by_off_count = mm.data_by_off_count;
+    } else if (mem_idx == 0) {
+        mbase = w->mem_base;
+        mmapped = w->mem_mapped;
+        dlow = w->data_low;
+        by_off = w->data_by_off;
+        by_off_count = w->data_by_off_count;
+    }
+    if (mbase == RVA_NONE || addr >= mmapped) return RVA_NONE;
+    if (any_mapped) return addr >= dlow ? mbase + (Rva)addr : RVA_NONE;
+    u32 lo = 0, hi = by_off_count;           // last placed segment starting at or before addr
     while (lo < hi) {
         const u32 mid = (lo + hi) / 2;
-        if (w->datas[w->data_by_off[mid]].offset <= addr) lo = mid + 1;
+        if (w->datas[by_off[mid]].offset <= addr) lo = mid + 1;
         else hi = mid;
     }
     if (!lo) return RVA_NONE;
-    const WasmData& d = w->datas[w->data_by_off[lo - 1]];
-    return addr - d.offset < d.size ? w->mem_base + (Rva)addr : RVA_NONE;
+    const WasmData& d = w->datas[by_off[lo - 1]];
+    return addr - d.offset < d.size ? mbase + (Rva)addr : RVA_NONE;
 }
 
 bool reloc_site(const WasmInfo* w, Rva at) {
@@ -702,15 +722,22 @@ bool wasm_isa_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* o
         case 0x41: case 0x42: {
             const u64 v = op.op == 0x41 ? (u64)(u32)op.a : op.a;
             if (w && w->relocatable && !reloc_site(w, rva + 1)) break;     // objects: only relocated constants
-            out->ref = data_addr(w, v, w && w->relocatable);
+            out->ref = data_addr(w, 0, v, w && w->relocatable);
             out->ref_kind = VACC_OFFSET;
             break;
         }
+        case WOP_FC + 8: {                              // memory.init data, mem -> data xref to placed/passive segment
+            if (w && op.a < w->data_count && w->datas[op.a].rva != RVA_NONE) {
+                out->ref = w->datas[op.a].rva;
+                out->ref_kind = VACC_READ;
+            }
+            break;
+        }
         default:
-            if ((op.imm == WI_MEMARG || op.imm == WI_MEMARG_LANE) && op.c == 0 && op.b && w && w->mem_base != RVA_NONE &&
+            if ((op.imm == WI_MEMARG || op.imm == WI_MEMARG_LANE) && op.b && w && op.c < w->mem_count &&
                 (!w->relocatable || reloc_site(w, rva + op.vec_off))) {
                 // constant address in the memarg offset (wasm-ld code: i32.const 0; i32.load offset=<global>)
-                out->ref = data_addr(w, op.b, true);
+                out->ref = data_addr(w, (u32)op.c, op.b, true);
                 out->ref_kind = is_store(op.op) ? VACC_WRITE : VACC_READ;
             }
             break;
@@ -723,22 +750,44 @@ bool wasm_isa_decode(const IsaCtx* c, const u8* p, u32 avail, Rva rva, VmInsn* o
 
 u32 wasm_isa_targets(const IsaCtx* c, const VmInsn* in, Rva* out, u32 cap) {
     const WasmInfo* w = wasm_info(c->mod);
-    const WasmFunc* f = w ? func_of(c, w) : nullptr;
-    if (!f || !c->img || in->rva >= c->img->mem_size) return 0;
+    if (!w || !c->img || in->rva >= c->img->mem_size) return 0;
     u32 avail = c->img->mem_size - in->rva;
     if (c->func != RVA_NONE && in->rva >= c->func && in->rva - c->func < c->func_size) {
         const u32 func_avail = c->func_size - (in->rva - c->func);
         if (func_avail < avail) avail = func_avail;
     }
     WasmOp op;
-    if (!wasm_decode_op(c->img->mem + in->rva, avail, &op) || op.op != 0x0E) return 0;
-    VmReader r = vr_make(c->img->mem + in->rva, op.len, op.vec_off);
-    const u32 total = op.vec_count + 1;
-    for (u32 i = 0; i <= op.vec_count; ++i) {
-        const u32 label = vr_uleb32(&r);
-        if (i < cap) out[i] = wasm_branch_target(w, f, in->rva, label);
+    if (!wasm_decode_op(c->img->mem + in->rva, avail, &op)) return 0;
+    if (op.op == 0x0E) {
+        const WasmFunc* f = func_of(c, w);
+        if (!f) return 0;
+        VmReader r = vr_make(c->img->mem + in->rva, op.len, op.vec_off);
+        const u32 total = op.vec_count + 1;
+        for (u32 i = 0; i <= op.vec_count; ++i) {
+            const u32 label = vr_uleb32(&r);
+            if (i < cap) out[i] = wasm_branch_target(w, f, in->rva, label);
+        }
+        return total;
     }
-    return total;
+    if ((op.op == 0x11 || op.op == 0x13) && w->table_maps && op.b < w->table_count) {
+        const WasmTableMap& tm = w->table_maps[op.b];
+        u32 n = 0;
+        for (u32 s = 0; s < tm.count && tm.first + s < w->table_func_count && n < 256; ++s) {
+            const u32 fi = w->table_funcs[tm.first + s];
+            if (fi == VM_NONE || fi >= w->func_count || !wasm_types_equal(w, w->funcs[fi].type, (u32)op.a)) continue;
+            bool imp;
+            const Rva tr = func_target(c, w, fi, &imp);
+            if (tr == RVA_NONE) continue;
+            bool dup = false;
+            const u32 check = n < cap ? n : cap;
+            for (u32 k = 0; k < check && !dup; ++k) dup = out[k] == tr;
+            if (dup) continue;
+            if (n < cap) out[n] = tr;
+            ++n;
+        }
+        return n;
+    }
+    return 0;
 }
 
 void put_float(VmTokBuf* t, f64 v, bool is32, u64 bits) {

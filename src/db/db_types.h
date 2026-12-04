@@ -57,7 +57,10 @@ bool db_decomp_proto(void* db, Rva target, const char* name, DecompProto* out);
 // decomp.h DecompFieldFn backed by the database's type table (user = the Database*): `p->path` for a typed pointer.
 // DecompTableFn (user = the Database*): from the other programs of the project.
 bool db_decomp_table(void* db, Rva target, u32 off, char* name, u32 cap);
-bool db_decomp_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap);
+bool db_decomp_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                     char* ftype = nullptr, u32 ftype_cap = 0);
+// decomp.h DecompGlobalTypeFn backed by the database's type table (user = the Database*).
+bool db_decomp_data_type(void* db, Rva rva, char* type_buf, u32 cap);
 // A copy of the table's string at pool offset `off` that stays valid while the table grows (library types copied in)
 // and after rebuilds, until db_types_free. Null for 0 / out of range.
 const char* db_types_stable_str(Database* db, u32 off);

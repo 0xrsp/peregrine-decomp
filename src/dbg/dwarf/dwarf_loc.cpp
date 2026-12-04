@@ -90,6 +90,7 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
     out->kind = DWL_EXPR;
     out->reg = 0;
     out->value = 0;
+    out->offset = 0;
     out->pieces = 0;
     if (len == 0) { out->kind = DWL_NONE; return; }
     Cur c = cur_make(p, len);
@@ -110,6 +111,13 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
     } else if (op == DW_OP_constx || op == DW_OP_GNU_const_index) {
         u64 a;
         if (dw_addrx(u, cur_uleb(&c), &a)) { is_const = true; val = (i64)a; }
+    } else if (op == DW_OP_WASM_location) {
+        const u8 wkind = cur_u8(&c);
+        u64 idx = 0;
+        if (wkind <= 2) idx = cur_uleb(&c);
+        else if (wkind == 3) idx = cur_u32(&c);
+        else c.bad = true;
+        if (!c.bad) { kind = DWL_WASM_LOCAL; reg = wkind; val = (i64)idx; }
     } else if (op >= DW_OP_lit0 && op <= DW_OP_lit31) { is_const = true; val = op - DW_OP_lit0; }
     else {
         is_const = true;
@@ -127,6 +135,34 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
         }
     }
     if (c.bad) return;
+    if (kind == DWL_WASM_LOCAL) {
+        i64 add_off = 0;
+        u8 pieces = 0;
+        bool ok_tail = true;
+        while (cur_left(&c) > 0 && !c.bad && ok_tail) {
+            const u8 nop = cur_u8(&c);
+            if (nop == DW_OP_plus_uconst) {
+                add_off += (i64)cur_uleb(&c);
+            } else if (nop == DW_OP_stack_value) {
+                if (cur_left(&c) != 0) ok_tail = false;
+                break;
+            } else if (nop == DW_OP_piece) {
+                cur_uleb(&c);
+                if (!c.bad) pieces = cur_left(&c) ? 2 : 1;
+                break;
+            } else {
+                ok_tail = false;
+            }
+        }
+        if (!c.bad && ok_tail) {
+            out->kind = DWL_WASM_LOCAL;
+            out->reg = reg;
+            out->value = val;
+            out->offset = add_off;
+            out->pieces = pieces;
+        }
+        return;
+    }
     if (cur_left(&c) == 0) {
         if (is_const) kind = DWL_ADDR;                  // a lone constant is the address of the object
         out->kind = kind;
@@ -135,6 +171,11 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
         return;
     }
     const u8 next = cur_u8(&c);
+    if (next == DW_OP_plus_uconst && kind == DWL_ADDR) {
+        val += (i64)cur_uleb(&c);
+        if (!c.bad && cur_left(&c) == 0) { out->kind = DWL_ADDR; out->value = val; }
+        return;
+    }
     if (next == DW_OP_stack_value && is_const && cur_left(&c) == 0) { out->kind = DWL_IMPLICIT; out->value = val; return; }
     if ((next == DW_OP_GNU_push_tls_address || next == DW_OP_form_tls_address) && (is_const || kind == DWL_ADDR) &&
         cur_left(&c) == 0) {

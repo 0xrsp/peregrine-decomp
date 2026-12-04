@@ -97,14 +97,16 @@ enum DwLocKind : u8 {
     DWL_CFA,                    // the CFA itself (frame bases)
     DWL_TLS,                    // thread-local, offset `value`
     DWL_IMPLICIT,               // no storage, constant `value` (DW_OP_const* / lit* + stack_value)
+    DWL_WASM_LOCAL,             // DW_OP_WASM_location: reg = kind (0 local, 1/3 global, 2 stack), value = index, offset = plus_uconst
     DWL_EXPR,                   // anything else: raw expression in expr_sec at expr_off / expr_len
 };
 
 struct DwLoc {
     u64 lo, hi;                 // pc range this entry applies to; [0, ~0) = everywhere
     i64 value;
+    i64 offset;                 // DWL_WASM_LOCAL: trailing DW_OP_plus_uconst offset (0 if none)
     u32 expr_off, expr_len;     // raw expression bytes (always set)
-    u8 kind, reg, expr_sec;     // DwLocKind, DWARF register, DwSec of the expression bytes
+    u8 kind, reg, expr_sec;     // DwLocKind, DWARF register (or wasm kind 0..3), DwSec of the expression bytes
     u8 pieces;                  // DW_OP_piece count (> 0 means kind describes only the first piece)
 };
 
@@ -176,6 +178,13 @@ struct DwLine {
     u8 discriminator;           // low 8 bits
 };
 
+struct DwGlobal {
+    u64 addr;                   // DWL_ADDR address (linear offset on Wasm, VA elsewhere)
+    u32 var;                    // index into Dwarf::vars
+    u32 name;                   // string pool offset
+    u32 type;                   // index into Dwarf::types, DW_NONE
+};
+
 struct DwarfStats {
     u32 units, dies, bad_units;
     f64 parse_ms;
@@ -199,6 +208,7 @@ struct Dwarf {
     DwFile* files; u32 file_count;
     DwLine* lines; u32 line_count;          // sequences sorted by start address, rows in program order
     u32* funcs_by_addr; u32 funcs_by_addr_count;    // top-level funcs with pc, sorted by low
+    DwGlobal* globals; u32 global_count;            // file-scope / static DW_TAG_variable with DWL_ADDR, sorted by addr
     DwarfStats stats;
     char warnings[512];
 };

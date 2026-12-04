@@ -25,6 +25,8 @@ struct VlLifterDesc {
     // The module's signatures win over the decompiler's prototype callback (type libraries match C names; managed
     // metadata is exact). False (wasm): DWARF / user prototypes first.
     bool proto_first;
+    // Call-site prototype (e.g. generic instantiation at `insn`), optional.
+    bool (*call_proto)(const PirFunc* f, Rva insn, DecompProto* out);
 };
 
 struct VlReg {
@@ -44,6 +46,8 @@ const VlLifterDesc* vl_lifter(u8 isa);                       // null when the IS
 bool vl_lift(PirFunc* f, Decompiler* dc, u32 func);
 // Prototype from the module tables of the image's VM (method / import signatures), false when unknown.
 bool vl_proto(const Analysis* a, Rva target, DecompProto* out);
+// Call-site specific prototype (e.g. CIL generic method instantiation at `insn`), false when not overridden.
+bool vl_call_proto(const PirFunc* f, Rva insn, DecompProto* out);
 // The ISA of `target` has proto_first set (managed metadata): vl_proto before any callback.
 bool vl_proto_first(const Analysis* a, Rva target);
 // The calling convention row bytecode functions use (no registers, no stack: arguments are LS_VAR / exact lists).
@@ -87,8 +91,8 @@ void vb_ret(VlBuild* b, u32 v);                               // v = NONE: retur
 void vb_branch(VlBuild* b);
 void vb_cbranch(VlBuild* b, u32 cond);                        // cond: any size, != 0 = taken (succ 0)
 // switch on `index`: targets per index value, explicit default; adds a PirIndirect record (index set after SSA by
-// vl_fix_switches).
-void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt);
+// vl_fix_switches). `case_base` shifts emitted case labels without subtracting from `index`.
+void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt, i64 case_base = 0);
 // "(I[CLjava/lang/String;Z)V" -> "ILLZ" (VIN_PARAMS): one letter per parameter, L for references and arrays.
 u32 desc_param_letters(const char* desc, char* buf, u32 cap);
 // A function's prologue (parameters into their slots, zeroed locals) runs once: when a branch goes back to the entry

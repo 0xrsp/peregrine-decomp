@@ -109,7 +109,9 @@ static u32 resolve_record_ptr(Database* db, const TypeTable* t, const char* ptr_
     return (rt->kind == TK_STRUCT || rt->kind == TK_UNION) && !(rt->flags & TF_FORWARD) ? rec : 0;
 }
 
-bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                     char* ftype, u32 ftype_cap) {
+    if (ftype && ftype_cap) ftype[0] = 0;
     Database* db = (Database*)user;
     if (!db || !ptr_type || !cap) return false;
     TypesLock lock;
@@ -134,7 +136,22 @@ bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* 
         snprintf(path + cur, cap - cur, "%s%s", cur ? "." : "", mn);
         ft = m0.type;
     }
-    return ft && field_off == off && type_size(t, ft) == size && path[0];
+    const bool ok = ft && field_off == off && type_size(t, ft) == size && path[0];
+    if (ok && ftype && ftype_cap) decomp_type_text(t, ft, ftype, ftype_cap);
+    return ok;
+}
+
+bool db_decomp_data_type(void* user, Rva rva, char* type_buf, u32 cap) {
+    if (type_buf && cap) type_buf[0] = 0;
+    Database* db = (Database*)user;
+    if (!db || !type_buf || !cap || rva == RVA_NONE) return false;
+    TypesLock lock;
+    Rva start = RVA_NONE;
+    const u32 ty = db_type_at(db, rva, &start);
+    if (!ty || start != rva) return false;
+    const TypeTable* t = db_types(db);
+    decomp_type_text(t, ty, type_buf, cap);
+    return type_buf[0] != 0;
 }
 
 bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out) {

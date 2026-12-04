@@ -109,7 +109,15 @@ void name_vtable_slots(Program* p, const NaoInfo* n, Vec<AotName>* names, Vec<Rv
             const Rva t = slot(mt, i);
             if (t == RVA_NONE || !image_is_exec(img, t) || is_named(t)) continue;
             if (base && slot(base, i) == t) continue;
-            if (i < 3) snprintf(buf, sizeof(buf), "%s::%s", mt->name, object_slots[i]);
+            const char* vs = nullptr;
+            u32 depth = 0;
+            for (const NaoMethodTable* cur = mt; cur && !vs && depth < 64; ++depth) {
+                vs = nao_vslot_name(n, cur->rva, (u16)i);
+                if (vs) break;
+                cur = cur->related != RVA_NONE && (cur->flags & NAO_MT_KIND_MASK) == 0 ? nao_mt_at(n, cur->related) : nullptr;
+            }
+            if (vs && vs[0]) snprintf(buf, sizeof(buf), "%s::%s", mt->name, vs);
+            else if (i < 3) snprintf(buf, sizeof(buf), "%s::%s", mt->name, object_slots[i]);
             else snprintf(buf, sizeof(buf), "%s::vslot_%u", mt->name, i);
             vec_push(names, AotName{ t, arena_strdup(&p->arena, buf, strlen(buf)) });
             vec_push(seeds, t);     // a target reached from several types keeps the first (base-most) name
@@ -139,6 +147,11 @@ void attach_nao(Program* p) {
         vec_push(&names, AotName{ n->methods[i].rva, n->methods[i].name });
         vec_push(&seeds, n->methods[i].rva);
     }
+    for (u32 i = 0; i < n->invoke_method_count; ++i) {
+        if (!image_is_exec(img, n->invoke_methods[i].rva)) continue;
+        vec_push(&names, AotName{ n->invoke_methods[i].rva, n->invoke_methods[i].name });
+        vec_push(&seeds, n->invoke_methods[i].rva);
+    }
     name_vtable_slots(p, n, &names, &seeds);
     merge_symbols(p, &names);
     p->dbg_funcs = merge_rvas(p, p->dbg_funcs, p->dbg_func_count, &seeds, &p->dbg_func_count);
@@ -150,6 +163,59 @@ void attach_gvm(Program* p) {
     GvmInfo* g = arena_push_array<GvmInfo>(&p->arena, 1);
     if (!g || !gvm_open(g, &p->arena, &p->img)) return;
     p->gvm = g;
+    const Image* img = &p->img;
+    if (!g->method_count && (!g->hub_vtable_off || !g->vtable_entry_size)) return;
+
+    Vec<AotName> names = {};
+    Vec<Rva> seeds = {};
+    Vec<Rva> named = {};
+    for (u32 i = 0; i < p->sym_count; ++i) vec_push(&named, p->syms[i].rva);
+    for (u32 i = 0; i < g->method_count; ++i) {
+        const Rva r = g->methods[i].rva;
+        if (!image_is_exec(img, r)) continue;
+        if (!program_symbol_at(p, r)) vec_push(&names, AotName{ r, g->methods[i].name });
+        vec_push(&seeds, r);
+        vec_push(&named, r);
+    }
+    if (named.count > 1) {
+        Rva* tmp = (Rva*)malloc((size_t)named.count * sizeof(Rva));
+        if (tmp) radix_sort_u32(named.data, tmp, named.count);
+        free(tmp);
+        vec_unique(&named);
+    }
+    auto is_named = [&](Rva r) {
+        u32 lo = 0, hi = named.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (named.data[mid] < r) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo < named.count && named.data[lo] == r;
+    };
+    if (g->hub_vtable_off && g->vtable_entry_size) {
+        // Seed unnamed vtable slots (java.lang.Object first so inherited Object slots keep its name).
+        char buf[600];
+        for (u32 pass = 0; pass < 2; ++pass) {
+            for (u32 i = 0; i < g->hub_count; ++i) {
+                const GvmHub& h = g->hubs[i];
+                if (!h.name || !h.vtable_count || h.name[0] == '[') continue;
+                const bool is_obj = !strcmp(h.name, "java.lang.Object");
+                if ((pass == 0) != is_obj) continue;
+                for (u32 s = 0; s < h.vtable_count && s < 1024; ++s) {
+                    const Rva t = gvm_vtable_slot(g, img, &h, s);
+                    if (t == RVA_NONE || !image_is_exec(img, t) || is_named(t)) continue;
+                    snprintf(buf, sizeof(buf), "%s::vslot_%u", h.name, s);
+                    vec_push(&names, AotName{ t, arena_strdup(&p->arena, buf, strlen(buf)) });
+                    vec_push(&seeds, t);
+                }
+            }
+        }
+    }
+    merge_symbols(p, &names);
+    p->dbg_funcs = merge_rvas(p, p->dbg_funcs, p->dbg_func_count, &seeds, &p->dbg_func_count);
+    vec_free(&names);
+    vec_free(&seeds);
+    vec_free(&named);
 }
 
 // IDA-style label of a string: "a" + its words capitalized, from Latin-1 / UTF-16 contents.
@@ -183,7 +249,7 @@ const NaoString* nao_string_at(const NaoInfo* n, Rva obj) {
 // GraalVM code addresses image-heap objects relative to the heap base register (r14): [r14 + disp32].
 bool add_heap_base_xrefs(Builder* b, const GvmInfo* g) {
     const Image* img = b->img;
-    if (img->arch != ARCH_X64) return true;
+    if (img->arch != ARCH_X64 || g->uncompressed_refs || g->heap_base < 0) return true;
     ZydisDecoder dec;
     zyd_decoder(&dec, img->arch);
     const u32 n = b->insns.count;
@@ -225,11 +291,143 @@ bool add_heap_base_xrefs(Builder* b, const GvmInfo* g) {
     return true;
 }
 
+// Populates Analysis.rtti (classes, base hierarchies, vtables) from NativeAOT MethodTables and GraalVM DynamicHubs,
+// preserving any existing MSVC / Itanium RTTI entries and keeping classes sorted by type_desc and vtables by rva.
+void aot_add_rtti(Builder* b) {
+    const Program* p = b->prog;
+    const Image* img = b->img;
+    DepthState* d = &b->d;
+    const NaoInfo* n = p->nao;
+    const GvmInfo* g = p->gvm;
+    if (!n && !(g && g->hub_vtable_off && g->vtable_entry_size)) return;
+
+    HashMap seen_cls = {};
+    HashMap seen_vt = {};
+    for (u32 i = 0; i < d->classes.count; ++i) hm_put(&seen_cls, d->classes.data[i].type_desc, i + 1);
+    for (u32 i = 0; i < d->vtables.count; ++i) hm_put(&seen_vt, d->vtables.data[i].rva, 1);
+
+    const u32 orig_cls = d->classes.count;
+    const u32 orig_vt = d->vtables.count;
+    const u32 ptr = image_ptr_size(img);
+    char buf[640];
+
+    if (n && n->mt_count) {
+        Vec<u32> added_mt_idx = {};
+        Vec<u32> added_cls_id = {};
+        for (u32 i = 0; i < n->mt_count; ++i) {
+            const NaoMethodTable& mt = n->mts[i];
+            if (!mt.slots || (mt.flags & NAO_MT_KIND_MASK) != 0) continue;
+            const Rva vt_rva = mt.rva + 16 + ptr;
+            u32 dummy = 0;
+            if (vt_rva >= img->mem_size || hm_get(&seen_vt, vt_rva, &dummy)) continue;
+            u32 cls_id = 0;
+            if (hm_get(&seen_cls, mt.rva, &cls_id)) {
+                --cls_id;
+            } else {
+                const char* cname = nullptr;
+                if (mt.name) {
+                    cname = arena_strdup(&b->a->arena, mt.name, strlen(mt.name));
+                } else {
+                    snprintf(buf, sizeof(buf), "MethodTable_%llX", (unsigned long long)(img->base + mt.rva));
+                    cname = arena_strdup(&b->a->arena, buf, strlen(buf));
+                }
+                cls_id = d->classes.count;
+                vec_push(&d->classes, RttiClass{ mt.rva, cname, cname, RVA_NONE, 0, 0, 0 });
+                hm_put(&seen_cls, mt.rva, cls_id + 1);
+                vec_push(&added_mt_idx, i);
+                vec_push(&added_cls_id, cls_id);
+            }
+            const char* disp = d->classes.data[cls_id].display;
+            snprintf(buf, sizeof(buf), "%s::`vftable'", disp ? disp : "MethodTable");
+            const char* vname = arena_strdup(&b->a->arena, buf, strlen(buf));
+            vec_push(&d->vtables, Vtable{ vt_rva, mt.rva, cls_id, 0, mt.slots, vname, vname });
+            hm_put(&seen_vt, vt_rva, 1);
+        }
+        // Populate RttiBase chains (self first, then base MethodTables).
+        for (u32 k = 0; k < added_cls_id.count; ++k) {
+            const u32 cid = added_cls_id.data[k];
+            const NaoMethodTable* cur = &n->mts[added_mt_idx.data[k]];
+            const u32 first = d->bases.count;
+            u32 cnt = 0;
+            for (u32 depth = 0; cur && depth < 32; ++depth) {
+                u32 bcid = 0;
+                if (hm_get(&seen_cls, cur->rva, &bcid)) {
+                    vec_push(&d->bases, RttiBase{ bcid - 1, 0, 0, -1, 0, 0 });
+                    ++cnt;
+                }
+                cur = cur->related != RVA_NONE && (cur->flags & NAO_MT_KIND_MASK) == 0 ? nao_mt_at(n, cur->related) : nullptr;
+            }
+            d->classes.data[cid].first_base = first;
+            d->classes.data[cid].base_count = cnt;
+        }
+        vec_free(&added_mt_idx);
+        vec_free(&added_cls_id);
+    }
+
+    if (g && g->hub_count && g->hub_vtable_off && g->vtable_entry_size) {
+        for (u32 i = 0; i < g->hub_count; ++i) {
+            const GvmHub& h = g->hubs[i];
+            if (!h.name || !h.vtable_count || h.name[0] == '[') continue;
+            const Rva vt_rva = h.rva + g->hub_vtable_off;
+            u32 dummy = 0;
+            if (vt_rva >= img->mem_size || hm_get(&seen_vt, vt_rva, &dummy)) continue;
+            u32 cls_id = 0;
+            if (hm_get(&seen_cls, h.rva, &cls_id)) {
+                --cls_id;
+            } else {
+                const char* cname = arena_strdup(&b->a->arena, h.name, strlen(h.name));
+                cls_id = d->classes.count;
+                const u32 first = d->bases.count;
+                vec_push(&d->bases, RttiBase{ cls_id, 0, 0, -1, 0, 0 });
+                vec_push(&d->classes, RttiClass{ h.rva, cname, cname, RVA_NONE, 0, first, 1 });
+                hm_put(&seen_cls, h.rva, cls_id + 1);
+            }
+            const char* disp = d->classes.data[cls_id].display;
+            snprintf(buf, sizeof(buf), "%s::`vftable'", disp ? disp : "DynamicHub");
+            const char* vname = arena_strdup(&b->a->arena, buf, strlen(buf));
+            vec_push(&d->vtables, Vtable{ vt_rva, h.rva, cls_id, 0, h.vtable_count, vname, vname });
+            hm_put(&seen_vt, vt_rva, 1);
+        }
+    }
+
+    hm_free(&seen_cls);
+    hm_free(&seen_vt);
+
+    // Re-sort classes by type_desc (remapping cls indices in bases and vtables) and vtables by rva.
+    if (d->classes.count > orig_cls && d->classes.count > 1) {
+        struct ClsIdx { RttiClass c; u32 old_id; };
+        const u32 nc = d->classes.count;
+        ClsIdx* arr = (ClsIdx*)malloc((size_t)nc * sizeof(ClsIdx));
+        ClsIdx* tmp = (ClsIdx*)malloc((size_t)nc * sizeof(ClsIdx));
+        u32* remap = (u32*)malloc((size_t)nc * sizeof(u32));
+        if (arr && tmp && remap) {
+            for (u32 i = 0; i < nc; ++i) arr[i] = { d->classes.data[i], i };
+            radix_sort(arr, tmp, nc, [](const ClsIdx& x) { return x.c.type_desc; });
+            for (u32 i = 0; i < nc; ++i) {
+                d->classes.data[i] = arr[i].c;
+                remap[arr[i].old_id] = i;
+            }
+            for (u32 i = 0; i < d->bases.count; ++i)
+                if (d->bases.data[i].cls < nc) d->bases.data[i].cls = remap[d->bases.data[i].cls];
+            for (u32 i = 0; i < d->vtables.count; ++i)
+                if (d->vtables.data[i].cls < nc) d->vtables.data[i].cls = remap[d->vtables.data[i].cls];
+        }
+        free(arr);
+        free(tmp);
+        free(remap);
+    }
+    if (d->vtables.count > orig_vt && d->vtables.count > 1) {
+        Vtable* tmp = (Vtable*)malloc((size_t)d->vtables.count * sizeof(Vtable));
+        if (tmp) radix_sort(d->vtables.data, tmp, d->vtables.count, [](const Vtable& v) { return v.rva; });
+        free(tmp);
+    }
+}
+
 }  // namespace
 
 void program_attach_aot(Program* p) {
-    if (p->img.format != FMT_PE && p->img.format != FMT_ELF) return;
-    if (p->img.format == FMT_PE) attach_nao(p);
+    if (p->img.format != FMT_PE && p->img.format != FMT_ELF && p->img.format != FMT_MACHO) return;
+    attach_nao(p);
     if (!p->nao) attach_gvm(p);
 }
 
@@ -347,6 +545,7 @@ void aot_add_labels(Builder* b) {
             vec_push(labels, MetaLabel{ s.obj, string_label(b, img->mem + s.data, s.len, s.utf16, s.obj) });
         }
     }
+    aot_add_rtti(b);
 }
 
 const char* aot_summary(const Program* p, char* buf, u32 cap) {
@@ -360,9 +559,15 @@ const char* aot_summary(const Program* p, char* buf, u32 cap) {
         return buf;
     }
     if (const GvmInfo* g = p->gvm) {
-        snprintf(buf, cap, "GraalVM native-image%s%s%s%s, %u classes, %u string literals", g->vm_version[0] ? ", Java " : "",
-                 g->vm_version, g->is_dll ? ", shared library" : "", g->heap_size ? "" : " (no image heap)", g->hub_count,
-                 g->str_count);
+        if (g->method_count) {
+            snprintf(buf, cap, "GraalVM native-image%s%s%s%s, %u classes, %u methods, %u string literals",
+                     g->vm_version[0] ? ", Java " : "", g->vm_version, g->is_dll ? ", shared library" : "",
+                     g->heap_size ? "" : " (no image heap)", g->hub_count, g->method_count, g->str_count);
+        } else {
+            snprintf(buf, cap, "GraalVM native-image%s%s%s%s, %u classes, %u string literals",
+                     g->vm_version[0] ? ", Java " : "", g->vm_version, g->is_dll ? ", shared library" : "",
+                     g->heap_size ? "" : " (no image heap)", g->hub_count, g->str_count);
+        }
         return buf;
     }
     return nullptr;

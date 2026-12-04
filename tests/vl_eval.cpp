@@ -9,6 +9,7 @@
 // "unsupported" (reported with the text), never a silent pass.
 #include "vl_eval.h"
 #include "managed_fixtures.h"
+#include "dbg/dwarf/dwarf.h"
 #include "decomp/decomp.h"
 #include "fmt/vm/module.h"
 #include "fmt/vm/wasm.h"
@@ -94,9 +95,10 @@ enum VeObjKind : u8 { OB_OBJ, OB_ARR, OB_STR, OB_SB /* string builder */, OB_BOX
                       // (items: target, method pairs; a multicast one has several), an enumerator (items: collection, index)
                       OB_LIST, OB_DICT, OB_DELEG, OB_ENUMR,
                       OB_LAMBDA };
-// OB_LAMBDA (JVM `__lambda(impl, captures...)`): calling any method of its functional interface runs the target with
-// the captures first; LK_THEN / LK_COMPOSE are Function.andThen / compose of two lambdas (items[0], items[1]).
-enum VeLambdaKind : u8 { LK_CALL, LK_THEN, LK_COMPOSE };
+// OB_LAMBDA (JVM `__lambda(impl, captures...)`, `->`, `::`): calling any method of its functional interface runs the
+// target with the captures first; LK_THEN / LK_COMPOSE are Function.andThen / compose of two lambdas (items[0],
+// items[1]); LK_EXPR is a parsed `->` expression lambda; LK_CTOR is a `Type::new` constructor reference.
+enum VeLambdaKind : u8 { LK_CALL, LK_THEN, LK_COMPOSE, LK_EXPR, LK_CTOR };
 
 struct VeSlot {
     char name[128];
@@ -108,7 +110,7 @@ struct VeObj {
     bool valuetype;
     char cls[96];                   // class short name ("ArithmeticException", "Circle"); arrays: element type text + "[]"
     u32 elem;                       // OB_ARR: element type
-    Vec<VeVal> items;               // OB_ARR elements, OB_BOX value (items[0]), OB_LAMBDA captures
+    Vec<VeVal> items;               // OB_ARR elements, OB_BOX value (items[0]), OB_LAMBDA captures / frame snapshot
     Vec<u16> str;                   // OB_STR / OB_SB text (UTF-16)
     Vec<VeSlot> fields;             // OB_OBJ fields by name
     // OB_LAMBDA: target function (analysis index, NONE: a runtime method `cls`.`mname`), its declared parameter count
@@ -116,6 +118,7 @@ struct VeObj {
     u8 lparams;
     u32 lfunc;
     Rva ltarget;
+    u32 lparam_ids[8];              // LK_EXPR: local indices of lambda parameters
     char mname[64];
 };
 
@@ -124,11 +127,11 @@ struct VeObj {
 enum VeNodeKind : u8 {
     // statements
     N_BLOCK, N_DECL, N_EXPR, N_IF, N_WHILE, N_DO, N_FOR, N_SWITCH, N_CASE, N_DEFAULT, N_BREAK, N_CONTINUE, N_RETURN,
-    N_GOTO, N_LABEL, N_TRY, N_CATCH, N_FINALLY, N_FAULT, N_THROW, N_EMPTY,
+    N_GOTO, N_LABEL, N_TRY, N_CATCH, N_FINALLY, N_FAULT, N_THROW, N_EMPTY, N_LOCK, N_USING, N_FOREACH,
     // expressions
     E_NUM, E_FNUM, E_STR, E_NULL, E_VAR, E_GLOBAL, E_TYPE, E_BIN, E_LAND, E_LOR, E_NOT, E_NEG, E_BITNOT, E_ASSIGN,
     E_TERN, E_CALL, E_FIELD, E_ARROW, E_INDEX, E_CAST, E_NEW, E_NEWARR, E_INSTOF, E_AS, E_PREINC, E_POSTINC, E_DEREF,
-    E_ADDR, E_SUPER, E_COMMA, E_FUNCREF,
+    E_ADDR, E_SUPER, E_COMMA, E_FUNCREF, E_DEFAULT, E_LAMBDA, E_MREF,
 };
 
 struct VeNode {
@@ -274,6 +277,76 @@ u32 type_parse(VeCtx* X, const char* text);
 
 u32 type_size(VeCtx* X, u32 t) { return t && t < X->types.count ? X->types.data[t].size : 0; }
 
+u32 type_ptr(VeCtx* X, u32 elem, u32 size) {
+    const u32 sz = size ? size : 4;
+    for (u32 i = 1; i < X->types.count; ++i)
+        if (X->types.data[i].k == TY_PTR && X->types.data[i].elem == elem && X->types.data[i].size == sz) return i;
+    VeType t = {};
+    t.k = TY_PTR;
+    t.elem = elem;
+    t.size = sz;
+    snprintf(t.name, sizeof(t.name), "%s*", elem && elem < X->types.count ? X->types.data[elem].name : "void");
+    return type_add(X, t);
+}
+
+u32 dwarf_to_ve_type(VeCtx* X, const Dwarf* dw, u32 tid, bool peel_array, u32 depth = 0) {
+    if (!dw || depth > 16) return 0;
+    for (u32 guard = 0; guard < 32 && tid != DW_NONE && tid < dw->type_count; ++guard) {
+        const DwType& dt = dw->types[tid];
+        if (dt.kind == DWT_CONST || dt.kind == DWT_VOLATILE || dt.kind == DWT_RESTRICT ||
+            dt.kind == DWT_ATOMIC || dt.kind == DWT_TYPEDEF) {
+            tid = dt.target;
+            continue;
+        }
+        if (peel_array && dt.kind == DWT_ARRAY) {
+            tid = dt.target;
+            continue;
+        }
+        break;
+    }
+    if (tid == DW_NONE || tid >= dw->type_count) return type_parse(X, "void");
+    const DwType& dt = dw->types[tid];
+    switch (dt.kind) {
+        case DWT_BASE: {
+            // DWARF DW_ATE_*: 2 boolean, 4 float, 5 signed, 6 signed_char, 7 unsigned, 8 unsigned_char
+            if (dt.encoding == 4) {
+                if (dt.size == 4) return type_parse(X, "float");
+                if (dt.size == 8) return type_parse(X, "double");
+            }
+            if (dt.size == 1 || dt.size == 2 || dt.size == 4 || dt.size == 8) {
+                const bool uns = dt.encoding == 2 || dt.encoding == 7 || dt.encoding == 8;
+                return type_int(X, (u8)(dt.size * 8), uns);
+            }
+            return 0;
+        }
+        case DWT_POINTER: {
+            const u32 elem = dt.target != DW_NONE ? dwarf_to_ve_type(X, dw, dt.target, false, depth + 1) : type_parse(X, "void");
+            return type_ptr(X, elem ? elem : type_parse(X, "void"), (u32)dt.size);
+        }
+        case DWT_ENUM: {
+            if (dt.target != DW_NONE) return dwarf_to_ve_type(X, dw, dt.target, false, depth + 1);
+            if (dt.size == 1 || dt.size == 2 || dt.size == 4 || dt.size == 8)
+                return type_int(X, (u8)(dt.size * 8), dt.encoding == 7);
+            return 0;
+        }
+        case DWT_STRUCT: case DWT_CLASS: case DWT_UNION: {
+            const char* nm = dwarf_str(dw, dt.name);
+            if (nm[0]) {
+                for (u32 i = 0; i < X->structs.count; ++i)
+                    if (!strcmp(X->structs.data[i].name, nm)) {
+                        char sb[96];
+                        snprintf(sb, sizeof(sb), "struct %s", nm);
+                        return type_parse(X, sb);
+                    }
+            }
+            if (dt.size == 1 || dt.size == 2 || dt.size == 4 || dt.size == 8)
+                return type_int(X, (u8)(dt.size * 8), true);
+            return 0;
+        }
+        default: return 0;
+    }
+}
+
 u32 type_parse(VeCtx* X, const char* text) {
     char s[96];
     snprintf(s, sizeof(s), "%s", text);
@@ -304,6 +377,9 @@ u32 type_parse(VeCtx* X, const char* text) {
         return type_add(X, t);
     }
     if (p[0] == 'c' && !strncmp(p, "const ", 6)) return type_parse(X, p + 6);
+    if (p[0] == 'v' && !strncmp(p, "volatile ", 9)) return type_parse(X, p + 9);
+    if (p[0] == 'r' && !strncmp(p, "restrict ", 9)) return type_parse(X, p + 9);
+    if (p[0] == '_' && !strncmp(p, "_Atomic ", 8)) return type_parse(X, p + 8);
     if (java_vm(X) || X->isa == ISA_CIL) {
         static const VePrim JPRIMS[] = {
             { "boolean", TY_INT, 8, 1 }, { "byte", TY_INT, 8, 0 }, { "char", TY_INT, 16, 1 }, { "long", TY_INT, 64, 0 },
@@ -348,6 +424,26 @@ u32 type_parse(VeCtx* X, const char* text) {
                 t.size = (sz + align - 1) / align * align;
                 return type_add(X, t);
             }
+    }
+    if (X->isa == ISA_WASM && X->l && X->l->p.dwarf) {
+        const Dwarf* dw = X->l->p.dwarf;
+        const char* en = !strncmp(p, "enum ", 5) ? p + 5 : nullptr;
+        for (u32 i = 0; i < dw->type_count; ++i) {
+            const DwType& dt = dw->types[i];
+            if (en) {
+                if (dt.kind != DWT_ENUM || strcmp(dwarf_str(dw, dt.name), en)) continue;
+            } else {
+                if (dt.kind != DWT_TYPEDEF && dt.kind != DWT_BASE) continue;
+                if (strcmp(dwarf_str(dw, dt.name), p)) continue;
+            }
+            const u32 vt = dwarf_to_ve_type(X, dw, i, false);
+            if (vt && vt < X->types.count) {
+                VeType alias = X->types.data[vt];
+                snprintf(alias.name, sizeof(alias.name), "%s", p);
+                return type_add(X, alias);
+            }
+            break;
+        }
     }
     t.k = TY_REF;                                               // a class / interface / string / object
     t.size = 4;
@@ -719,6 +815,24 @@ bool is_cast(VeParser* P) {
     return true;
 }
 
+// Is `(` at the current position a Java lambda parameter list `() ->` or `(p0, p1) ->`?
+bool is_lambda_parens(VeParser* P) {
+    if (!java_vm(P->X) || !at(P, "(")) return false;
+    if (at(P, ")", 1) && at(P, "->", 2)) return true;
+    u32 k = 1;
+    for (;;) {
+        if (pk(P, k)->kind == DTK_TYPE) {
+            while (pk(P, k)->kind == DTK_TYPE) ++k;
+            while (is(pk(P, k), "*") || (is(pk(P, k), "[") && is(pk(P, k + 1), "]"))) k += is(pk(P, k), "*") ? 1 : 2;
+        }
+        if (pk(P, k)->kind != DTK_PARAM && pk(P, k)->kind != DTK_VAR) return false;
+        ++k;
+        if (is(pk(P, k), ",")) { ++k; continue; }
+        break;
+    }
+    return is(pk(P, k), ")") && is(pk(P, k + 1), "->");
+}
+
 u32 parse_primary(VeParser* P) {
     VeCtx* X = P->X;
     const VeTok* t = pk(P);
@@ -757,7 +871,8 @@ u32 parse_primary(VeParser* P) {
         bool uns = false, ll = false;
         for (const char* q = end; q && *q; ++q) {
             if (*q == 'u' || *q == 'U') uns = true;
-            if (*q == 'l' || *q == 'L' || *q == '6') ll = (q[0] == 'l' || q[0] == 'L') ? (q[1] == 'l' || q[1] == 'L' || ll) : true;
+            if (*q == 'l' || *q == 'L') { if (q[1] == 'l' || q[1] == 'L' || java_vm(X)) ll = true; }
+            else if (*q == '6') ll = true;
         }
         const bool dec = !(s[0] == '0' && s[1]);
         u8 bits = 32;
@@ -772,6 +887,16 @@ u32 parse_primary(VeParser* P) {
         const u32 n = node(P, E_STR);
         N(X, n).num = t->ref;                                     // the literal's rva
         ++P->pos;
+        return n;
+    }
+    if (java_vm(X) && (t->kind == DTK_VAR || t->kind == DTK_PARAM) && at(P, "->", 1)) {
+        const u32 n = node(P, E_LAMBDA);
+        const u32 pn = node(P, E_VAR);
+        N(X, pn).num = local_get(P->fn, t->text, 0);
+        N(X, n).first = pn;
+        N(X, n).num = 1;
+        P->pos += 2;
+        N(X, n).a = parse_expr(P, 0);
         return n;
     }
     if (t->kind == DTK_VAR || t->kind == DTK_PARAM) {
@@ -802,6 +927,15 @@ u32 parse_primary(VeParser* P) {
     if (t->kind == DTK_KEYWORD) {
         if (is(t, "null")) { ++P->pos; return node(P, E_NULL); }
         if (is(t, "true") || is(t, "false")) { const u32 n = node(P, E_NUM); N(X, n).num = is(t, "true"); N(X, n).op = 3; ++P->pos; return n; }
+        if (is(t, "default") && at(P, "(", 1)) {
+            P->pos += 2;
+            const u32 n = node(P, E_DEFAULT);
+            u32 ty = parse_type(P);
+            if (!ty && !at(P, ")")) { ty = type_parse(X, pk(P)->text); ++P->pos; }
+            N(X, n).type = ty;
+            expect(P, ")");
+            return n;
+        }
         if (is(t, "super") || is(t, "base")) {
             const u32 tok = P->pos++;
             const u32 sn = node(P, E_SUPER);
@@ -856,6 +990,33 @@ u32 parse_primary(VeParser* P) {
         if (is(t, "sizeof")) { fail(P, "sizeof"); return node(P, E_NULL); }
     }
     if (t->kind == DTK_LABEL) { fail(P, "label in expression"); return node(P, E_NULL); }
+    if (is_lambda_parens(P)) {
+        ++P->pos;
+        const u32 n = node(P, E_LAMBDA);
+        u32 first = NONE, last = NONE, np = 0;
+        if (!at(P, ")")) {
+            for (;;) {
+                u32 pty = 0;
+                if (pk(P)->kind == DTK_TYPE) pty = parse_type(P);
+                const VeTok* pt = pk(P);
+                const u32 pn = node(P, E_VAR);
+                N(X, pn).num = local_get(P->fn, pt->text, pty);
+                ++P->pos;
+                if (last == NONE) first = pn;
+                else N(X, last).next = pn;
+                last = pn;
+                ++np;
+                if (at(P, ",")) { ++P->pos; continue; }
+                break;
+            }
+        }
+        expect(P, ")");
+        expect(P, "->");
+        N(X, n).first = first;
+        N(X, n).num = np;
+        N(X, n).a = parse_expr(P, 0);
+        return n;
+    }
     if (at(P, "(")) {
         ++P->pos;
         const u32 e = parse_expr(P, 0);
@@ -871,6 +1032,15 @@ u32 parse_postfix(VeParser* P, u32 e) {
     VeCtx* X = P->X;
     for (;;) {
         if (P->bad) return e;
+        if (at(P, "::")) {
+            ++P->pos;
+            ++P->pos;
+            const u32 n = node(P, E_MREF);
+            N(X, n).tok = P->pos - 1;
+            N(X, n).a = e;
+            e = n;
+            continue;
+        }
         if (at(P, ".") || at(P, "->")) {
             const bool arrow = at(P, "->");
             ++P->pos;
@@ -953,8 +1123,8 @@ u32 parse_expr(VeParser* P, int min_prec) {
     for (;;) {
         if (P->bad) return lhs;
         const VeTok* t = pk(P);
-        if (t->kind == DTK_KEYWORD && (is(t, "instanceof") || is(t, "as")) && min_prec <= 7) {
-            const bool inst = is(t, "instanceof");
+        if (t->kind == DTK_KEYWORD && (is(t, "instanceof") || is(t, "as") || is(t, "is")) && min_prec <= 7) {
+            const bool inst = !is(t, "as");
             ++P->pos;
             const u32 n = node(P, inst ? E_INSTOF : E_AS);
             N(X, n).a = lhs;
@@ -1163,10 +1333,51 @@ u32 parse_stmt(VeParser* P) {
             expect(P, ":");
             return n;
         }
-        if (is(t, "default")) {
+        if (is(t, "default") && at(P, ":", 1)) {
             ++P->pos;
             const u32 n = node(P, N_DEFAULT);
             expect(P, ":");
+            return n;
+        }
+        if (is(t, "lock") || is(t, "synchronized")) {
+            ++P->pos;
+            const u32 n = node(P, N_LOCK);
+            expect(P, "(");
+            N(X, n).a = parse_expr(P, 0);
+            expect(P, ")");
+            N(X, n).b = parse_body(P);
+            return n;
+        }
+        if (is(t, "using")) {
+            ++P->pos;
+            const u32 n = node(P, N_USING);
+            expect(P, "(");
+            if (starts_decl(P)) {
+                const u32 ty = parse_type(P);
+                N(X, n).a = parse_decl(P, ty, false);
+            } else {
+                const u32 e = node(P, N_EXPR);
+                N(X, e).a = parse_expr(P, 0);
+                N(X, n).a = e;
+            }
+            expect(P, ")");
+            N(X, n).b = parse_body(P);
+            return n;
+        }
+        if (is(t, "foreach")) {
+            ++P->pos;
+            const u32 n = node(P, N_FOREACH);
+            expect(P, "(");
+            const u32 ty = parse_type(P);
+            const VeTok* v = pk(P);
+            if (v->kind != DTK_VAR && v->kind != DTK_PARAM) { fail(P, "foreach variable"); return n; }
+            ++P->pos;
+            N(X, n).type = ty;
+            N(X, n).num = local_get(P->fn, v->text, ty);
+            expect(P, "in");
+            N(X, n).a = parse_expr(P, 0);
+            expect(P, ")");
+            N(X, n).b = parse_body(P);
             return n;
         }
         if (is(t, "break") || is(t, "continue")) {
@@ -1201,6 +1412,36 @@ u32 parse_stmt(VeParser* P) {
         if (is(t, "try")) {
             ++P->pos;
             const u32 n = node(P, N_TRY);
+            if (at(P, "(")) {
+                ++P->pos;
+                const u32 rblk = node(P, N_BLOCK);
+                u32 rlast = NONE;
+                while (!P->bad && !at(P, ")")) {
+                    u32 r = NONE;
+                    if (starts_decl(P)) {
+                        const u32 ty = parse_type(P);
+                        r = parse_decl(P, ty, false);
+                    } else if ((pk(P)->kind == DTK_VAR || pk(P)->kind == DTK_PARAM) && at(P, "=", 1)) {
+                        r = node(P, N_DECL);
+                        N(X, r).num = local_get(P->fn, pk(P)->text, 0);
+                        P->pos += 2;
+                        N(X, r).a = parse_expr(P, 0);
+                    } else {
+                        r = node(P, N_EXPR);
+                        N(X, r).a = parse_expr(P, 0);
+                    }
+                    if (r != NONE) {
+                        if (rlast == NONE) N(X, rblk).first = r;
+                        else N(X, rlast).next = r;
+                        rlast = r;
+                        while (N(X, rlast).next != NONE) rlast = N(X, rlast).next;
+                    }
+                    if (at(P, ";")) { ++P->pos; continue; }
+                    break;
+                }
+                expect(P, ")");
+                N(X, n).c = rblk;
+            }
             N(X, n).a = parse_block(P);
             u32 last = NONE;
             while (!P->bad && (at(P, "catch") || at(P, "finally") || at(P, "fault"))) {
@@ -1303,6 +1544,63 @@ void number(VeCtx* X, u32 n, u32* pre) {          // preorder ranges for goto co
     N(X, n).post = *pre - 1;
 }
 
+static const char* const VE_PUNCTS[] = { ">>>=", ">>>", ">>=", "<<=", "...", "::", "->", "++", "--", "<<", ">>", "<=", ">=",
+                                         "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
+
+// True if `id[0..len)` names a variable / parameter in the function's token stream (or a lambda parameter `p0..p9`).
+bool is_known_var_name(const DecompOut* out, const char* id, u32 len) {
+    if (len == 2 && id[0] == 'p' && id[1] >= '0' && id[1] <= '9') return true;
+    for (u32 i = 0; i < out->toks.count; ++i) {
+        const DcTok& k = out->toks.data[i];
+        if (k.kind != DTK_VAR && k.kind != DTK_PARAM) continue;
+        const char* s = out->pool.data + k.text;
+        if (strlen(s) == len && !memcmp(s, id, len)) return true;
+    }
+    return false;
+}
+
+// Re-lexes a single-token inlined Java lambda body (`java_idioms.cpp` inline_jvm_lambda_expr) into VeToks.
+bool lex_java_lambda_expr(VeFunc* fn, const DecompOut* out, const char* s) {
+    bool prev_dot = false;
+    for (const char* p = s; *p;) {
+        if (*p == ' ' || *p == '\t') { ++p; continue; }
+        u32 len = 1;
+        u8 kind = DTK_PUNCT;
+        if (*p >= '0' && *p <= '9') {
+            kind = DTK_NUMBER;
+            while (isalnum((u8)p[len]) || p[len] == '.') ++len;
+            prev_dot = false;
+        } else if (isalpha((u8)*p) || *p == '_' || *p == '$') {
+            while (isalnum((u8)p[len]) || p[len] == '_' || p[len] == '$') ++len;
+            const char* q = p + len;
+            while (*q == ' ' || *q == '\t') ++q;
+            if (!prev_dot && ((len == 4 && !memcmp(p, "null", 4)) || (len == 4 && !memcmp(p, "this", 4)) ||
+                              (len == 4 && !memcmp(p, "true", 4)) || (len == 5 && !memcmp(p, "false", 5))))
+                kind = DTK_KEYWORD;
+            else if (*q == '(') kind = DTK_FUNC;
+            else if (prev_dot) kind = DTK_GLOBAL;
+            else if (*q == '.' && !is_known_var_name(out, p, len)) kind = DTK_TYPE;
+            else kind = DTK_VAR;
+            prev_dot = false;
+        } else {
+            for (const char* q : VE_PUNCTS)
+                if (!strncmp(p, q, strlen(q))) { len = (u32)strlen(q); break; }
+            prev_dot = (len == 1 && *p == '.');
+        }
+        const u32 off = fn->pool.count;
+        for (u32 k = 0; k < len; ++k) vec_push(&fn->pool, p[k]);
+        vec_push(&fn->pool, '\0');
+        VeTok* v = vec_push(&fn->toks);
+        if (!v) return false;
+        v->kind = kind;
+        v->text = (const char*)(uintptr_t)off;
+        v->ref = NONE;
+        v->site = RVA_NONE;
+        p += len;
+    }
+    return true;
+}
+
 // Decompiles and parses analysis function f (cached).
 VeFunc* get_func(VeCtx* X, u32 f) {
     for (u32 i = 0; i < X->funcs.count; ++i)
@@ -1324,6 +1622,13 @@ VeFunc* get_func(VeCtx* X, u32 f) {
     for (u32 i = 0; i < X->out.toks.count; ++i) {
         const DcTok& t = X->out.toks.data[i];
         if (t.kind == DTK_SPACE || t.kind == DTK_NEWLINE || t.kind == DTK_COMMENT) continue;
+        const bool after_arrow = java_vm(X) && fn->toks.count > 0 &&
+                                 fn->toks.data[fn->toks.count - 1].kind == DTK_PUNCT &&
+                                 !strcmp(fn->pool.data + (uintptr_t)fn->toks.data[fn->toks.count - 1].text, "->");
+        if (after_arrow && t.kind == DTK_VAR) {
+            if (!lex_java_lambda_expr(fn, &X->out, X->out.pool.data + t.text)) return fn;
+            continue;
+        }
         if (t.kind != DTK_PUNCT) {
             VeTok* v = vec_push(&fn->toks);
             if (!v) return fn;
@@ -1334,8 +1639,6 @@ VeFunc* get_func(VeCtx* X, u32 f) {
             continue;
         }
         // punctuation tokens may hold several C tokens (" *)", ");", "[64];", ";;"): split them
-        static const char* const PUNCTS[] = { ">>>=", ">>>", ">>=", "<<=", "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
-                                              "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=" };
         for (const char* p = X->out.pool.data + t.text; *p;) {
             if (*p == ' ') { ++p; continue; }
             u32 len = 1;
@@ -1344,7 +1647,7 @@ VeFunc* get_func(VeCtx* X, u32 f) {
                 kind = DTK_NUMBER;
                 while (isalnum((u8)p[len])) ++len;
             } else {
-                for (const char* q : PUNCTS)
+                for (const char* q : VE_PUNCTS)
                     if (!strncmp(p, q, strlen(q))) { len = (u32)strlen(q); break; }
             }
             const u32 off = fn->pool.count;
@@ -1514,12 +1817,27 @@ bool stopped(VeCtx* X) { return X->unsup[0] || X->exc.k; }
 bool mem_ok(VeCtx* X, i64 addr, u32 size) { return addr >= 0 && (u64)addr + size <= X->mem_size; }
 
 // Access type of a global by its name: byte_ / word_ / dword_ / qword_ (the emitter names globals without a
-// declared type by access size); 0 when the name doesn't say.
+// declared type by access size), or its DWARF type for symbolized Wasm linear-memory globals; 0 when unknown.
 u32 global_type(VeCtx* X, u32 tok) {
-    const char* s = X->fr->fn->toks.data[tok].text;
+    const VeTok& t = X->fr->fn->toks.data[tok];
+    const char* s = t.text;
     static const struct { const char* p; u8 bits; } SZ[] = { { "byte_", 8 }, { "word_", 16 }, { "dword_", 32 }, { "qword_", 64 } };
     for (const auto& z : SZ)
         if (!strncmp(s, z.p, strlen(z.p))) return type_int(X, z.bits, true);
+    if (X->isa == ISA_WASM && X->l && X->l->p.dwarf && t.ref != NONE && t.ref != RVA_NONE) {
+        const Dwarf* dw = X->l->p.dwarf;
+        const i64 off = (i64)t.ref - X->fr->fn->mem_bias;
+        if (off >= 0) {
+            u32 fallback_ty = DW_NONE;
+            for (u32 i = 0; i < dw->global_count; ++i) {
+                const DwGlobal& g = dw->globals[i];
+                if (g.addr != (u64)off || g.type == DW_NONE || g.type >= dw->type_count) continue;
+                if (!strcmp(dwarf_str(dw, g.name), s)) return dwarf_to_ve_type(X, dw, g.type, true);
+                if (fallback_ty == DW_NONE) fallback_ty = g.type;
+            }
+            if (fallback_ty != DW_NONE) return dwarf_to_ve_type(X, dw, fallback_ty, true);
+        }
+    }
     return 0;
 }
 
@@ -3532,8 +3850,8 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
             return true;
         }
     }
-    // enumerators of List / arrays (foreach)
-    if (ro && (ro->kind == OB_LIST || ro->kind == OB_ARR) && !strcmp(nm, "GetEnumerator") && !c.n) {
+    // enumerators of List / arrays / strings (foreach)
+    if (ro && (ro->kind == OB_LIST || ro->kind == OB_ARR || ro->kind == OB_STR) && !strcmp(nm, "GetEnumerator") && !c.n) {
         const u32 id = heap_new(X, OB_ENUMR, "Enumerator");
         vec_push(&X->heap.data[id].items, recv);
         vec_push(&X->heap.data[id].items, vint(-1, 32));
@@ -3542,15 +3860,16 @@ bool builtin_net_lib(VeCtx* X, const VeArgs& c, VeVal* r) {
     }
     if (ro && ro->kind == OB_ENUMR && ro->items.count == 2) {
         VeObj* col = obj(X, ro->items.data[0]);
+        const u32 cnt = !col ? 0 : col->kind == OB_STR ? col->str.count : col->items.count;
         if (!strcmp(nm, "MoveNext") && !c.n) {
             const i64 i = ++ro->items.data[1].i;
-            *r = vint(col && i < (i64)col->items.count, 8, true);
+            *r = vint(col && i < (i64)cnt, 8, true);
             return true;
         }
         if (!strcmp(pn, "Current") && !c.n) {
             const i64 i = ro->items.data[1].i;
-            if (!col || i < 0 || i >= (i64)col->items.count) { throw_new(X, "InvalidOperationException"); return true; }
-            *r = col->items.data[i];
+            if (!col || i < 0 || i >= (i64)cnt) { throw_new(X, "InvalidOperationException"); return true; }
+            *r = col->kind == OB_STR ? vint(col->str.data[i], 16, true) : col->items.data[i];
             return true;
         }
         if (!strcmp(nm, "Dispose") && !c.n) return true;
@@ -4520,6 +4839,7 @@ VeVal invoke(VeCtx* X, VeArgs& c, Rva target, bool is_static, bool is_super) {
     if (c.owner[0] && is_static) {
         static_init(X, c.owner);
         CHK(X);
+        if (f == NONE) f = find_method(X, c.owner, c.name, c.n);
     }
     if (f != NONE && X->l->a.funcs[f].isa == X->isa) {
         VeVal args[17];
@@ -4537,6 +4857,17 @@ VeVal invoke(VeCtx* X, VeArgs& c, Rva target, bool is_static, bool is_super) {
     return {};
 }
 
+u32 jvm_desc_nparams(const char* sig) {
+    if (!sig || sig[0] != '(') return 0;
+    u32 np = 0;
+    for (const char* d = sig + 1; *d && *d != ')'; ++np) {
+        while (*d == '[') ++d;
+        if (*d == 'L') { while (*d && *d != ';') ++d; if (*d) ++d; }
+        else if (*d) ++d;
+    }
+    return np;
+}
+
 // Runs a lambda's functional method with `args` (captures first; a runtime method reference takes its receiver
 // from the arguments when it has one more than its declared parameters).
 VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n, const char* method) {
@@ -4550,12 +4881,83 @@ VeVal call_lambda(VeCtx* X, VeVal lam, const VeVal* args, u32 n, const char* met
         return invoke(X, c, RVA_NONE, false, false);
     }
     if (!lo || lo->kind != OB_LAMBDA) { abortf(X, "call of a non-lambda"); return {}; }
-    if (lo->lkind != LK_CALL) {
+    if (lo->lkind == LK_THEN || lo->lkind == LK_COMPOSE) {
         if (lo->items.count < 2) { abortf(X, "bad lambda composition"); return {}; }
         const VeVal first = lo->items.data[lo->lkind == LK_THEN ? 0 : 1], second = lo->items.data[lo->lkind == LK_THEN ? 1 : 0];
         const VeVal mid = call_lambda(X, first, args, n, method);
         CHK(X);
         return call_lambda(X, second, &mid, 1, method);
+    }
+    if (lo->lkind == LK_EXPR) {
+        VeFunc* lfn = get_func(X, lo->lfunc);
+        if (!lfn || !lfn->ok) { abortf(X, "lambda function unavailable"); return {}; }
+        if (X->depth > 200) { abortf(X, "call depth"); return {}; }
+        const u32 lid = (u32)lam.i;
+        const u32 body_node = (u32)lo->ltarget;
+        const u8 lp = lo->lparams;
+        u32 pids[8];
+        for (u32 k = 0; k < lp && k < 8u; ++k) pids[k] = lo->lparam_ids[k];
+        VeFrame lfr = {};
+        lfr.fn = lfn;
+        lfr.cells = X->cells.count;
+        for (u32 i = 0; i < lfn->locals.count; ++i) {
+            const VeVal cv = i < X->heap.data[lid].items.count ? X->heap.data[lid].items.data[i] : vint(0, 0);
+            cell_new(X, cv);
+        }
+        for (u32 k = 0; k < n && k < lp && k < 8u; ++k)
+            if (pids[k] < lfn->locals.count) X->cells.data[lfr.cells + pids[k]] = args[k];
+        VeFrame* saved = X->fr;
+        X->fr = &lfr;
+        ++X->depth;
+        const VeVal r = eval(X, body_node);
+        --X->depth;
+        X->fr = saved;
+        return r;
+    }
+    if (lo->lkind == LK_CTOR) {
+        char cls[96];
+        snprintf(cls, sizeof(cls), "%s", lo->cls);
+        const u32 lid = (u32)lam.i;
+        VeVal all[17];
+        u32 na = 0;
+        for (u32 i = 0; i < X->heap.data[lid].items.count && na < 16; ++i) all[na++] = X->heap.data[lid].items.data[i];
+        for (u32 i = 0; i < n && na < 16; ++i) all[na++] = args[i];
+        const size_t cl = strlen(cls);
+        if (cl > 2 && !strcmp(cls + cl - 2, "[]") && na == 1) {
+            char en[96];
+            snprintf(en, sizeof(en), "%.*s", (int)(cl - 2), cls);
+            return vref(arr_new(X, type_parse(X, en), all[0].i, cls));
+        }
+        static_init(X, cls);
+        CHK(X);
+        char snb[128];
+        class_tail(cls, snb, sizeof(snb));
+        const char* sn = snb;
+        u8 kind = OB_OBJ;
+        if (!strcmp(sn, "StringBuilder") || !strcmp(sn, "StringBuffer")) kind = OB_SB;
+        else if (!strcmp(sn, "String")) kind = OB_STR;
+        const u32 id = heap_new(X, kind, sn);
+        if (!id) { abortf(X, "out of memory"); return {}; }
+        X->heap.data[id].valuetype = is_valuetype(X, sn) || net_struct(X, sn);
+        VeArgs c = {};
+        c.owner = cls;
+        c.name = "init";
+        c.recv = vref(id);
+        for (u32 i = 0; i < na; ++i) c.a[c.n++] = all[i];
+        const u32 ctor = find_method(X, sn, X->isa == ISA_CIL ? ".ctor" : "<init>", c.n);
+        if (ctor != NONE) {
+            VeVal cargs[17];
+            cargs[0] = c.recv;
+            for (u32 i = 0; i < c.n; ++i) cargs[i + 1] = c.a[i];
+            bool ok = false;
+            call_func(X, ctor, cargs, c.n + 1, &ok);
+            CHK(X);
+            return vref(id);
+        }
+        VeVal r;
+        if (builtin(X, c, &r)) { CHK(X); return vref(id); }
+        abortf(X, "new %s", cls);
+        return {};
     }
     VeVal all[17];
     u32 na = 0;
@@ -4707,7 +5109,7 @@ VeVal eval(VeCtx* X, u32 n) {
                     if (!ov.ptr) { abortf(X, "field %s of a non-object", mt.text); return {}; }
                 }
             }
-            if (e.kind == E_INDEX) {                                  // indexers of objects / strings (get_Item / get_Chars)
+            if (e.kind == E_INDEX && X->isa != ISA_WASM) {            // indexers of objects / strings (get_Item / get_Chars)
                 VeVal ov = eval(X, e.a);
                 CHK(X);
                 VeObj* ob = obj(X, ov);
@@ -4788,7 +5190,7 @@ VeVal eval(VeCtx* X, u32 n) {
                 accessor(X, recv, owner, pre, mt.text, RVA_NONE, &v, 1);
                 return v;
             }
-            if (lhs.kind == E_INDEX) {
+            if (lhs.kind == E_INDEX && X->isa != ISA_WASM) {
                 VeVal ov = eval(X, lhs.a);
                 CHK(X);
                 VeObj* ob = obj(X, ov);
@@ -4908,7 +5310,63 @@ VeVal eval(VeCtx* X, u32 n) {
             else return vint(lv.addr, 32, true);
             return r;
         }
-        case E_COMMA: abortf(X, "comma"); return {};
+        case E_DEFAULT: return default_of(X, e.type);
+        case E_LAMBDA: {
+            const u32 l = lambda_new(X, LK_EXPR);
+            if (!l) { abortf(X, "out of memory"); return {}; }
+            VeObj* lo = &X->heap.data[l];
+            lo->lfunc = X->fr->fn->func;
+            lo->ltarget = e.a;
+            u8 np = 0;
+            for (u32 p = e.first; p != NONE && np < 8; p = N(X, p).next)
+                lo->lparam_ids[np++] = (u32)N(X, p).num;
+            lo->lparams = np;
+            const u32 nloc = X->fr->fn->locals.count;
+            for (u32 i = 0; i < nloc; ++i) {
+                const VeVal v = copy_value(X, X->cells.data[X->fr->cells + i]);
+                vec_push(&X->heap.data[l].items, v);
+            }
+            return vref(l);
+        }
+        case E_MREF: {
+            const VeTok& mt = X->fr->fn->toks.data[e.tok];
+            const Rva target = mt.ref;
+            const bool is_ctor = !strcmp(mt.text, "new");
+            const bool has_recv = N(X, e.a).kind != E_TYPE;
+            VeVal cap = {};
+            if (has_recv) {
+                cap = copy_value(X, eval(X, e.a));
+                CHK(X);
+            }
+            const u32 l = lambda_new(X, is_ctor ? LK_CTOR : LK_CALL);
+            if (!l) { abortf(X, "out of memory"); return {}; }
+            VeObj* lo = &X->heap.data[l];
+            lo->ltarget = target;
+            lo->lfunc = !is_ctor && target != NONE && target != RVA_NONE ? an_func_at(&X->l->a, target) : NONE;
+            snprintf(lo->mname, sizeof(lo->mname), "%s", mt.text);
+            if (!has_recv) {
+                snprintf(lo->cls, sizeof(lo->cls), "%s", type_text(X, N(X, e.a).type));
+            } else {
+                vec_push(&lo->items, cap);
+                if (VeObj* co = obj(X, cap)) snprintf(lo->cls, sizeof(lo->cls), "%s", co->cls);
+            }
+            if (X->m && target != NONE && target != RVA_NONE) {
+                const u32 vmm = vm_method_starting(X->m, target);
+                if (vmm != VM_NONE && vmm < X->m->method_count) {
+                    lo->lparams = (u8)jvm_desc_nparams(vm_str(X->m, X->m->methods[vmm].sig));
+                    if ((!lo->cls[0] || !strcmp(lo->cls, "this") || is_ctor) && X->m->methods[vmm].type < X->m->type_count) {
+                        char td[128];
+                        vm_type_display(X->m, X->m->methods[vmm].type, td, sizeof(td));
+                        class_tail(td, lo->cls, sizeof(lo->cls));
+                    }
+                } else if (const VmRef* ref = extern_ref(X, target)) {
+                    lo->lparams = (u8)jvm_desc_nparams(vm_str(X->m, ref->sig));
+                    if (!lo->cls[0] || !strcmp(lo->cls, "this") || is_ctor) owner_name(vm_str(X->m, ref->owner), lo->cls, sizeof(lo->cls));
+                }
+            }
+            return vref(l);
+        }
+        case E_COMMA: { eval(X, e.a); CHK(X); return eval(X, e.b); }
         default: abortf(X, "expression kind %u", e.kind); return {};
     }
 }
@@ -5065,6 +5523,101 @@ VeFlow exec(VeCtx* X, u32 n) {
                 if (++X->steps > STEP_LIMIT) { abortf(X, "step limit"); return F_ABORT; }
             }
         }
+        case N_LOCK: {
+            if (seek) return contains(X, s.b, X->fr->label) ? exec(X, s.b) : F_NORMAL;
+            const VeVal lv = eval(X, s.a);
+            if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
+            if ((lv.k == VK_REF && !lv.i) || (java_vm(X) && lv.k == VK_INT && !lv.i))
+                return throw_new(X, X->isa == ISA_CIL ? "ArgumentNullException" : "NullPointerException");
+            return exec(X, s.b);
+        }
+        case N_USING: {
+            if (seek) return contains(X, s.b, X->fr->label) ? exec(X, s.b) : F_NORMAL;
+            VeVal rv = {};
+            if (N(X, s.a).kind == N_DECL) {
+                const VeFlow df = exec(X, s.a);
+                if (df != F_NORMAL) return df;
+                rv = X->cells.data[X->fr->cells + (u32)N(X, s.a).num];
+            } else {
+                rv = eval(X, N(X, s.a).a);
+                if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
+            }
+            const VeFlow f = exec(X, s.b);
+            if (f == F_ABORT || X->unsup[0]) return F_ABORT;
+            if (rv.k == VK_REF && rv.i) {
+                const VeVal ex = X->exc;
+                const VeVal ret = X->fr->ret;
+                const u32 label = X->fr->label;
+                X->exc = {};
+                VeArgs dc = {};
+                dc.recv = rv;
+                dc.owner = "";
+                dc.name = "Dispose";
+                invoke(X, dc, RVA_NONE, false, false);
+                if (X->unsup[0]) return F_ABORT;
+                if (X->exc.k) return F_THROW;
+                X->exc = ex;
+                X->fr->ret = ret;
+                X->fr->label = label;
+            }
+            return f;
+        }
+        case N_FOREACH: {
+            if (seek) return contains(X, s.b, X->fr->label) ? exec(X, s.b) : F_NORMAL;
+            const VeVal col = eval(X, s.a);
+            if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
+            if (col.k == VK_REF && !col.i) return throw_new(X, "NullReferenceException");
+            VeArgs ge = {};
+            ge.recv = col;
+            ge.owner = "";
+            ge.name = "GetEnumerator";
+            const VeVal en = invoke(X, ge, RVA_NONE, false, false);
+            if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
+            VeFlow f = F_NORMAL;
+            for (;;) {
+                VeArgs mn = {};
+                mn.recv = en;
+                mn.owner = "";
+                mn.name = "MoveNext";
+                const VeVal has = invoke(X, mn, RVA_NONE, false, false);
+                if (stopped(X)) { f = X->unsup[0] ? F_ABORT : F_THROW; break; }
+                if (!truthy(has)) { f = F_NORMAL; break; }
+                const VeVal cur = accessor(X, en, "", "get_", "Current", RVA_NONE, nullptr, 0);
+                if (stopped(X)) { f = X->unsup[0] ? F_ABORT : F_THROW; break; }
+                const VeLocal& lc = X->fr->fn->locals.data[s.num];
+                const u32 cell = X->fr->cells + (u32)s.num;
+                if (local_in_memory(X, lc)) mem_store(X, X->cells.data[cell].i, lc.type, cur);
+                else X->cells.data[cell] = convert(X, copy_value(X, cur), lc.type);
+                if (stopped(X)) { f = X->unsup[0] ? F_ABORT : F_THROW; break; }
+                bool brk = false;
+                const VeFlow bf = exec_loop_body(X, s.b, &brk);
+                if (bf == F_GOTO && contains(X, s.b, X->fr->label)) { X->fr->seeking = true; continue; }
+                if (bf != F_NORMAL) { f = bf; break; }
+                if (brk) { f = F_NORMAL; break; }
+                if (++X->steps > STEP_LIMIT) { abortf(X, "step limit"); return F_ABORT; }
+            }
+            if (f == F_ABORT || X->unsup[0]) return F_ABORT;
+            if (VeObj* eo = obj(X, en)) {
+                const bool can_disp = eo->kind == OB_ENUMR || (eo->kind == OB_OBJ && find_method(X, eo->cls, "Dispose", 0) != NONE);
+                if (can_disp) {
+                    const VeVal ex = X->exc;
+                    const VeVal ret = X->fr->ret;
+                    const u32 label = X->fr->label;
+                    X->exc = {};
+                    VeArgs dc = {};
+                    dc.recv = en;
+                    dc.owner = "";
+                    dc.name = "Dispose";
+                    invoke(X, dc, RVA_NONE, false, false);
+                    if (X->unsup[0]) return F_ABORT;
+                    if (X->exc.k) return F_THROW;
+                    X->exc = ex;
+                    X->fr->ret = ret;
+                    X->fr->label = label;
+                }
+            }
+            return f;
+        }
         case N_SWITCH: {
             const u32 body = s.b;
             u32 start = NONE;
@@ -5072,18 +5625,40 @@ VeFlow exec(VeCtx* X, u32 n) {
             else {
                 const VeVal v = eval(X, s.a);
                 if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
+                if (java_vm(X) && v.k == VK_REF && !v.i) return throw_new(X, "NullPointerException");
                 u32 dflt = NONE;
                 for (u32 c = N(X, body).first; c != NONE; c = N(X, c).next) {
                     if (N(X, c).kind == N_DEFAULT) { dflt = c; continue; }
                     if (N(X, c).kind != N_CASE) continue;
-                    VeVal cv = eval(X, N(X, c).a);
-                    if (stopped(X)) return F_ABORT;
+                    const u32 ce = N(X, c).a;
+                    if (v.k == VK_REF && N(X, ce).kind == E_GLOBAL) {
+                        VeObj* ob = obj(X, v);
+                        const char* cname = X->fr->fn->toks.data[N(X, ce).tok].text;
+                        bool hit = false;
+                        if (ob && ob->kind == OB_OBJ) {
+                            const u32 ncell = field_cell(X, &ob->fields, "$name", false);
+                            VeObj* ns = ncell != NONE ? str_of(X, X->cells.data[ncell]) : nullptr;
+                            if (ns) {
+                                char nb[128];
+                                str_utf8(ns, nb, sizeof(nb));
+                                hit = !strcmp(nb, cname);
+                            } else if (ncell == NONE && ob->cls[0]) {
+                                const u32 sc = static_cell(X, ob->cls, cname);
+                                if (!stopped(X) && sc != NONE && X->cells.data[sc].k == VK_REF && X->cells.data[sc].i == v.i) hit = true;
+                            }
+                        }
+                        if (hit) { start = c; break; }
+                        continue;
+                    }
+                    VeVal cv = eval(X, ce);
+                    if (stopped(X)) return X->unsup[0] ? F_ABORT : F_THROW;
                     VeVal sv = v;
                     if (sv.k == VK_INT && cv.k == VK_INT) {
                         const u8 bits = sv.bits ? sv.bits : 64;
                         const u64 mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
                         if (((u64)sv.i & mask) == ((u64)cv.i & mask)) { start = c; break; }
-                    } else if (sv.k == VK_REF) {
+                    } else if (sv.k == VK_REF && cv.k == VK_REF) {
+                        if (sv.i == cv.i) { start = c; break; }
                         VeObj* a = str_of(X, sv);
                         VeObj* b = str_of(X, cv);
                         if (a && b && a->str.count == b->str.count && !memcmp(a->str.data, b->str.data, a->str.count * 2)) { start = c; break; }
@@ -5097,12 +5672,68 @@ VeFlow exec(VeCtx* X, u32 n) {
             return f;
         }
         case N_TRY: {
-            VeFlow f;
+            VeFlow f = F_NORMAL;
             if (seek && !contains(X, s.a, X->fr->label)) {
                 // a label inside a handler: run that handler's code from the label (no exception variable)
                 for (u32 h = s.first; h != NONE; h = N(X, h).next)
                     if (contains(X, N(X, h).a, X->fr->label)) return exec(X, N(X, h).a);
                 return F_NORMAL;
+            }
+            if (s.c != NONE && !seek) {
+                VeVal res[16];
+                u32 nres = 0;
+                for (u32 r = N(X, s.c).first; r != NONE; r = N(X, r).next) {
+                    if (N(X, r).kind == N_DECL) {
+                        f = exec(X, r);
+                        if (f != F_NORMAL) break;
+                        if (nres < 16) res[nres++] = X->cells.data[X->fr->cells + (u32)N(X, r).num];
+                    } else {
+                        const VeVal rv = eval(X, N(X, r).a);
+                        if (stopped(X)) { f = X->unsup[0] ? F_ABORT : F_THROW; break; }
+                        if (nres < 16) res[nres++] = rv;
+                    }
+                }
+                if (f == F_NORMAL) f = exec(X, s.a);
+                if (f == F_ABORT || X->unsup[0]) return F_ABORT;
+                for (u32 i = nres; i-- > 0;) {
+                    const VeVal rv = res[i];
+                    if (rv.k != VK_REF || !rv.i) continue;
+                    const VeVal prim_ex = X->exc;
+                    const VeVal saved_ret = X->fr->ret;
+                    const u32 saved_lbl = X->fr->label;
+                    const bool had_throw = (f == F_THROW);
+                    X->exc = {};
+                    VeArgs cc = {};
+                    cc.recv = rv;
+                    cc.owner = "";
+                    cc.name = "close";
+                    invoke(X, cc, RVA_NONE, false, false);
+                    if (X->unsup[0]) return F_ABORT;
+                    if (X->exc.k) {
+                        const VeVal close_ex = X->exc;
+                        if (had_throw && obj(X, prim_ex)) {
+                            X->exc = {};
+                            VeArgs sa = {};
+                            sa.recv = prim_ex;
+                            sa.owner = "";
+                            sa.name = "addSuppressed";
+                            sa.a[0] = close_ex;
+                            sa.n = 1;
+                            invoke(X, sa, RVA_NONE, false, false);
+                            if (X->unsup[0]) return F_ABORT;
+                            X->exc = prim_ex;
+                            f = F_THROW;
+                        } else {
+                            X->exc = close_ex;
+                            f = F_THROW;
+                        }
+                    } else {
+                        X->exc = prim_ex;
+                        X->fr->ret = saved_ret;
+                        X->fr->label = saved_lbl;
+                    }
+                }
+                return run_handlers(X, n, f);
             }
             f = exec(X, s.a);
             return run_handlers(X, n, f);
@@ -5140,7 +5771,7 @@ VeFlow run_handlers(VeCtx* X, u32 tryn, VeFlow f) {
                 X->exc = {};
                 const VeVal c = eval(X, hn.c);
                 if (X->unsup[0]) return F_ABORT;
-                if (X->exc.k) return F_THROW;
+                if (X->exc.k) { X->exc = ex; continue; }
                 if (!truthy(c)) { X->exc = ex; continue; }
             }
             if (hn.kind == N_FAULT) {

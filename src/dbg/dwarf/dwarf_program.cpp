@@ -8,10 +8,12 @@
 #include "dbg/dwarf/debugfile.h"
 #include "dbg/dwarf/dwarf.h"
 #include "dbg/pdb/pdb.h"
+#include "fmt/dotnet/cli_module.h"
 #include "fmt/elf.h"
 #include "fmt/ldutil.h"
 #include "fmt/macho.h"
 #include "fmt/vm/wasm.h"
+#include "fmt/vm/wasm_sourcemap.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,6 +112,25 @@ static void attach_dwarf(Program* p, bool separate, Vec<DbgName>* names, Vec<Rva
     bool ok = load_sections(p, img->file, img->file_size);
     if (!ok && separate && img->macho) {
         ok = attach_dsym(p);
+    } else if (!ok && separate && img->format == FMT_WASM) {
+        const WasmInfo* w = wasm_info_of(img);
+        const char* ext = w && w->external_debug_info && img->vm ? vm_str(img->vm, w->external_debug_info) : nullptr;
+        char path[1024];
+        if (ext && ext[0] && wasm_resolve_rel_path(p->path, ext, path, sizeof(path))) {
+            wchar_t wp[1024];
+            if (wide_from_utf8(wp, ARRAY_COUNT(wp), path) && file_map(&p->debug_file, wp)) {
+                DwarfSections* secs = arena_push_array<DwarfSections>(&p->arena, 1);
+                if (secs && wasm_dwarf_sections_from_buf(p->debug_file.data, p->debug_file.size, secs, &p->arena) &&
+                    (secs->sec[DWS_INFO].data || secs->sec[DWS_LINE].data)) {
+                    p->dwarf_secs = secs;
+                    strncpy_s(p->debug_path, path, _TRUNCATE);
+                    ok = true;
+                } else {
+                    file_unmap(&p->debug_file);
+                    p->debug_file = {};
+                }
+            }
+        }
     } else if (!ok && separate) {
         char root[1024] = {};
         GetEnvironmentVariableA("PEREGRINE_DEBUG_ROOT", root, sizeof(root));
@@ -138,6 +159,20 @@ static void attach_dwarf(Program* p, bool separate, Vec<DbgName>* names, Vec<Rva
         const char* name = dwarf_str(d, f.name);
         if (!name[0]) name = dwarf_str(d, f.linkage);
         if (name[0]) vec_push(names, DbgName{ rva, name });
+    }
+    const WasmInfo* wi = img->format == FMT_WASM ? wasm_info_of(img) : nullptr;
+    for (u32 i = 0; i < d->global_count; ++i) {
+        const DwGlobal& g = d->globals[i];
+        const char* name = dwarf_str(d, g.name);
+        if (!name[0]) continue;
+        Rva rva = RVA_NONE;
+        if (wi) {
+            if (wi->mem_base != RVA_NONE && g.addr < wi->mem_mapped && (u64)wi->mem_base + g.addr < img->mem_size)
+                rva = wi->mem_base + (Rva)g.addr;
+        } else {
+            if (g.addr) rva = image_rva(img, g.addr);
+        }
+        if (rva != RVA_NONE) vec_push(names, DbgName{ rva, name });
     }
 }
 
@@ -185,11 +220,30 @@ static void attach_go(Program* p, Vec<DbgName>* names, Vec<Rva>* seeds) {
     }
 }
 
+static bool is_data_url(const char* s) {
+    return s && (s[0] == 'd' || s[0] == 'D') && (s[1] == 'a' || s[1] == 'A') &&
+           (s[2] == 't' || s[2] == 'T') && (s[3] == 'a' || s[3] == 'A') && s[4] == ':';
+}
+
 bool program_attach_dwarf(Program* p, bool dwarf, bool separate_files, char* err, u32 err_cap) {
     err[0] = 0;
     Vec<DbgName> names = {};
     Vec<Rva> seeds = {}, noret = {};
-    if (dwarf) attach_dwarf(p, separate_files, &names, &seeds, &noret);
+    bool cli_pdb = false;
+    if (dwarf) {
+        attach_dwarf(p, separate_files, &names, &seeds, &noret);
+        if (p->img.format == FMT_WASM) {
+            const WasmInfo* w = wasm_info_of(&p->img);
+            const char* url = w && w->source_map_url && p->img.vm ? vm_str(p->img.vm, w->source_map_url) : nullptr;
+            if (url && url[0] && (separate_files || is_data_url(url))) {
+                WasmSourceMap* sm = arena_push_array<WasmSourceMap>(&p->arena, 1);
+                if (sm && wasm_sourcemap_load(p->path, url, sm, &p->arena)) p->wasm_sm = sm;
+            }
+        }
+        if (separate_files) {
+            if (CliModule* cli = cli_module_mut(&p->img)) cli_pdb = cli_attach_external_pdb(cli, p->path);
+        }
+    }
     attach_go(p, &names, &seeds);
     const MachoInfo* mi = p->img.macho;
     if (mi && mi->eh_frame != RVA_NONE && mi->eh_frame_size) ld_eh_frame_starts(&p->img, mi->eh_frame, mi->eh_frame_size, &seeds);
@@ -197,7 +251,7 @@ bool program_attach_dwarf(Program* p, bool dwarf, bool separate_files, char* err
     vec_free(&names);
     p->dbg_funcs = freeze(p, &seeds, &p->dbg_func_count);
     p->dbg_noreturn = freeze(p, &noret, &p->dbg_noreturn_count);
-    if (!p->dwarf && !p->go && !p->dbg_func_count) {
+    if (!p->dwarf && !p->go && !p->dbg_func_count && !p->wasm_sm && !cli_pdb) {
         snprintf(err, err_cap, "no DWARF / Go / unwind function data");
         return false;
     }
@@ -211,6 +265,7 @@ void program_detach_dwarf(Program* p) {
     p->dwarf = nullptr;
     p->go = nullptr;
     p->dwarf_secs = nullptr;
+    p->wasm_sm = nullptr;
     p->debug_path[0] = 0;
     p->dbg_funcs = nullptr;
     p->dbg_func_count = 0;
@@ -238,6 +293,8 @@ bool program_line_at(const Program* p, Rva rva, const char** file, u32* line) {
             return true;
         }
     }
-    if (p->go) return gopcln_line_at(p->go, va, file, line);
+    if (p->go && gopcln_line_at(p->go, va, file, line)) return true;
+    if (p->wasm_sm && wasm_sourcemap_line_at(p->wasm_sm, rva, file, line)) return true;
+    if (const CliModule* cli = cli_module_of(&p->img); cli && cli_line_at(cli, rva, file, line)) return true;
     return false;
 }

@@ -197,10 +197,9 @@ static void ord_emit(OrdState* S, const u32* group, const u32* key, const Vec<u3
             const u32 id = f->blocks.data[r].idom;
             const i64 ip = id == NONE || S->pos.data[id] == NONE ? -1 : (i64)S->pos.data[id];
             const u32 g = group && last != NONE ? ord_popcount(group[r] & group[last]) : 0;
-            // handler group (bits 16..31) immediately follows its TryReg group once no ready block stays inside a try
-            const u32 h = (group && last != NONE && g == 0 && !(group[r] & 0xFFFFu))
-                              ? ord_popcount((group[r] >> 16) & (group[last] & 0xFFFFu))
-                              : 0;
+            // handler group (bits 16..31) immediately follows the try group(s) it just left (keeping outer tries intact)
+            const u32 left_tries = (group && last != NONE) ? ((group[last] & 0xFFFFu) & ~(group[r] & 0xFFFFu)) : 0;
+            const u32 h = left_tries ? ord_popcount((group[r] >> 16) & left_tries) : 0;
             const bool test = ord_same_test(S, key, r);
             if (best == NONE || test > btest ||
                 (test == btest &&

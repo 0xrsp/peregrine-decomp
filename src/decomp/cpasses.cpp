@@ -25,6 +25,7 @@
 //              if (c) { X; jump; } Y; jump2;  ->  if (!c) { Y; jump2; } X; jump;  for the shorter Y
 //   else-if  - else { if ... } printed as `else if`
 #include "decomp/ctree.h"
+#include "decomp/runtime_idioms.h"
 #include <string.h>
 
 namespace {
@@ -1713,6 +1714,7 @@ void ct_passes(CTree* t, u32 fold) {
             if (ok) drop_labels(t, &L, t->body);
             changed |= empty_arms(t, t->body);
         }
+        if (fold & DFO_RUNTIME) changed |= cpass_runtime_idioms(t, t->body);
         if (fold & DFO_TEMPS) changed |= return_temps(t, t->body);
         if (fold & DFO_DEAD) {
             Vec<u32>& occ = L.sc_occ;

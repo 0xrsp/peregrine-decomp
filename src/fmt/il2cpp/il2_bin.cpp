@@ -11,7 +11,9 @@
 //     MetadataRegistration.metadataUsages; 27+ every usage global starts as an encoded token
 //     ((kind << 29) | (index << 1) | 1) that the runtime replaces on first use, so the data segments are scanned.
 #include "fmt/il2cpp/il2.h"
+#include "arch/zyd.h"
 #include "core/hashmap.h"
+#include "fmt/elf.h"
 #include "fmt/image.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,43 +83,54 @@ void warn(Il2Info* info, const char* fmt, const char* a = "") {
 
 // ---- MetadataRegistration ---------------------------------------------------------------------------------------
 
+bool validate_meta_reg(Il2Info* info, const Bin& b, u64 start, bool commit) {
+    const u32 tc = info->meta.type_count;
+    if (!tc) return false;
+    const u32 nslots = (info->meta.ver >= 270 || info->meta.ver < 190) ? 14u : 16u;
+    u64 s[16] = {};
+    for (u32 i = 0; i < nslots; ++i)
+        if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) return false;
+    const bool fo_ok = count_slot(s[10]) &&
+                       ((u32)s[10] == tc || (info->meta.ver <= 210 && info->meta.field_count && (u32)s[10] == info->meta.field_count));
+    if (!fo_ok) return false;
+    if (!count_slot(s[12]) || (u32)s[12] != tc) return false;
+    if (!s[11] || !s[13] || !s[7] || !in_image(b, s[11]) || !in_image(b, s[13]) || !in_image(b, s[7])) return false;
+    if (!s[6] || !count_slot(s[6])) return false;
+    for (u32 i = 0; i < 10; i += 2)
+        if (!count_slot(s[i]) || !ptr_slot(b, s[i + 1]) || (s[i] && !s[i + 1])) return false;
+    u64 t0;
+    if (!rd_ptr(b, s[7], &t0) || !in_image(b, t0)) return false;
+    if (commit) {
+        info->meta_reg = start;
+        info->generic_inst_count = (u32)s[2];
+        info->generic_insts_va = s[3];
+        info->generic_method_count = (u32)s[4];
+        info->generic_methods_va = s[5];
+        info->bin_type_count = (u32)s[6];
+        info->types_va = s[7];
+        info->method_spec_count = (u32)s[8];
+        info->method_specs_va = s[9];
+        info->field_offsets_va = s[11];
+        info->type_sizes_va = s[13];
+    }
+    return true;
+}
+
 bool find_meta_reg(Il2Info* info, const Bin& b) {
     const u32 tc = info->meta.type_count;
     if (!tc) return false;
-    const u32 nslots = info->meta.ver >= 270 ? 14u : 16u;
+    const u32 fc = info->meta.ver <= 210 ? info->meta.field_count : 0;
     u64 found = 0;
     each_slot(b, [&](u64 va, u64 v) {
-        if ((u32)v != tc || (v >> 32)) return true;
+        if ((v >> 32) || ((u32)v != tc && (!fc || (u32)v != fc))) return true;
+        if (va < 10ull * b.ps) return true;
         // candidate: this slot is fieldOffsetsCount (slot 10); the struct starts 10 slots earlier
         const u64 start = va - 10ull * b.ps;
-        u64 s[16] = {};
-        for (u32 i = 0; i < nslots; ++i)
-            if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) return true;
-        if (!count_slot(s[12]) || (u32)s[12] != tc) return true;
-        if (!s[11] || !s[13] || !s[7] || !in_image(b, s[11]) || !in_image(b, s[13]) || !in_image(b, s[7])) return true;
-        if (!s[6] || !count_slot(s[6])) return true;
-        for (u32 i = 0; i < 10; i += 2)
-            if (!count_slot(s[i]) || !ptr_slot(b, s[i + 1]) || (s[i] && !s[i + 1])) return true;
-        u64 t0;
-        if (!rd_ptr(b, s[7], &t0) || !in_image(b, t0)) return true;
+        if (!validate_meta_reg(info, b, start, false)) return true;
         found = start;
         return false;
     });
-    if (!found) return false;
-    u64 s[16] = {};
-    for (u32 i = 0; i < nslots; ++i) rd_ptr(b, found + (u64)i * b.ps, &s[i]);
-    info->meta_reg = found;
-    info->generic_inst_count = (u32)s[2];
-    info->generic_insts_va = s[3];
-    info->generic_method_count = (u32)s[4];
-    info->generic_methods_va = s[5];
-    info->bin_type_count = (u32)s[6];
-    info->types_va = s[7];
-    info->method_spec_count = (u32)s[8];
-    info->method_specs_va = s[9];
-    info->field_offsets_va = s[11];
-    info->type_sizes_va = s[13];
-    return true;
+    return found && validate_meta_reg(info, b, found, true);
 }
 
 // ---- CodeRegistration -------------------------------------------------------------------------------------------
@@ -305,13 +318,19 @@ void find_code_reg_modules(Il2Info* info, const Bin& b, const u64* mod_va) {
     const u16 base = info->meta.ver;
     const u32 row = base == 242 ? 0 : base == 244 ? 1 : base < 290 ? 2 : base < 310 ? 3 : base == 310 ? 4 : 5;
     u16 list[5] = { base, 0, 0, 0, 0 };                 // 35+: one layout
-    if (row < 5) memcpy(list, by_layout[row], sizeof(list));
+    if (base >= 1040) { list[0] = base; list[1] = 311; list[2] = 310; }
+    else if (row < 5) memcpy(list, by_layout[row], sizeof(list));
     int best_score = -1;
     for (u32 i = 0; i < 5 && list[i]; ++i) {
         const u16 v = list[i];
         u64 start;
         const int s = score_code_reg(info, b, v, cgm_count_va, &start);
-        if (s > best_score) { best_score = s; info->code_reg = start; info->code_reg_layout = v; info->ver = v == 311 ? 310 : v; }
+        if (s > best_score) {
+            best_score = s;
+            info->code_reg = start;
+            info->code_reg_layout = v;
+            info->ver = base >= 1040 ? (u16)((base / 10) * 10) : v == 311 ? 310 : v;
+        }
     }
 }
 
@@ -341,11 +360,264 @@ bool find_code_reg_flat(Il2Info* info, const Bin& b, u64* ptrs_va, u32* count_ou
     info->code_reg = found;
     rd_ptr(b, found + b.ps, ptrs_va);
     *count_out = expected;
-    u64 gc = 0, gp = 0;                             // genericMethodPointersCount / genericMethodPointers: slots 4 / 5
-    rd_ptr(b, found + 4ull * b.ps, &gc);
-    rd_ptr(b, found + 5ull * b.ps, &gp);
+    // genericMethodPointersCount / genericMethodPointers: slots 4 / 5 (v21..24.1), slots 8 / 9 (v16..20).
+    const u32 gslot = m.ver <= 200 ? 8u : 4u;
+    u64 gc = 0, gp = 0;
+    rd_ptr(b, found + (u64)gslot * b.ps, &gc);
+    rd_ptr(b, found + (u64)(gslot + 1) * b.ps, &gp);
     if (count_slot(gc) && in_image(b, gp)) { info->generic_ptr_count = (u32)gc; info->generic_ptrs_va = gp; }
+    else if (gslot == 8u) {
+        rd_ptr(b, found + 4ull * b.ps, &gc);
+        rd_ptr(b, found + 5ull * b.ps, &gp);
+        if (count_slot(gc) && in_image(b, gp)) { info->generic_ptr_count = (u32)gc; info->generic_ptrs_va = gp; }
+    }
     return true;
+}
+
+// ---- il2cpp_init / .CRT$XCU / .init_array xref fallback ---------------------------------------------------------
+
+bool looks_like_meta_reg_struct(const Bin& b, u64 start) {
+    // Structural check without metadata: 7 count/ptr pairs (14 slots); typesCount (slot 6), fieldOffsetsCount (10),
+    // and typeDefinitionsSizesCount (12) are non-zero counts with in-image pointer tables, and s[10] == s[12].
+    u64 s[14] = {};
+    for (u32 i = 0; i < 14; ++i)
+        if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) return false;
+    if (!s[6] || !s[10] || !s[12] || s[10] != s[12]) return false;
+    for (u32 i = 0; i < 14; i += 2)
+        if (!count_slot(s[i]) || !ptr_slot(b, s[i + 1]) || (s[i] && !s[i + 1])) return false;
+    u64 t0 = 0;
+    return rd_ptr(b, s[7], &t0) && in_image(b, t0);
+}
+
+bool looks_like_code_reg_struct(const Bin& b, u64 start) {
+    // Structural check without metadata: at least 6 count/ptr pairs with plausible counts & in-image pointers,
+    // and either flat methodPointers (slot 0/1 pointing to code) or codeGenModules at the tail.
+    u64 s[20] = {};
+    for (u32 i = 0; i < 12; ++i)
+        if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) return false;
+    // Flat <= 24.1 check
+    if (s[0] && count_slot(s[0]) && s[1] && in_image(b, s[1])) {
+        u64 f0 = 0;
+        Rva r = RVA_NONE;
+        if (rd_ptr(b, s[1], &f0) && exec_va(b, f0, &r)) return true;
+    }
+    // 24.2+ check: scan for a (count, ptr) pair whose target array points to structs starting with a NUL-terminated string.
+    for (u32 i = 10; i < 20; ++i) {
+        if (!rd_ptr(b, start + (u64)i * b.ps, &s[i])) break;
+        if (i >= 11 && s[i - 1] > 0 && s[i - 1] <= 4096 && count_slot(s[i - 1]) && s[i] && in_image(b, s[i])) {
+            u64 m0 = 0, name_va = 0;
+            if (rd_ptr(b, s[i], &m0) && rd_ptr(b, m0, &name_va)) {
+                const Rva nr = image_rva(b.img, name_va);
+                if (nr != RVA_NONE && nr + 4 < b.img->mem_size && b.img->mem[nr] >= 0x20 && b.img->mem[nr] < 0x7F)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool validate_code_reg_at(Il2Info* info, const Bin& b, u64 start, u64* cgm_count_va_out, u16* layout_out) {
+    if (info->meta.ver <= 241) {
+        u64 cnt = 0, arr = 0;
+        if (!rd_ptr(b, start, &cnt) || !rd_ptr(b, start + b.ps, &arr) || !count_slot(cnt) || !cnt || !in_image(b, arr)) return false;
+        u64 f0 = 0;
+        Rva r = RVA_NONE;
+        if (!rd_ptr(b, arr, &f0) || (f0 && !exec_va(b, f0, &r))) return false;
+        *layout_out = info->meta.ver;
+        *cgm_count_va_out = 0;
+        return true;
+    }
+    static const u16 by_layout[][5] = { { 242, 243, 244, 245, 0 }, { 244, 245, 242, 243, 0 }, { 270, 271, 272, 0, 0 },
+                                        { 290, 291, 0, 0, 0 }, { 311, 310, 0, 0, 0 }, { 0, 0, 0, 0, 0 } };
+    const u16 base = info->meta.ver;
+    const u32 row = base == 242 ? 0 : base == 244 ? 1 : base < 290 ? 2 : base < 310 ? 3 : base == 310 ? 4 : 5;
+    u16 list[5] = { base, 0, 0, 0, 0 };
+    if (base >= 1040) { list[0] = base; list[1] = 311; list[2] = 310; }
+    else if (row < 5) memcpy(list, by_layout[row], sizeof(list));
+    int best_score = -1;
+    u16 best_v = 0;
+    u64 best_cgm = 0;
+    for (u32 i = 0; i < 5 && list[i]; ++i) {
+        u32 idx[CR_COUNT];
+        cr_layout(list[i], idx);
+        if (idx[CR_CGM_COUNT] == ~0u) continue;
+        const u64 cgm_va = start + (u64)idx[CR_CGM_COUNT] * b.ps;
+        u64 s_out = 0;
+        const int sc = score_code_reg(info, b, list[i], cgm_va, &s_out);
+        if (sc > best_score) { best_score = sc; best_v = list[i]; best_cgm = cgm_va; }
+    }
+    if (best_score < 0) return false;
+    *layout_out = best_v;
+    *cgm_count_va_out = best_cgm;
+    return true;
+}
+
+struct InitWalkCtx {
+    const Bin& b;
+    Il2Info* info;                  // null in metadata-less partial mode
+    ZydisDecoder dec;
+    Rva visited[32];
+    u32 nvisited;
+    u64 code_reg;
+    u64 meta_reg;
+    u64 cgm_count_va;
+    u16 code_layout;
+};
+
+void init_walk_check(InitWalkCtx* w, const u64* cands, u32 nc) {
+    for (u32 i = 0; i < nc; ++i) {
+        const u64 va = cands[i];
+        if (!va || !in_image(w->b, va)) continue;
+        const Rva r = image_rva(w->b.img, va);
+        if (r == RVA_NONE || image_is_exec(w->b.img, r)) continue;
+        if (!w->meta_reg) {
+            if (w->info ? validate_meta_reg(w->info, w->b, va, false) : looks_like_meta_reg_struct(w->b, va))
+                w->meta_reg = va;
+        }
+        if (!w->code_reg && va != w->meta_reg) {
+            if (w->info) {
+                u64 cgm = 0;
+                u16 lv = 0;
+                if (validate_code_reg_at(w->info, w->b, va, &cgm, &lv)) {
+                    w->code_reg = va;
+                    w->cgm_count_va = cgm;
+                    w->code_layout = lv;
+                }
+            } else if (looks_like_code_reg_struct(w->b, va)) {
+                w->code_reg = va;
+            }
+        }
+    }
+}
+
+void init_walk_func(InitWalkCtx* w, Rva start, u32 depth) {
+    if (depth > 2 || w->nvisited >= ARRAY_COUNT(w->visited) || (w->code_reg && w->meta_reg)) return;
+    if (start == RVA_NONE || !image_is_exec(w->b.img, start)) return;
+    for (u32 i = 0; i < w->nvisited; ++i)
+        if (w->visited[i] == start) return;
+    w->visited[w->nvisited++] = start;
+
+    const Image* img = w->b.img;
+    const bool x64 = img->arch == ARCH_X64;
+    u64 regs[16] = {};
+    u64 pushes[8] = {};
+    u32 npush = 0;
+    Rva callees[8] = {};
+    u32 ncallees = 0;
+    Rva pc = start;
+    for (u32 step = 0; step < 64 && pc < img->mem_size && !(w->code_reg && w->meta_reg); ++step) {
+        ZydisDecodedInstruction zi;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        const u32 avail = img->mem_size - pc < 15 ? img->mem_size - pc : 15;
+        if (!avail || ZYAN_FAILED(ZydisDecoderDecodeFull(&w->dec, img->mem + pc, avail, &zi, ops))) break;
+        const Rva next_pc = pc + zi.length;
+        auto reg_idx = [](ZydisRegister r) -> int {
+            if (r >= ZYDIS_REGISTER_RAX && r <= ZYDIS_REGISTER_R15) return (int)(r - ZYDIS_REGISTER_RAX);
+            if (r >= ZYDIS_REGISTER_EAX && r <= ZYDIS_REGISTER_R15D) return (int)(r - ZYDIS_REGISTER_EAX);
+            return -1;
+        };
+        if ((zi.mnemonic == ZYDIS_MNEMONIC_LEA || zi.mnemonic == ZYDIS_MNEMONIC_MOV) &&
+            zi.operand_count_visible >= 2 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            const int dst = reg_idx(ops[0].reg.value);
+            if (dst >= 0) {
+                u64 val = 0;
+                if (zi.mnemonic == ZYDIS_MNEMONIC_LEA && ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    ops[1].mem.base == ZYDIS_REGISTER_RIP && ops[1].mem.disp.has_displacement) {
+                    val = (u64)((i64)(img->base + next_pc) + ops[1].mem.disp.value);
+                } else if (zi.mnemonic == ZYDIS_MNEMONIC_MOV && ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    val = ops[1].imm.value.u;
+                } else if (zi.mnemonic == ZYDIS_MNEMONIC_MOV && ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                           ops[1].mem.base == ZYDIS_REGISTER_RIP && ops[1].mem.disp.has_displacement) {
+                    const u64 slot = (u64)((i64)(img->base + next_pc) + ops[1].mem.disp.value);
+                    rd_ptr(w->b, slot, &val);
+                } else if (zi.mnemonic == ZYDIS_MNEMONIC_MOV && ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    const int src = reg_idx(ops[1].reg.value);
+                    if (src >= 0) val = regs[src];
+                }
+                regs[dst] = val;
+            }
+        } else if (zi.mnemonic == ZYDIS_MNEMONIC_PUSH && zi.operand_count_visible >= 1) {
+            u64 val = 0;
+            if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) val = ops[0].imm.value.u;
+            else if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                const int src = reg_idx(ops[0].reg.value);
+                if (src >= 0) val = regs[src];
+            }
+            if (val && npush < ARRAY_COUNT(pushes)) pushes[npush++] = val;
+        } else if (zi.mnemonic == ZYDIS_MNEMONIC_CALL || zi.mnemonic == ZYDIS_MNEMONIC_JMP) {
+            u64 cands[12];
+            u32 nc = 0;
+            if (x64) {
+                // Win64 (rcx, rdx, r8, r9) + SysV64 (rdi, rsi, rdx, rcx)
+                static const int arg_regs[] = { 1, 2, 8, 9, 7, 6 };
+                for (int r : arg_regs)
+                    if (regs[r] && nc < ARRAY_COUNT(cands)) cands[nc++] = regs[r];
+            }
+            for (u32 k = npush; k-- > 0 && nc < ARRAY_COUNT(cands);) cands[nc++] = pushes[k];
+            init_walk_check(w, cands, nc);
+            npush = 0;
+            if (zi.operand_count_visible >= 1 && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ops[0].imm.is_relative) {
+                const i64 t = (i64)next_pc + ops[0].imm.value.s;
+                if (t >= 0 && t < (i64)img->mem_size && image_is_exec(img, (Rva)t) && ncallees < ARRAY_COUNT(callees))
+                    callees[ncallees++] = (Rva)t;
+            }
+            if (zi.mnemonic == ZYDIS_MNEMONIC_JMP) break;
+        } else if (zi.mnemonic == ZYDIS_MNEMONIC_RET || zi.mnemonic == ZYDIS_MNEMONIC_INT3 || zi.mnemonic == ZYDIS_MNEMONIC_UD2) {
+            break;
+        }
+        pc = next_pc;
+    }
+    for (u32 i = 0; i < ncallees && !(w->code_reg && w->meta_reg); ++i)
+        init_walk_func(w, callees[i], depth + 1);
+}
+
+void run_init_walk(InitWalkCtx* w) {
+    const Image* img = w->b.img;
+    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return;
+    zyd_decoder(&w->dec, img->arch);
+    Vec<Rva> roots = {};
+    // 1. Exported / symbolic il2cpp_init / il2cpp_init_utf16 / registration thunks.
+    for (u32 i = 0; i < img->export_count; ++i) {
+        const Export& e = img->exports[i];
+        if (!e.name || e.rva == RVA_NONE) continue;
+        if (!strcmp(e.name, "il2cpp_init") || !strcmp(e.name, "il2cpp_init_utf16") ||
+            !strncmp(e.name, "il2cpp_init", 11))
+            vec_push(&roots, e.rva);
+    }
+    for (u32 i = 0; i < img->sym_count; ++i) {
+        const ImgSym& s = img->syms[i];
+        if (!s.name || s.rva == RVA_NONE) continue;
+        if (!strcmp(s.name, "il2cpp_init") || !strcmp(s.name, "il2cpp_init_utf16") ||
+            strstr(s.name, "il2cpp_codegen_register") != nullptr ||
+            strstr(s.name, "Il2CppCodeRegistration") != nullptr)
+            vec_push(&roots, s.rva);
+    }
+    // 2. PE .CRT$XCU / ELF .init_array static constructor tables (bounded to first 128 pointers).
+    auto add_ptr_table = [&](Rva start, u32 sz) {
+        if (start == RVA_NONE || !sz || (u64)start + sz > img->mem_size) return;
+        const u32 lim = sz / w->b.ps < 128 ? sz / w->b.ps : 128;
+        for (u32 k = 0; k < lim; ++k) {
+            u64 va = 0;
+            Rva r = RVA_NONE;
+            if (rd_ptr(w->b, img->base + start + (u64)k * w->b.ps, &va) && exec_va(w->b, va, &r))
+                vec_push(&roots, r);
+        }
+    };
+    for (u32 s = 0; s < img->seg_count; ++s) {
+        const char* sn = seg_display_name(&img->segs[s]);
+        if (!strcmp(sn, ".CRT$XCU") || !strcmp(sn, ".init_array"))
+            add_ptr_table(img->segs[s].rva, img->segs[s].vsize);
+    }
+    if (img->elf) {
+        for (u32 s = 0; s < img->elf->section_count; ++s) {
+            const ElfSection& es = img->elf->sections[s];
+            if (es.rva != RVA_NONE && (es.type == 14 /* SHT_INIT_ARRAY */ || (es.name && !strcmp(es.name, ".init_array"))))
+                add_ptr_table(es.rva, (u32)(es.size < 0x10000 ? es.size : 0x10000));
+        }
+    }
+    for (u32 i = 0; i < roots.count && !(w->code_reg && w->meta_reg); ++i)
+        init_walk_func(w, roots.data[i], 0);
+    vec_free(&roots);
 }
 
 // ---- metadata usages ---------------------------------------------------------------------------------------------
@@ -471,6 +743,13 @@ u32 il2_type_typedef(const Il2Info* info, const Il2Ty* t) {
 i32 il2_field_offset(const Il2Info* info, u32 td, u32 i) {
     if (!info->field_offsets_va || td >= info->meta.type_count || i >= info->meta.types[td].field_count) return IL2_NO_OFFSET;
     const Bin b = { info->img, image_ptr_size(info->img) };
+    if (info->meta.ver <= 210) {
+        const i32 fs = info->meta.types[td].field_start;
+        if (fs < 0 || (u64)(u32)fs + i >= info->meta.field_count) return IL2_NO_OFFSET;
+        u32 off;
+        if (!rd_u32(b, info->field_offsets_va + 4ull * ((u64)(u32)fs + i), &off)) return IL2_NO_OFFSET;
+        return (i32)off;
+    }
     u64 arr;
     u32 off;
     if (!rd_ptr(b, info->field_offsets_va + (u64)td * b.ps, &arr) || !arr || !rd_u32(b, arr + 4ull * i, &off)) return IL2_NO_OFFSET;
@@ -497,6 +776,18 @@ bool il2_generic_inst(const Il2Info* info, u32 inst, u64* argv_va, u32* argc) {
     return true;
 }
 
+bool il2_locate_from_init(const Image* img, u64* code_reg_out, u64* meta_reg_out) {
+    if (code_reg_out) *code_reg_out = 0;
+    if (meta_reg_out) *meta_reg_out = 0;
+    if (!img || !img->mem || (img->arch != ARCH_X64 && img->arch != ARCH_X86)) return false;
+    const Bin b = { img, image_ptr_size(img) };
+    InitWalkCtx w = { b, nullptr, {}, {}, 0, 0, 0, 0, 0 };
+    run_init_walk(&w);
+    if (code_reg_out) *code_reg_out = w.code_reg;
+    if (meta_reg_out) *meta_reg_out = w.meta_reg;
+    return w.code_reg != 0 || w.meta_reg != 0;
+}
+
 bool il2_locate(Il2Info* info, const Image* img) {
     info->img = img;
     info->ver = info->meta.ver;
@@ -507,8 +798,7 @@ bool il2_locate(Il2Info* info, const Image* img) {
     if (!info->method_rva) return false;
     for (u32 i = 0; i < m.method_count; ++i) info->method_rva[i] = RVA_NONE;
 
-    const bool have_meta_reg = find_meta_reg(info, b);
-    if (!have_meta_reg) warn(info, "IL2CPP: g_MetadataRegistration not found (no field offsets / types)");
+    bool have_meta_reg = find_meta_reg(info, b);
     info->gm_entry_size = 12;
 
     bool have_code = false;
@@ -552,6 +842,68 @@ bool il2_locate(Il2Info* info, const Image* img) {
         }
         free(mod_va);
     }
+
+    // Fallback: bounded Zydis walk from exported il2cpp_init / .CRT$XCU / .init_array registration thunks.
+    if (!have_meta_reg || !have_code || !info->code_reg) {
+        InitWalkCtx w = { b, info, {}, {}, 0, info->code_reg, info->meta_reg, 0, info->code_reg_layout };
+        run_init_walk(&w);
+        if (!have_meta_reg && w.meta_reg && validate_meta_reg(info, b, w.meta_reg, true)) have_meta_reg = true;
+        if (!info->code_reg && w.code_reg) {
+            info->code_reg = w.code_reg;
+            info->code_reg_layout = w.code_layout;
+            if (w.code_layout) info->ver = m.ver >= 1040 ? (u16)((m.ver / 10) * 10) : w.code_layout == 311 ? 310 : w.code_layout;
+            have_code = true;
+            if (m.ver <= 241) {
+                u64 cnt = 0, ptrs = 0;
+                if (rd_ptr(b, w.code_reg, &cnt) && rd_ptr(b, w.code_reg + b.ps, &ptrs) && count_slot(cnt)) {
+                    for (u32 i = 0; i < m.method_count; ++i) {
+                        const i32 mi = m.methods[i].method_index;
+                        u64 fn;
+                        Rva r;
+                        if (mi >= 0 && (u32)mi < (u32)cnt && rd_ptr(b, ptrs + (u64)mi * b.ps, &fn) && exec_va(b, fn, &r))
+                            info->method_rva[i] = r;
+                    }
+                }
+            } else if (w.cgm_count_va) {
+                u64 cgm_cnt = 0, cgm_arr = 0;
+                if (rd_ptr(b, w.cgm_count_va, &cgm_cnt) && rd_ptr(b, w.cgm_count_va + b.ps, &cgm_arr) && count_slot(cgm_cnt) && in_image(b, cgm_arr)) {
+                    info->code_modules = cgm_arr;
+                    u32 idx[CR_COUNT];
+                    cr_layout(info->code_reg_layout, idx);
+                    u64 gc = 0, gp = 0;
+                    rd_ptr(b, info->code_reg + (u64)idx[CR_GMP_COUNT] * b.ps, &gc);
+                    rd_ptr(b, info->code_reg + (u64)idx[CR_GMP] * b.ps, &gp);
+                    if (count_slot(gc) && in_image(b, gp)) { info->generic_ptr_count = (u32)gc; info->generic_ptrs_va = gp; }
+                    // Resolve methods directly from codeGenModules array if data scan missed them.
+                    for (u32 mi = 0; mi < (u32)cgm_cnt && mi < 4096; ++mi) {
+                        u64 mod = 0, nva = 0, cnt = 0, ptrs = 0;
+                        if (!rd_ptr(b, cgm_arr + (u64)mi * b.ps, &mod) || !rd_ptr(b, mod, &nva) ||
+                            !rd_ptr(b, mod + b.ps, &cnt) || !rd_ptr(b, mod + 2ull * b.ps, &ptrs)) continue;
+                        const Rva nr = image_rva(img, nva);
+                        if (nr == RVA_NONE || nr >= img->mem_size) continue;
+                        const char* mn = (const char*)(img->mem + nr);
+                        const void* nul = memchr(mn, 0, img->mem_size - nr);
+                        if (!nul) continue;
+                        for (u32 im = 0; im < m.image_count; ++im) {
+                            if (strcmp(il2_meta_str(&m, m.images[im].name), mn)) continue;
+                            for (u32 k = 0; k < m.method_count; ++k) {
+                                const Il2Method& md = m.methods[k];
+                                if (info->method_rva[k] != RVA_NONE || md.declaring < 0 || (u32)md.declaring >= m.type_count) continue;
+                                if (m.types[md.declaring].image != im) continue;
+                                const u32 rid = md.token & 0xFFFFFF;
+                                u64 fn;
+                                Rva r;
+                                if (rid && rid <= (u32)cnt && rd_ptr(b, ptrs + (u64)(rid - 1) * b.ps, &fn) && exec_va(b, fn, &r))
+                                    info->method_rva[k] = r;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (!have_meta_reg) warn(info, "IL2CPP: g_MetadataRegistration not found (no field offsets / types)");
     if (!have_code) warn(info, "IL2CPP: g_CodeRegistration / code-gen modules not found (no method names)");
     if (info->ver == 245 || info->ver >= 271) info->gm_entry_size = 16;
 

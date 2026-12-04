@@ -13,6 +13,7 @@
 #include "core/vec.h"
 #include "fmt/vm/module.h"
 
+struct Arena;
 struct DwarfSections;
 
 enum WasmSecId : u8 {
@@ -108,11 +109,28 @@ struct WasmData {
     u32 memory;
     u32 off, size;              // file offset / size of the bytes
     u32 name;
-    u64 offset;                 // active, constant offset (linear address)
-    Rva rva;                    // where the bytes were placed in the .memory segment, RVA_NONE (listed only)
+    u64 offset;                 // active, constant offset (linear address), or global index when WINIT_GLOBAL
+    u64 off_addend;             // WINIT_GLOBAL: constant addend (e.g. __memory_base + K)
+    Rva rva;                    // where the bytes were placed in .memory* / .passive_data, RVA_NONE (listed only)
     u8 mode;                    // WasmSegMode
     u8 off_kind;                // WasmInitKind
-    u8 init_placed;             // passive, placed by a constant `memory.init` in the start function (shared memory)
+    u8 init_placed;             // passive, placed by a constant `memory.init` in start / init function
+};
+
+// Materialized dense (table, slot) -> func_index slice (capped at 64K slots total across tables).
+struct WasmTableMap {
+    u32 first;                  // start index in WasmInfo.table_funcs
+    u32 count;                  // number of materialized slots [0 .. count)
+};
+
+// Per-memory linear address mapping (memory 0 is also aliased on WasmInfo.mem_base / mem_mapped / data_by_off).
+struct WasmMemMap {
+    Rva base;                   // Rva of linear address 0 of this memory, RVA_NONE when not mapped
+    u64 mapped;                 // bytes of linear memory mapped at base
+    u64 data_low;               // lowest placed data offset (~0 when none)
+    u32* data_by_off;           // placed data segment indices of this memory, sorted by offset
+    u32 data_by_off_count;
+    u8 addr64;                  // this memory is 64-bit (memory64)
 };
 
 // A structured control block inside a function: block / loop / if / try / try_table (and the function body itself,
@@ -151,6 +169,10 @@ struct WasmInfo {
     u64 data_low;                                   // lowest placed data offset (~0 when none)
     u32 datacount;              // DataCount section value, VM_NONE when absent
     u32 start;                  // start function index, VM_NONE
+    u32 sp_global;              // detected __stack_pointer global index (named or heuristic), VM_NONE
+    WasmTableMap* table_maps;   // table_count entries (active constant-offset element segments), null if none
+    u32* table_funcs; u32 table_func_count;          // dense slot -> func index (VM_NONE = empty/null)
+    WasmMemMap* mem_maps;       // mem_count entries (per-memory mappings; memory 0 aliased below)
     WasmBlk* blks; u32 blk_count;
     WasmName* local_names; u32 local_name_count;    // sorted by (func, index)
     WasmName* label_names; u32 label_name_count;
@@ -161,6 +183,8 @@ struct WasmInfo {
     u32 code_off;               // file offset of the code section payload (DWARF code addresses are relative to it)
     Rva mem_base;               // Rva of linear address 0 of memory 0, RVA_NONE when not mapped
     u64 mem_mapped;             // bytes of linear memory mapped at mem_base
+    Rva passive_rva;            // .passive_data segment for unplaced passive data segments, RVA_NONE
+    u32 passive_size;
     Rva globals_rva;            // .globals segment, RVA_NONE
     u32 dwarf_sections;         // number of .debug_* custom sections
     u32 bad_funcs;              // bodies whose instructions don't decode / nest
@@ -231,9 +255,16 @@ u32 wasm_local_name(const WasmInfo* w, u32 func, u32 index);
 // Name of label `index` (the index-th block / loop / if / try of the function, name section subsection 3), or 0.
 u32 wasm_label_name(const WasmInfo* w, u32 func, u32 index);
 
+// Resolved function index at (table, slot) from active constant-offset element segments, or VM_NONE.
+u32 wasm_table_func(const WasmInfo* w, u32 table, u64 slot);
+// Structural equality of two function types (for call_indirect target filtering).
+bool wasm_types_equal(const WasmInfo* w, u32 t1, u32 t2);
+
 // DWARF custom sections of a loaded wasm module (empty / false when there are none). Code addresses in them are
 // relative to WasmInfo.code_off.
 bool wasm_dwarf_sections(const Image* img, DwarfSections* out);
+// DWARF custom sections from a standalone wasm buffer (e.g. external_debug_info .wasm file).
+bool wasm_dwarf_sections_from_buf(const u8* data, u64 size, DwarfSections* out, Arena* a);
 // Bias to add to a DWARF address to get an Rva (code_off), 0 for other images.
 u64 wasm_dwarf_bias(const Image* img);
 // Rva of a DWARF code address; a function's low_pc (its body start: size + locals) snaps to the first instruction.

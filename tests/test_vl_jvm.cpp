@@ -19,8 +19,8 @@ struct Expect {
 
 const Expect EXPECT[] = {
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.resources(byte[])",
-      { "int com.peregrine.fx.Flow.resources(byte[] data)", "new ByteArrayInputStream(data)", "try {", "} catch (Throwable ",
-        ".addSuppressed(", ".close();", "throw " } },
+      { "int com.peregrine.fx.Flow.resources(byte[] data)", "try (ByteArrayInputStream ", "new ByteArrayInputStream(data)",
+        ".read()", "return " } },
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.tryFinally(int)",
       { "100 / x", "catch (ArithmeticException | IllegalStateException)", "Flow.sharedCounter", "return " } },
     { "java/classes/jdk17/com/peregrine/fx/Flow.class", "com.peregrine.fx.Flow.arrays(int)",
@@ -28,7 +28,8 @@ const Expect EXPECT[] = {
     { "java/classes/jdk17/com/peregrine/fx/Strings.class", "com.peregrine.fx.Strings.concat(java.lang.String, int, double, char, boolean, java.lang.Object)",
       { "String com.peregrine.fx.Strings.concat(String s, int i, double d, char c, boolean b, Object o)", "__concat(" } },
     { "java/classes/jdk17/com/peregrine/fx/Lambdas.class", "com.peregrine.fx.Lambdas.run(java.lang.String[])",
-      { "__lambda(", "Comparator.comparing(", "Arrays.asList(", "Collectors.joining(\"-\")", "new Lambdas()" } },
+      { "-> ", "StringBuilder::new", "Integer::parseInt", "Comparator.comparing(", "Arrays.asList(",
+        "Collectors.joining(\"-\")", "new Lambdas()" } },
 };
 
 }  // namespace

@@ -234,6 +234,34 @@ thread_local GenInst t_inst;
 thread_local GenInst t_inst_saved;
 thread_local bool t_placeholder;   // type_text printed a T0 / M0 it could not resolve
 
+struct SaveGenCtx {
+    u32 gt, gm;
+    GenInst inst;
+    bool ph;
+    SaveGenCtx() : gt(t_gen_type), gm(t_gen_method), inst(t_inst), ph(t_placeholder) {}
+    ~SaveGenCtx() { t_gen_type = gt; t_gen_method = gm; t_inst = inst; t_placeholder = ph; }
+};
+
+// True when `tok` is a TypeSpec wrapping an unresolved generic type/method parameter (!N / !!N).
+bool is_generic_var_tok(const CliMeta* m, u32 tok) {
+    if (cli_tok_table(tok) != CLT_TYPESPEC || !cli_tok_valid(m, tok)) return false;
+    const u8* p = nullptr;
+    u32 n = 0;
+    if (!cli_blob(m, cli_cell(m, CLT_TYPESPEC, cli_tok_rid(tok), 0), &p, &n)) return false;
+    const u8* const end = p + n;
+    for (u32 guard = 0; p < end && guard < 8; ++guard) {
+        if (*p == 0x13 || *p == 0x1E) return true;
+        if (*p == 0x45) { ++p; continue; }
+        if (*p == 0x1F || *p == 0x20) {
+            ++p;
+            if (!skip_coded(&p, end)) return false;
+            continue;
+        }
+        return false;
+    }
+    return false;
+}
+
 const u8* inst_arg(bool method, u32 n, const u8** end) {
     if (method ? n >= t_inst.mn : n >= t_inst.tn) return nullptr;
     *end = method ? t_inst.mend : t_inst.tend;
@@ -636,10 +664,16 @@ void lift_call(CL* L, u16 op, u32 tok) {
         if (cli_tok_table(cls) == CLT_TYPEREF && !strcmp(cli_string(L->m, cli_cell(L->m, CLT_TYPEREF, cli_tok_rid(cls), 1)), "Monitor") &&
             !strcmp(cli_string(L->m, cli_cell(L->m, CLT_TYPEREF, cli_tok_rid(cls), 2)), "System.Threading") &&
             (!strcmp(name, "Enter") || !strcmp(name, "Exit"))) {
-            const u32 ms[2] = { args[0], L->b.mem };
-            const u32 o = vb_place(&L->b, pir_op(f, P_MONITOR, 0, L->b.mem, ms, 2));
-            if (o != NONE) f->ops.data[o].aux = name[1] == 'x' ? 1 : 0;
-            if (np >= 2) pir_warn(f, "Monitor.Enter(obj, ref taken) shown as enter");
+            const bool is_exit = name[1] == 'x';
+            if (!is_exit && np >= 2) {
+                const u32 ms[3] = { args[0], args[1], L->b.mem };
+                const u32 o = vb_place(&L->b, pir_op(f, P_MONITOR, 0, L->b.mem, ms, 3));
+                if (o != NONE) f->ops.data[o].aux = 0;
+            } else {
+                const u32 ms[2] = { args[0], L->b.mem };
+                const u32 o = vb_place(&L->b, pir_op(f, P_MONITOR, 0, L->b.mem, ms, 2));
+                if (o != NONE) f->ops.data[o].aux = is_exit ? 1 : 0;
+            }
             return;
         }
     }
@@ -1058,12 +1092,27 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
         case 0x6B: conv(L, 4, true, CKR4); break;
         case 0x6C: conv(L, 8, true, CKR8); break;
         case 0x76: conv(L, 8, false, CKR8); break;
-        case 0x70: case 0x81: case 0x117: case 0x118: {  // cpobj / stobj / cpblk / initblk
+        case 0x70: case 0x117: case 0x118: {            // cpobj / cpblk / initblk
             const u32 n = op >= 0x117 ? 3 : 2;
             u32 a[3];
             for (u32 i = n; i-- > 0;) a[i] = pop(L);
-            static const char* const names[] = { "__cpobj", "__stobj", "__cpblk", "__initblk" };
-            vb_intrin_void(&L->b, names[op == 0x70 ? 0 : op == 0x81 ? 1 : op == 0x117 ? 2 : 3], a, n);
+            static const char* const names[] = { "__cpobj", "__cpblk", "__initblk" };
+            vb_intrin_void(&L->b, names[op == 0x70 ? 0 : op == 0x117 ? 1 : 2], a, n);
+            break;
+        }
+        case 0x81: {                                    // stobj T
+            const u8 k = tok_kind(L, in.tok);
+            if (k != CKVT && !is_generic_var_tok(L->m, in.tok)) {
+                const u32 val = pop_as(L, k);
+                const u32 addr = pop_as(L, CKPTR);
+                const u32 s[3] = { addr, val, L->b.mem };
+                vb_place(&L->b, pir_op(f, P_STORE, kind_size(L, k), L->b.mem, s, 3));
+            } else {
+                const u32 val = pop(L);
+                const u32 addr = pop_as(L, CKPTR);
+                const u32 a[2] = { addr, val };
+                vb_intrin_void(&L->b, "__stobj", a, 2);
+            }
             break;
         }
         case 0x71: {                                    // ldobj T
@@ -1074,8 +1123,18 @@ void lift_insn(CL* L, Rva rva, u32 avail, bool term) {
             break;
         }
         case 0x115: {                                   // initobj T
-            const u32 a[1] = { pop(L) };
-            vb_intrin_void(&L->b, "__initobj", a, 1);
+            const u8 k = tok_kind(L, in.tok);
+            const u32 addr = pop_as(L, CKPTR);
+            if (k != CKVT && !is_generic_var_tok(L->m, in.tok)) {
+                const u8 sz = kind_size(L, k);
+                const u8 vf = k == CKREF ? VF_NULL : kind_float(k) ? VF_FLOAT : 0;
+                const u32 z = vb_const_flag(&L->b, 0, sz, vf);
+                const u32 s[3] = { addr, z, L->b.mem };
+                vb_place(&L->b, pir_op(f, P_STORE, sz, L->b.mem, s, 3));
+            } else {
+                const u32 a[1] = { addr };
+                vb_intrin_void(&L->b, "__initobj", a, 1);
+            }
             break;
         }
         case 0x72: {                                    // ldstr
@@ -1314,6 +1373,7 @@ void entry_inits(CL* L, u32 nv) {
 }
 
 bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
+    SaveGenCtx save_ctx;
     const Analysis* a = dc->an;
     CL L = {};
     L.f = f;
@@ -1325,9 +1385,10 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.func = func;
     L.ok = true;
     L.ptr = f->ptr;
-    if (!L.c) { pir_warn(f, "no .NET metadata"); return false; }
+    if (!L.c || !L.mod) { pir_warn(f, "no .NET metadata"); return false; }
     L.m = &L.c->meta;
     L.vmm = vm_method_starting(L.mod, L.fn->start);
+    if (L.vmm == VM_NONE) L.vmm = vm_method_at(L.mod, L.fn->start);
     if (L.vmm == VM_NONE || L.vmm >= L.mod->method_count) { pir_warn(f, "no method"); return false; }
     L.rid = L.c->vm_method_rid[L.vmm];
     if (!L.rid || L.rid > cli_rows(L.m, CLT_METHODDEF)) { pir_warn(f, "no MethodDef"); return false; }
@@ -1366,22 +1427,23 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
         memset(pb, 0, sizeof(*pb));
         pb->start = a->blocks[L.fn->first_block + b].start;
     }
-    f->entry = L.fn->entry_block - L.fn->first_block < nb ? L.fn->entry_block - L.fn->first_block : 0;
+    const u32 entry = L.fn->entry_block - L.fn->first_block < nb ? L.fn->entry_block - L.fn->first_block : 0;
+    f->entry = entry;
     L.bin = arena_push_array<BlkIn>(&dc->arena, nb + 1);
     if (!L.bin) return false;
     memset(L.bin, 0, sizeof(BlkIn) * (nb + 1));
-    // a branch back to the first instruction (a loop there): the zeroed locals go in a block before it, run once
-    bool pre_entry = false;
-    for (u32 b = 0; b < nb && !pre_entry; ++b) {
-        const Block& blk = a->blocks[L.fn->first_block + b];
-        for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count; ++e)
-            if (a->edges[e].to == L.fn->first_block + f->entry) pre_entry = true;
+    // A branch back to the first instruction (a loop at entry): zeroed locals and escaped arg copies run once in a
+    // synthetic PB_SYNTH prologue block placed in front of `entry`.
+    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    if (pro != NONE) {
+        entry_inits(&L, nv);
+        vl_prologue_end(&L.b, pro, entry);
     }
     // EH: handler / filter blocks (entered with the exception object), extra successors of the try's first block
     const VmMethod& vmeth = L.mod->methods[L.vmm];
     struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh_edges = {};
-    reach(&L, f->entry, false);
+    reach(&L, entry, false);
     for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
         const VmEh& h = L.mod->ehs[e];
         const u32 tb = h.try_start != RVA_NONE ? vl_block_at(a, func, h.try_start) : NONE;
@@ -1444,7 +1506,7 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
     }
     // Worklist: entry first, handlers after the code that reaches them.
     for (u32 b = 0; b < nb; ++b)
-        if (L.bin[b].seen && b != f->entry) vec_push(&L.work, b);
+        if (L.bin[b].seen && b != entry) vec_push(&L.work, b);
     for (u32 pass = 0; pass < 2 && L.ok; ++pass) {
         for (u32 wi = 0; wi < L.work.count && L.ok; ++wi) {
             const u32 b = L.work.data[wi];
@@ -1453,7 +1515,7 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
             const Block& blk = a->blocks[L.fn->first_block + b];
             vb_begin_block(&L.b, b);
             L.b.at = blk.start;
-            if (b == f->entry && !pre_entry) entry_inits(&L, nv);
+            if (b == entry && pro == NONE) entry_inits(&L, nv);
             // incoming stack: from the slots; a catch / filter block: the exception object
             L.stk.count = 0;
             const BlkIn bi = L.bin[b];
@@ -1498,19 +1560,6 @@ bool cil_lift(PirFunc* f, Decompiler* dc, u32 func) {
         for (u32 b = 0; b < nb; ++b)
             if (!L.bin[b].lifted && !L.bin[b].seen) { L.bin[b].seen = 1; vec_push(&L.work, b); }
     }
-    if (pre_entry && L.ok) {                            // the block before the loop at the entry: the inits, then the loop
-        PirBlock* pb = vec_push(&f->blocks);
-        if (!pb) return false;
-        memset(pb, 0, sizeof(*pb));
-        pb->start = RVA_NONE;
-        const u32 old = f->entry;
-        vb_begin_block(&L.b, nb);
-        L.b.at = f->blocks.data[old].start;
-        entry_inits(&L, nv);
-        vb_branch(&L.b);
-        vb_succs(&L.b, nb, &old, 1);
-        f->entry = nb;
-    }
     vec_free(&eh_edges);
     vec_free(&L.stk);
     vec_free(&L.slots);
@@ -1554,7 +1603,7 @@ static u32 value_type_name(const CliMeta* m, const CliModule* c, const CilIns& i
             type_tok_name(m, in.tok, t, sizeof(t), 0);
             return (u32)snprintf(buf, cap, "%s[]", t) < cap ? (u32)strlen(buf) : 0;
         }
-        case 0x74: case 0x75: case 0xA5: case 0xA3:     // castclass / isinst / unbox.any / ldelem T
+        case 0x71: case 0x74: case 0x75: case 0xA5: case 0xA3: // ldobj / castclass / isinst / unbox.any / ldelem T
             type_tok_name(m, in.tok, buf, cap, 0);
             return (u32)strlen(buf);
         default: return 0;
@@ -1567,8 +1616,9 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     const Image* img = &f->prog->img;
     const CliModule* c = cli_module_of(img);
     if (!c || insn >= img->mem_size) return 0;
+    SaveGenCtx save_ctx;
     {   // generic names in the context of the function being decompiled
-        const u32 vmm = vm_method_at(img->vm, insn);
+        const u32 vmm = img->vm ? vm_method_at(img->vm, insn) : VM_NONE;
         const u32 rid = vmm != VM_NONE && vmm < img->vm->method_count ? c->vm_method_rid[vmm] : 0;
         t_gen_method = rid && rid <= cli_rows(&c->meta, CLT_METHODDEF) ? rid : 0;
         t_gen_type = t_gen_method ? c->method_type[rid - 1] : 0;
@@ -1578,13 +1628,13 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     const CliMeta* m = &c->meta;
     u32 tok = in.tok;
     if (cli_tok_table(tok) == CLT_METHODSPEC) tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(tok), 0));
-    if (in.op != 0x8D && in.op != 0x74 && in.op != 0x75 && in.op != 0xA5 && in.op != 0xA3 && !cli_tok_valid(m, tok)) return 0;
+    if (in.op != 0x8D && in.op != 0x74 && in.op != 0x75 && in.op != 0xA5 && in.op != 0xA3 &&
+        in.op != 0x71 && in.op != 0x81 && in.op != 0x115 && !cli_tok_valid(m, tok))
+        return 0;
     const u32 rid = cli_tok_rid(tok);
     if (what == VIN_VTYPE) {
         set_inst(m, in.tok);                            // T0 / M0 of a generic instance: its type arguments
-        const u32 n = value_type_name(m, c, in, tok, buf, cap);
-        t_inst = {};
-        return n;
+        return value_type_name(m, c, in, tok, buf, cap);
     }
     if (what == VIN_TYPE) {
         if (in.op == 0x73) {                            // newobj: the constructor's type
@@ -1641,26 +1691,16 @@ static u32 vl_cil_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
 
 namespace {
 
-// Prototype of a method from its code start / import slot / .meta slot.
-bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
-    const Image* img = &a->prog->img;
-    const CliModule* c = cli_module_of(img);
-    if (!c) return false;
+// Builds a DecompProto for a MethodDef / MemberRef / MethodSpec token `tok`, substituting generic arguments from
+// `tok` in the enclosing generic context (`gen_type`, `gen_method`).
+bool proto_for_tok(const CliModule* c, const Image* img, u32 tok, u32 gen_type, u32 gen_method, DecompProto* out) {
+    SaveGenCtx save_ctx;
     const CliMeta* m = &c->meta;
-    u32 tok = 0;
-    const u32 vmm = vm_method_starting(img->vm, target);
-    if (vmm != VM_NONE && vmm < img->vm->method_count && c->vm_method_rid[vmm]) tok = cli_tok(CLT_METHODDEF, c->vm_method_rid[vmm]);
-    // generic names: those of a local method's own declaration; none for references (their !N belong to the instance)
-    t_gen_method = tok ? cli_tok_rid(tok) : 0;
-    t_gen_type = tok ? c->method_type[cli_tok_rid(tok) - 1] : 0;
-    if (!tok)
-        for (u32 r = 0; r < img->vm->ref_count && !tok; ++r)
-            if (img->vm->refs[r].slot == target && c->ref_tok[r] && cli_tok_table(c->ref_tok[r]) != CLT_TYPEREF) tok = c->ref_tok[r];
-    if (!tok) return false;
+    t_gen_type = gen_type;
+    t_gen_method = gen_method;
     CliMethodSig s;
     if (!method_sig(m, tok, &s)) return false;
-    set_inst(m, tok);                                   // a member of a generic instance: its type arguments
-    struct ClearInst { ~ClearInst() { t_inst = {}; } } clear_inst;
+    set_inst(m, tok);                                   // a member of a generic instance / MethodSpec: its type arguments
     memset(out, 0, sizeof(*out));
     out->stack_pop = 0xFFFF;
     const bool hasthis = (s.conv & CLI_CC_HASTHIS) && !(s.conv & CLI_CC_EXPLICITTHIS);
@@ -1670,13 +1710,14 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
     dummy.ptr = img->arch == ARCH_X64 ? 8 : 4;
     const u8* p = s.ret;
     const u8 rk = type_kind(&dummy, p, s.end);
+    const bool allow_placeholder = cli_tok_table(tok) == CLT_METHODDEF;
     {
         CliOut o = cli_out(out->ret_type, sizeof(out->ret_type));
         const u8* q = p;
         t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        // a reference's generic parameter with no instance here (a MethodSpec's M0): no type rather than a placeholder
-        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->ret_type[0] = 0;
+        // a reference's generic parameter with no instance here (an uninstantiated M0): no type rather than a placeholder
+        if (o.full || (t_placeholder && !allow_placeholder)) out->ret_type[0] = 0;
     }
     if (p < s.end && *p == 0x01) { out->ret = RET_VOID; out->ret_type[0] = 0; }
     else {
@@ -1684,13 +1725,38 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
         out->ret_size = kind_size(&dummy, rk);
     }
     if (!skip_type(&p, s.end, 0)) return false;
+    u32 base_tok = tok;
+    if (cli_tok_table(base_tok) == CLT_METHODSPEC && cli_tok_valid(m, base_tok))
+        base_tok = cli_coded_token(CLC_METHODDEFORREF, cli_cell(m, CLT_METHODSPEC, cli_tok_rid(base_tok), 0));
+    u32 def_rid = 0;
+    if (cli_tok_table(base_tok) == CLT_METHODDEF && cli_tok_valid(m, base_tok)) {
+        def_rid = cli_tok_rid(base_tok);
+    } else if (cli_tok_table(base_tok) == CLT_MEMBERREF && cli_tok_valid(m, base_tok)) {
+        const u32 loc = c->memberref_local[cli_tok_rid(base_tok) - 1];
+        if (cli_tok_table(loc) == CLT_METHODDEF && cli_tok_valid(m, loc)) def_rid = cli_tok_rid(loc);
+    }
     u32 i = 0;
-    const u32 rid = cli_tok_table(tok) == CLT_METHODDEF ? cli_tok_rid(tok) : 0;
     if (hasthis && i < out->nargs) {
         out->arg_kind[i] = ARGK_INT;
         out->arg_size[i] = dummy.ptr;
         out->arg_names[i] = "this";
-        if (rid && c->method_type[rid - 1]) type_tok_name(m, cli_tok(CLT_TYPEDEF, c->method_type[rid - 1]), out->arg_type[i], sizeof(out->arg_type[i]), 0);
+        u32 owner = 0;
+        if (cli_tok_table(base_tok) == CLT_MEMBERREF && cli_tok_valid(m, base_tok)) {
+            owner = cli_coded_token(CLC_MEMBERREFPARENT, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(base_tok), 0));
+            if (!cli_tok_valid(m, owner) || cli_tok_table(owner) == CLT_MODULEREF) owner = 0;
+            else if (cli_tok_table(owner) == CLT_METHODDEF)
+                owner = c->method_type[cli_tok_rid(owner) - 1] ? cli_tok(CLT_TYPEDEF, c->method_type[cli_tok_rid(owner) - 1]) : 0;
+        } else if (def_rid && c->method_type[def_rid - 1]) {
+            owner = cli_tok(CLT_TYPEDEF, c->method_type[def_rid - 1]);
+        }
+        if (owner) {
+            const GenInst saved = t_inst;
+            t_inst = {};                                // owner TypeSpec lives in the caller's generic context
+            t_placeholder = false;
+            type_tok_name(m, owner, out->arg_type[i], sizeof(out->arg_type[i]), 0);
+            if (t_placeholder && !allow_placeholder) out->arg_type[i][0] = 0;
+            t_inst = saved;
+        }
         ++i;
     }
     for (u32 k = 0; i < out->nargs; ++i, ++k) {
@@ -1702,14 +1768,59 @@ bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
         const u8* q = p;
         t_placeholder = false;
         type_text(m, &q, s.end, &o, 0);
-        if (o.full || (t_placeholder && cli_tok_table(tok) != CLT_METHODDEF)) out->arg_type[i][0] = 0;
-        out->arg_names[i] = rid ? cli_param_name(m, rid, k + 1) : nullptr;
+        if (o.full || (t_placeholder && !allow_placeholder)) out->arg_type[i][0] = 0;
+        out->arg_names[i] = def_rid ? cli_param_name(m, def_rid, k + 1) : nullptr;
         if (!skip_type(&p, s.end, 0)) break;
     }
     return true;
 }
 
-const VlLifterDesc s_vl_cil = { ISA_CIL, "cil", cil_lift, cil_proto, nullptr, true };
+// Prototype of a method from its code start / import slot / .meta slot.
+bool cil_proto(const Analysis* a, Rva target, DecompProto* out) {
+    const Image* img = &a->prog->img;
+    const CliModule* c = cli_module_of(img);
+    if (!c || !img->vm) return false;
+    u32 tok = 0;
+    const u32 vmm = vm_method_starting(img->vm, target);
+    if (vmm != VM_NONE && vmm < img->vm->method_count && c->vm_method_rid[vmm]) tok = cli_tok(CLT_METHODDEF, c->vm_method_rid[vmm]);
+    // generic names: those of a local method's own declaration; none for references (their !N belong to the instance)
+    const u32 gen_method = tok ? cli_tok_rid(tok) : 0;
+    const u32 gen_type = tok ? c->method_type[cli_tok_rid(tok) - 1] : 0;
+    if (!tok)
+        for (u32 r = 0; r < img->vm->ref_count && !tok; ++r)
+            if (img->vm->refs[r].slot == target && c->ref_tok[r] && cli_tok_table(c->ref_tok[r]) != CLT_TYPEREF) tok = c->ref_tok[r];
+    if (!tok) return false;
+    return proto_for_tok(c, img, tok, gen_type, gen_method, out);
+}
+
+// Call-site prototype at CIL instruction `insn`: re-decodes `in.tok` (MethodSpec / MemberRef / MethodDef) and
+// instantiates generic type/method arguments in the caller's generic context.
+bool cil_call_proto(const PirFunc* f, Rva insn, DecompProto* out) {
+    const Image* img = f && f->prog ? &f->prog->img : nullptr;
+    const CliModule* c = cli_module_of(img);
+    if (!c || !out || insn == RVA_NONE || insn >= img->mem_size) return false;
+    CilIns in;
+    if (!cil_decode(img->mem + insn, img->mem_size - insn, &in) || !in.tok) return false;
+    if (in.op != 0x28 && in.op != 0x6F && in.op != 0x73 && in.op != 0x27) return false;
+    const CliMeta* m = &c->meta;
+    const u8 tt = cli_tok_table(in.tok);
+    if ((tt != CLT_METHODSPEC && tt != CLT_MEMBERREF && tt != CLT_METHODDEF) || !cli_tok_valid(m, in.tok)) return false;
+    u32 gen_type = 0, gen_method = 0;
+    if (tt == CLT_METHODDEF) {
+        gen_method = cli_tok_rid(in.tok);
+        gen_type = c->method_type[gen_method - 1];
+    } else if (img->vm) {
+        const u32 vmm = vm_method_at(img->vm, insn);
+        const u32 rid = vmm != VM_NONE && vmm < img->vm->method_count ? c->vm_method_rid[vmm] : 0;
+        if (rid && rid <= cli_rows(m, CLT_METHODDEF)) {
+            gen_method = rid;
+            gen_type = c->method_type[rid - 1];
+        }
+    }
+    return proto_for_tok(c, img, in.tok, gen_type, gen_method, out);
+}
+
+const VlLifterDesc s_vl_cil = { ISA_CIL, "cil", cil_lift, cil_proto, nullptr, true, cil_call_proto };
 VL_LIFTER_REGISTER(s_vl_cil);
 
 }  // namespace

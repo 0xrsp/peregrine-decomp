@@ -90,6 +90,14 @@ bool vl_proto(const Analysis* a, Rva target, DecompProto* out) {
     return row && row->proto && row->proto(a, target, out);
 }
 
+bool vl_call_proto(const PirFunc* f, Rva insn, DecompProto* out) {
+    if (!f || !f->an || f->func >= f->an->func_count || insn == RVA_NONE) return false;
+    const u8 isa = f->an->funcs[f->func].isa;
+    if (isa_is_x86(isa)) return false;
+    const VlLifterDesc* row = vl_lifter(isa);
+    return row && row->call_proto && row->call_proto(f, insn, out);
+}
+
 u32 vl_block_at(const Analysis* a, u32 func, Rva rva) {
     const Func& fn = a->funcs[func];
     u32 lo = 0, hi = fn.block_count;
@@ -239,7 +247,7 @@ void vb_cbranch(VlBuild* b, u32 cond) {
     vb_place(b, pir_op(b->f, P_CBRANCH, 0, NONE, s, 1));
 }
 
-void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
+void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt, i64 case_base) {
     PirFunc* f = b->f;
     const u32 s[1] = { index };
     vb_place(b, pir_op(f, P_SWITCH, 0, NONE, s, 1));
@@ -251,6 +259,7 @@ void vb_switch(VlBuild* b, u32 index, const Rva* targets, u32 n, Rva dflt) {
     r.index = NONE;
     r.has_dflt = dflt != RVA_NONE;
     r.dflt = dflt;
+    r.case_base = case_base;
     for (u32 i = 0; i < n; ++i) vec_push(&f->ind_targets, targets[i]);
     vec_push(&f->indirect, r);
 }

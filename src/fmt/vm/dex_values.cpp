@@ -1,7 +1,10 @@
 // Dex encoded values, annotations, try / catch tables, debug info and access flags (dex.h). Every read goes through
 // a VmReader over the container; nesting is capped (DEX_MAX_DEPTH) and loops are bounded by the input size.
 #include "fmt/vm/dex.h"
+#include "fmt/vm/kotlin_meta.h"
 #include "fmt/vm/reader.h"
+#include "core/arena.h"
+#include "core/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -449,4 +452,248 @@ const char* dex_hiddenapi_name(u32 flags) {
     static const char* const names[] = { "whitelist", "greylist", "blacklist", "greylist-max-o", "greylist-max-p",
                                          "greylist-max-q", "greylist-max-r", "greylist-max-s" };
     return flags == DEX_NONE ? nullptr : names[flags & 7];
+}
+
+// ---- structured call_site / method_handle ----
+
+bool dex_method_handle_info(const u8* mem, const DexFile* f, u32 idx, u16* kind, u32* target) {
+    if (kind) *kind = 0xFFFF;
+    if (target) *target = DEX_NONE;
+    if (!mem || !f || idx >= f->method_handle_count) return false;
+    const u32 at = f->method_handle_off + idx * 8;
+    if (at > f->size || f->size - at < 8) return false;
+    const u8* p = mem + f->base + at;
+    u16 k = 0, tgt = 0;
+    memcpy(&k, p, 2);
+    memcpy(&tgt, p + 4, 2);
+    if (kind) *kind = k;
+    if (target) *target = tgt;
+    return true;
+}
+
+bool dex_call_site_parse(const u8* mem, const DexFile* f, u32 idx, DexCallSite* out) {
+    *out = {};
+    out->bsm_handle = out->bsm_method = out->name_idx = out->proto_idx = DEX_NONE;
+    out->bsm_kind = 0xFFFF;
+    if (!mem || !f || idx >= f->call_site_count) return false;
+    const u32 at = f->call_site_off + idx * 4;
+    if (at > f->size || f->size - at < 4) return false;
+    u32 off = 0;
+    memcpy(&off, mem + f->base + at, 4);
+    if (!off || off >= f->size) return false;
+    VmReader r = container(mem, f, off);
+    const u32 n = vr_uleb32(&r);
+    if (r.bad || n < 3 || n > 256) return false;
+    auto read_val = [&](u8* ty_out, u32* val_out) -> bool {
+        const u8 hdr = vr_u8(&r);
+        if (r.bad) return false;
+        const u8 ty = hdr & 0x1Fu, arg = hdr >> 5;
+        *ty_out = ty;
+        *val_out = 0;
+        switch (ty) {
+            case 0x00: *val_out = (u32)(i32)(i8)vr_u8(&r); return !r.bad;
+            case 0x02: case 0x04: *val_out = (u32)(i32)sign_extend(read_le(&r, arg + 1u), arg + 1u); return !r.bad;
+            case 0x03: case 0x15: case 0x16: case 0x17: case 0x18: case 0x19: case 0x1a: case 0x1b:
+                *val_out = (u32)read_le(&r, arg + 1u);
+                return !r.bad;
+            case 0x1e: *val_out = 0; return true;
+            case 0x1f: *val_out = arg ? 1u : 0u; return true;
+            default: {
+                // Rewind 1 byte and skip complex values cleanly.
+                if (r.pos > 0) --r.pos;
+                return dex_encoded_value_skip(&r, 0);
+            }
+        }
+    };
+    u8 t0 = 0, t1 = 0, t2 = 0;
+    u32 v0 = 0, v1 = 0, v2 = 0;
+    if (!read_val(&t0, &v0) || !read_val(&t1, &v1) || !read_val(&t2, &v2)) return false;
+    if (t0 == 0x16) {
+        out->bsm_handle = v0;
+        u16 mk = 0;
+        u32 mt = DEX_NONE;
+        if (dex_method_handle_info(mem, f, v0, &mk, &mt)) {
+            out->bsm_kind = mk;
+            if (mk >= 4 && mk <= 8) out->bsm_method = mt;
+        }
+    }
+    if (t1 == 0x17) out->name_idx = v1;
+    if (t2 == 0x15) out->proto_idx = v2;
+    for (u32 i = 3; i < n && !r.bad; ++i) {
+        u8 ty = 0;
+        u32 val = 0;
+        if (!read_val(&ty, &val)) break;
+        if (out->arg_count < ARRAY_COUNT(out->args)) out->args[out->arg_count++] = DexCallSiteArg{ ty, val };
+    }
+    return out->bsm_handle != DEX_NONE && out->proto_idx != DEX_NONE;
+}
+
+// ---- structured Lkotlin/Metadata; and Ldalvik/annotation/Signature; ----
+
+namespace {
+
+// Finds the annotation_set_item offset for (class_def, target_kind, target_idx):
+// target_kind: 0 class, 1 field (field_idx), 2 method (method_idx).
+u32 find_ann_set(const u8* mem, const DexFile* f, u32 class_def, u8 target_kind, u32 target_idx) {
+    if (!mem || !f || class_def >= f->h.class_defs_size) return 0;
+    VmReader cd = container(mem, f, f->h.class_defs_off + class_def * 32 + 20);
+    const u32 dir = vr_u32(&cd);
+    if (cd.bad || !dir) return 0;
+    VmReader r = container(mem, f, dir);
+    const u32 class_ann = vr_u32(&r), nf = vr_u32(&r), nm = vr_u32(&r), np = vr_u32(&r);
+    (void)np;
+    if (r.bad) return 0;
+    if (target_kind == 0) return class_ann;
+    if (target_kind == 1) {
+        for (u32 i = 0; i < nf && !r.bad && i < 65536; ++i) {
+            const u32 idx = vr_u32(&r), off = vr_u32(&r);
+            if (!r.bad && idx == target_idx) return off;
+        }
+        return 0;
+    }
+    if (target_kind == 2) {
+        if (!vr_skip(&r, (u64)nf * 8)) return 0;
+        for (u32 i = 0; i < nm && !r.bad && i < 65536; ++i) {
+            const u32 idx = vr_u32(&r), off = vr_u32(&r);
+            if (!r.bad && idx == target_idx) return off;
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+bool dex_kotlin_meta(const u8* mem, const DexFile* f, u32 class_def, Arena* arena, KotlinMeta* out) {
+    *out = {};
+    if (!mem || !f || !arena) return false;
+    const u32 set_off = find_ann_set(mem, f, class_def, 0, class_def);
+    if (!set_off) return false;
+    VmReader sr = container(mem, f, set_off);
+    const u32 n = vr_u32(&sr);
+    char ty[64];
+    for (u32 i = 0; i < n && !sr.bad && i < 1024; ++i) {
+        const u32 off = vr_u32(&sr);
+        if (sr.bad || !off) continue;
+        VmReader a = container(mem, f, off);
+        vr_u8(&a);                                      // visibility
+        const u32 type_idx = vr_uleb32(&a);
+        const u32 size = vr_uleb32(&a);
+        if (a.bad) continue;
+        if (!dex_type_text(mem, f, type_idx, ty, sizeof(ty)) || strcmp(ty, "Lkotlin/Metadata;")) continue;
+
+        KotlinRaw raw = {};
+        Vec<const u8*> d1_ptrs = {};
+        Vec<u32> d1_lens = {};
+        Vec<const char*> d2_strs = {};
+        for (u32 k = 0; k < size && !a.bad && k < 64; ++k) {
+            const u32 name_idx = vr_uleb32(&a);
+            char key[32];
+            dex_string_text(mem, f, name_idx, key, sizeof(key));
+            const u64 vpos = a.pos;
+            const u8 hdr = vr_u8(&a);
+            if (a.bad) break;
+            const u8 vty = hdr & 0x1Fu, varg = hdr >> 5;
+            if (!strcmp(key, "k") && vty == 0x04) {
+                raw.kind = (u8)sign_extend(read_le(&a, varg + 1u), varg + 1u);
+            } else if ((!strcmp(key, "d1") || !strcmp(key, "d2") || !strcmp(key, "mv")) && vty == 0x1c) {
+                const bool is_d1 = !strcmp(key, "d1");
+                const bool is_d2 = !strcmp(key, "d2");
+                const bool is_mv = !strcmp(key, "mv");
+                const u32 cnt = vr_uleb32(&a);
+                for (u32 e = 0; e < cnt && !a.bad && e < 65536; ++e) {
+                    const u64 ep = a.pos;
+                    const u8 eh = vr_u8(&a);
+                    const u8 et = eh & 0x1Fu, ea = eh >> 5;
+                    if (is_d1 && et == 0x17 && d1_ptrs.count < 4096) {
+                        const u32 sid = (u32)read_le(&a, ea + 1u);
+                        const u8* sb = nullptr;
+                        u32 slen = 0;
+                        if (!a.bad && dex_string(mem, f, sid, &sb, &slen, nullptr, nullptr)) {
+                            vec_push(&d1_ptrs, sb);
+                            vec_push(&d1_lens, slen);
+                        }
+                    } else if (is_d2 && et == 0x17 && d2_strs.count < 65536) {
+                        const u32 sid = (u32)read_le(&a, ea + 1u);
+                        const u8* sb = nullptr;
+                        u32 slen = 0;
+                        if (!a.bad && dex_string(mem, f, sid, &sb, &slen, nullptr, nullptr)) {
+                            char* copy = arena_push_array<char>(arena, slen + 4);
+                            if (copy) {
+                                mutf8_to_utf8(sb, slen, copy, slen + 4, nullptr);
+                                vec_push(&d2_strs, (const char*)copy);
+                            } else {
+                                vec_push(&d2_strs, (const char*)"");
+                            }
+                        } else {
+                            vec_push(&d2_strs, (const char*)"");
+                        }
+                    } else if (is_mv && et == 0x04 && raw.mv_count < 3) {
+                        raw.mv[raw.mv_count++] = (i32)sign_extend(read_le(&a, ea + 1u), ea + 1u);
+                    } else {
+                        a.pos = ep;
+                        if (!dex_encoded_value_skip(&a, 0)) break;
+                    }
+                }
+            } else {
+                a.pos = vpos;
+                if (!dex_encoded_value_skip(&a, 0)) break;
+            }
+        }
+        raw.d1 = d1_ptrs.data;
+        raw.d1_len = d1_lens.data;
+        raw.d1_count = d1_ptrs.count;
+        raw.d2 = d2_strs.data;
+        raw.d2_count = d2_strs.count;
+        const bool ok = !a.bad && kotlin_meta_decode(&raw, arena, out);
+        vec_free(&d1_ptrs);
+        vec_free(&d1_lens);
+        vec_free(&d2_strs);
+        return ok;
+    }
+    return false;
+}
+
+bool dex_member_signature(const u8* mem, const DexFile* f, u32 class_def, u8 target_kind, u32 target_idx, char* buf, u32 cap) {
+    if (!cap) return false;
+    buf[0] = 0;
+    const u32 set_off = find_ann_set(mem, f, class_def, target_kind, target_idx);
+    if (!set_off) return false;
+    VmReader sr = container(mem, f, set_off);
+    const u32 n = vr_u32(&sr);
+    char ty[64];
+    for (u32 i = 0; i < n && !sr.bad && i < 1024; ++i) {
+        const u32 off = vr_u32(&sr);
+        if (sr.bad || !off) continue;
+        VmReader a = container(mem, f, off);
+        vr_u8(&a);
+        const u32 type_idx = vr_uleb32(&a);
+        const u32 size = vr_uleb32(&a);
+        if (a.bad) continue;
+        if (!dex_type_text(mem, f, type_idx, ty, sizeof(ty)) || strcmp(ty, "Ldalvik/annotation/Signature;")) continue;
+        Out o = { buf, cap, 0 };
+        for (u32 k = 0; k < size && !a.bad && k < 16; ++k) {
+            const u32 name_idx = vr_uleb32(&a);
+            char key[32];
+            dex_string_text(mem, f, name_idx, key, sizeof(key));
+            const u64 vpos = a.pos;
+            const u8 hdr = vr_u8(&a);
+            if (!strcmp(key, "value") && (hdr & 0x1Fu) == 0x1c) {
+                const u32 cnt = vr_uleb32(&a);
+                char part[512];
+                for (u32 e = 0; e < cnt && !a.bad && e < 256; ++e) {
+                    const u8 eh = vr_u8(&a);
+                    if ((eh & 0x1Fu) != 0x17) return false;
+                    const u32 sid = (u32)read_le(&a, (eh >> 5) + 1u);
+                    if (a.bad) return false;
+                    const u32 plen = dex_string_text(mem, f, sid, part, sizeof(part));
+                    o.put(part, plen);
+                }
+                return o.n > 0;
+            }
+            a.pos = vpos;
+            if (!dex_encoded_value_skip(&a, 0)) break;
+        }
+        return false;
+    }
+    return false;
 }

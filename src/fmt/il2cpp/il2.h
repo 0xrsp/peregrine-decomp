@@ -62,12 +62,12 @@ struct Il2FieldRef { i32 type; i32 field; };
 struct Il2UsagePair { u32 dest, src; };
 struct Il2UsageList { u32 start, count; };
 struct Il2GenericParam { i32 owner; u32 name; i16 cstart, ccount; u16 num, flags; };
+struct Il2FieldDefVal { i32 field; i32 type; i32 data; };
 
 struct Il2Meta {
     const u8* data; u64 size;
-    u32 raw_version;                // as stored (24, 27, 29, 31)
-    u16 ver;                        // layout chosen by validation, version * 10 (240, 241, 242, 244, 270, 290, 310, 350,
-                                    // 380, 390)
+    u32 raw_version;                // as stored (16..24, 27, 29, 31, 35, 38, 39, 104+)
+    u16 ver;                        // layout chosen by validation, version * 10 (160..230, 240..244, 270..390, 1040+)
     u8 isz[4];                      // 38+: byte widths of TypeIndex, TypeDefinitionIndex, GenericContainerIndex,
                                     // ParameterIndex fields (4 before 38)
     u32 sec_off[IL2S_COUNT], sec_size[IL2S_COUNT];  // 0 / 0 when absent in this version
@@ -81,18 +81,22 @@ struct Il2Meta {
     Il2UsagePair* usage_pairs; u32 usage_pair_count;    // <= 24.5
     Il2UsageList* usage_lists; u32 usage_list_count;
     Il2GenericParam* gparams; u32 gparam_count;
+    Il2FieldDefVal* field_defvals; u32 field_defval_count;
     i32* nested; u32 nested_count;                      // typedef indices
     char warnings[256];
 };
 
-// Parses a metadata file held in memory (data must outlive `m`; tables go into `arena`). False with a message for a
-// wrong magic (encrypted / scrambled files), an unsupported version or a layout no candidate validates.
+// Parses a metadata file held in memory (data must outlive `m`; tables go into `arena`). Auto-probes light
+// obfuscation (single/4-byte XOR, shifted header <= 256 B) validated by full layout check. False with an
+// actionable error (entropy/magic) for strong encryption, unsupported version, or mismatched layout.
 bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* err, u32 err_cap);
 // Identifier (UTF-8, NUL-terminated inside the string section) or "" when out of range.
 const char* il2_meta_str(const Il2Meta* m, u32 off);
 // String literal text (not NUL-terminated): pointer + length, false when out of range.
 bool il2_meta_literal(const Il2Meta* m, u32 index, const char** text, u32* len);
-// Version text: "24.2", "29", ... (layout version; binary-side refinement in Il2Info.ver).
+// Decodes an integer field default value (enum constants; handles v29+ Unity compressed int32/uint32 encoding).
+bool il2_field_defval_int(const Il2Meta* m, u32 field_index, u8 elem_type, i64* out);
+// Version text: "24.2", "29", "104", ... (layout version; binary-side refinement in Il2Info.ver).
 const char* il2_ver_text(u16 ver, char* buf, u32 cap);
 
 // ---- image side (il2_bin.cpp) ----
@@ -158,6 +162,11 @@ struct Il2Info {
 // Locates the registrations in `img` and fills the image-side tables of `info` (meta already parsed). False when
 // neither registration is found (warning set); partial results (e.g. names without field offsets) still return true.
 bool il2_locate(Il2Info* info, const Image* img);
+// Bounded Zydis walk from il2cpp_init / .CRT$XCU / .init_array to locate g_CodeRegistration / g_MetadataRegistration
+// even without parsed metadata (partial analysis on encrypted metadata, or fallback when data scan misses).
+bool il2_locate_from_init(const Image* img, u64* code_reg_out, u64* meta_reg_out);
+// Enumerant name of enum typedef `td` matching integer `value`, or null if none.
+const char* il2_enum_const_name(const Il2Info* info, u32 td, i64 value);
 bool il2_read_type(const Il2Info* info, u32 type_index, Il2Ty* out);
 bool il2_read_type_at(const Il2Info* info, u64 va, Il2Ty* out);
 // typedef index of a CLASS / VALUETYPE / GENERICINST type, ~0u otherwise.

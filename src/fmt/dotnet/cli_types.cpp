@@ -118,9 +118,19 @@ bool cli_r2r_types(TypeTable* t, const Image* img, DebugTypes* out) {
         if (!cli_blob(m, cli_cell(m, CLT_METHODDEF, x.method_rid, 4), &sp, &sn) || !cli_method_sig(sp, sn, &s)) continue;
         const u8* q = s.ret;
         const u8* end = s.end;
-        u32 n = (u32)snprintf(decl, sizeof(decl), "%s r2r_%u(", c_type(m, &q, end), x.method_rid);
+        u32 n = (u32)snprintf(decl, sizeof(decl), "%s r2r_%u_%u(", c_type(m, &q, end), x.method_rid, k);
         u32 params = 0;
-        if (s.conv & CLI_CC_HASTHIS) { n += (u32)snprintf(decl + n, sizeof(decl) - n, "void* this_"); ++params; }
+        if (s.conv & CLI_CC_HASTHIS) {
+            n += (u32)snprintf(decl + n, sizeof(decl) - n, "void* this_");
+            ++params;
+            if (x.needs_generic_ctx && n + 32 < sizeof(decl)) {
+                n += (u32)snprintf(decl + n, sizeof(decl) - n, ", void* __generic_ctx");
+                ++params;
+            }
+        } else if (x.needs_generic_ctx && n + 32 < sizeof(decl)) {
+            n += (u32)snprintf(decl + n, sizeof(decl) - n, "void* __generic_ctx");
+            ++params;
+        }
         for (u32 i = 0; i < s.param_count && i < 32 && n + 80 < sizeof(decl); ++i) {
             if (q < end && *q == 0x41) ++q;                   // vararg sentinel
             const char* ty = c_type(m, &q, end);

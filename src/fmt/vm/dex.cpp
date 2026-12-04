@@ -207,6 +207,24 @@ u32 dex_proto_text(const u8* mem, const DexFile* f, u32 proto_idx, char* buf, u3
     return o.n;
 }
 
+u32 dex_proto_types(const u8* mem, const DexFile* f, u32 proto_idx, u32* param_types, u32 cap, u32* ret_type) {
+    if (ret_type) *ret_type = DEX_NONE;
+    if (!f || proto_idx >= f->h.proto_ids_size) return 0;
+    const DexView v = view(mem, f);
+    const u32 at = f->h.proto_ids_off + proto_idx * 12;
+    if (!v.has(at, 12)) return 0;
+    if (ret_type) *ret_type = v.u32at(at + 4);
+    const u32 params = v.u32at(at + 8);
+    if (!params || !v.has(params, 4)) return 0;
+    const u32 n = v.u32at(params);
+    u32 out_n = 0;
+    for (u32 i = 0; i < n && i < 65536 && v.has(params + 4 + i * 2, 2); ++i) {
+        if (param_types && out_n < cap) param_types[out_n] = v.u16at(params + 4 + i * 2);
+        ++out_n;
+    }
+    return out_n < cap ? out_n : cap;
+}
+
 bool dex_method_id(const u8* mem, const DexFile* f, u32 idx, DexMethodId* out) {
     if (idx >= f->h.method_ids_size) return false;
     const DexView v = view(mem, f);
@@ -676,6 +694,13 @@ void add_literals(Loader* L, const DexFile* f, u32 first_method, u32 end_method)
             if (in.idx_kind == DI_STRING) add(in.index);
             pc += in.units;
         }
+    }
+    // String constants inside call_site_id items (e.g. StringConcatFactory recipes).
+    for (u32 i = 0; i < f->call_site_count && i < 65536; ++i) {
+        DexCallSite cs;
+        if (!dex_call_site_parse(L->img->mem, f, i, &cs)) continue;
+        for (u32 k = 0; k < cs.arg_count; ++k)
+            if (cs.args[k].type == 0x17) add(cs.args[k].value);
     }
     // String-typed static values (VALUE_STRING in the classes' static_values arrays).
     for (u32 ci = 0; ci < f->class_count; ++ci) {

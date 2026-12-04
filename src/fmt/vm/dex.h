@@ -111,6 +111,8 @@ u32 dex_type_text(const u8* mem, const DexFile* f, u32 type_idx, char* buf, u32 
 u32 dex_type_string(const u8* mem, const DexFile* f, u32 type_idx);                           // its string_idx
 // Proto as a descriptor "(ILjava/lang/String;)V".
 u32 dex_proto_text(const u8* mem, const DexFile* f, u32 proto_idx, char* buf, u32 cap);
+// Proto parameter & return type_ids (returns parameter count, capped at cap; *ret_type = return type_idx or DEX_NONE).
+u32 dex_proto_types(const u8* mem, const DexFile* f, u32 proto_idx, u32* param_types, u32 cap, u32* ret_type);
 struct DexMethodId { u32 class_idx, proto_idx, name_idx; };
 struct DexFieldId { u32 class_idx, type_idx, name_idx; };
 bool dex_method_id(const u8* mem, const DexFile* f, u32 idx, DexMethodId* out);
@@ -121,6 +123,31 @@ u32 dex_field_text(const u8* mem, const DexFile* f, u32 idx, bool dexdump, char*
 // Method handle "invoke-static@Lcom/a/B;->m()V" and call site "call_site_0 (bootstrap, name, type, args...)".
 u32 dex_method_handle_text(const u8* mem, const DexFile* f, u32 idx, char* buf, u32 cap);
 u32 dex_call_site_text(const u8* mem, const DexFile* f, u32 idx, char* buf, u32 cap);
+
+// Structured method_handle / call_site decoding (invoke-custom).
+bool dex_method_handle_info(const u8* mem, const DexFile* f, u32 idx, u16* kind, u32* target);
+
+struct DexCallSiteArg {
+    u8 type;                    // encoded_value type (0x15 proto, 0x16 method_handle, 0x17 string, 0x18 type, 0x04 int...)
+    u32 value;                  // index or 32-bit integer value
+};
+struct DexCallSite {
+    u32 bsm_handle;             // method_handle_idx (DEX_NONE if invalid)
+    u16 bsm_kind;               // method_handle type (0..8)
+    u32 bsm_method;             // method_idx of bootstrap method (DEX_NONE if field/invalid)
+    u32 name_idx;               // string_idx
+    u32 proto_idx;              // proto_idx of call site
+    DexCallSiteArg args[16];
+    u32 arg_count;
+};
+bool dex_call_site_parse(const u8* mem, const DexFile* f, u32 idx, DexCallSite* out);
+
+// Structured annotation decoders (no 512-byte text truncation):
+// Decodes Lkotlin/Metadata; (d1/d2) on class_def into `out` (allocated from `arena`).
+struct KotlinMeta;
+bool dex_kotlin_meta(const u8* mem, const DexFile* f, u32 class_def, Arena* arena, KotlinMeta* out);
+// Concatenates Ldalvik/annotation/Signature; value string array for target_kind (0 class, 1 field, 2 method).
+bool dex_member_signature(const u8* mem, const DexFile* f, u32 class_def, u8 target_kind, u32 target_idx, char* buf, u32 cap);
 
 // ---- encoded values / annotations ----
 

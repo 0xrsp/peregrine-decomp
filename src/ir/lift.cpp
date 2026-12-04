@@ -5,6 +5,7 @@
 // intrinsic calls; nothing fails a function.
 #include "ir/x86_code.h"
 #include "analysis/dynimport.h"
+#include "analysis/graalvm.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -601,6 +602,34 @@ static u32 call_stack_args(Lift* L, const CallConvDesc* cc, i64 sp, u32 min, boo
     return added;
 }
 
+// GraalVM SubstrateVM internal Java methods use the Graal x64 calling convention (ACC_GRAAL64 on Windows,
+// ACC_GRAAL64_SYSV on Linux/macOS); exports, imports, CRT startup, and IsolateEnterStub__* keep the platform ABI.
+static bool is_graal_internal_func(const Analysis* a, u32 func) {
+    const Program* p = a->prog;
+    const GvmInfo* g = p->gvm;
+    if (!g || p->img.arch != ARCH_X64 || func >= a->func_count) return false;
+    const Func& fn = a->funcs[func];
+    if (fn.flags & (FN_ENTRY | FN_EXPORT | FN_THUNK | FN_SIG)) return false;
+    const char* name = fn.name;
+    if (!name) {
+        if (const Symbol* s = program_symbol_at(p, fn.start)) name = s->display ? s->display : s->name;
+    }
+    if (name && name[0]) {
+        if (!strncmp(name, "IsolateEnterStub__", 18) || !strncmp(name, "graal_", 6) ||
+            !strcmp(name, "main") || !strcmp(name, "wmain") || !strcmp(name, "WinMain") ||
+            !strcmp(name, "DllMain") || !strncmp(name, "__", 2))
+            return false;
+        if (strstr(name, "::") || strchr(name, '$') || strchr(name, '.')) return true;
+    }
+    return g->code_size && fn.start >= g->code_start && fn.start < g->code_start + g->code_size;
+}
+
+static const CallConvDesc* graal_func_cc(const Decompiler* dc, u32 func) {
+    if (is_graal_internal_func(dc->an, func))
+        return abi_cc(dc->an->prog->img.abi == ABI_WIN64 ? ACC_GRAAL64 : ACC_GRAAL64_SYSV);
+    return abi_cc(dc->cc);
+}
+
 // Call arguments: from the prototype, the callee summary, or every candidate register (pruned after SSA by
 // pir_prune_calls) plus the stack slots written since the previous call.
 static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
@@ -612,7 +641,10 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     const bool has_proto = proto && proto->nargs != 0xFF && !proto->variadic;
     const FuncSummary* sum = cs.kind == CALLEE_FUNC ? decomp_summary(dc, cs.func) : nullptr;
     if (sum && sum->state != 2) sum = nullptr;
-    const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : cc;
+    const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc)
+                            : cs.kind == CALLEE_IMPORT              ? abi_cc(dc->cc)
+                            : cs.kind == CALLEE_FUNC                ? graal_func_cc(dc, cs.func)
+                                                                    : cc;
 
     u32 args[48];
     u32 n = 0;
@@ -684,7 +716,7 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     // Outputs and clobbers.
     // A prototype's return type sizes the int output (`int f()` leaves the upper half of rax undefined) or removes it.
     const bool known_ret = proto && proto->nargs != 0xFF && proto->ret != RET_UNKNOWN;
-    const u32 ret = cc->ret_int;
+    const u32 ret = ccc->ret_int;
     // x86: does the call return in st0 (callee code or the caller popping it)?
     bool x87 = false;
     if (!L->x64 && L->d) {
@@ -696,9 +728,9 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
     // a callee returning in st0 leaves eax undefined: reading it is no second result of the call
     const bool x87_only = !known_ret && (x87 || (sum && sum->ret == RET_X87));
     // volatile registers the callee never writes (on any path, its callees included) keep their value
-    const u64 keep = sum ? cc->volatile_mask & ~sum->written : 0;
+    const u64 keep = sum ? ccc->volatile_mask & ~sum->written : 0;
     L->kept_ret = (u8)((!known_ret && ((keep >> ret) & 1) ? 1 : 0) |
-                       (cc->ret_float != AR_ST0 && !known_ret && ((keep >> cc->ret_float) & 1) ? 2 : 0) |
+                       (ccc->ret_float != AR_ST0 && !known_ret && ((keep >> ccc->ret_float) & 1) ? 2 : 0) |
                        (!L->x64 && !known_ret && ((keep >> AR_DX) & 1) ? 4 : 0));
     u32 r;
     if (!known_ret && ((keep >> ret) & 1)) {
@@ -717,15 +749,15 @@ static void lift_call_site(Lift* L, const CallSite& cs, bool tail) {
         emit(L, P_COPY, 4, loc_val(L, AR_DX), 1, r);
         L->edx_state = 0;
     }
-    if (cc->ret_float != AR_ST0 && known_ret && proto->ret != RET_FLOAT) {
-        const u32 lv = loc_val(L, cc->ret_float);        // a prototype returning no float leaves xmm0 clobbered
+    if (ccc->ret_float != AR_ST0 && known_ret && proto->ret != RET_FLOAT) {
+        const u32 lv = loc_val(L, ccc->ret_float);        // a prototype returning no float leaves xmm0 clobbered
         emit(L, P_UNDEF, (u8)L->f->vals.data[lv].size, lv, 0);
-    } else if (cc->ret_float != AR_ST0 && !(!known_ret && ((keep >> cc->ret_float) & 1))) {
+    } else if (ccc->ret_float != AR_ST0 && !(!known_ret && ((keep >> ccc->ret_float) & 1))) {
         r = tmp_aux(L, P_CALLOUT, 16, CO_FLOAT, 0, 1, L->mem);
-        emit(L, P_ZEXT, 64, loc_val(L, cc->ret_float), 1, r);
+        emit(L, P_ZEXT, 64, loc_val(L, ccc->ret_float), 1, r);
     }
     for (u32 i = 0; i < 48; ++i) {
-        if (!abi_is_volatile(cc, (u8)i) || i == ret || (!L->x64 && i == AR_DX) || i == cc->ret_float || ((keep >> i) & 1)) continue;
+        if (!abi_is_volatile(ccc, (u8)i) || i == ret || (!L->x64 && i == AR_DX) || i == ccc->ret_float || ((keep >> i) & 1)) continue;
         const u32 lv = loc_val(L, (u16)i);
         emit(L, P_UNDEF, (u8)L->f->vals.data[lv].size, lv, 0);
     }
@@ -2489,7 +2521,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     f->func = func;
     f->arch = a->prog->img.arch;
     f->ptr = f->arch == ARCH_X64 ? 8 : 4;
-    f->cc = abi_cc(dc->cc);
+    f->cc = graal_func_cc(dc, func);
     FuncCode* c = arena_push_array<FuncCode>(&dc->arena, 1);
     if (!c || !code_load(dc, func, c)) return false;
     Lift L = {};

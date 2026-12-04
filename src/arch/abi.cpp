@@ -3,6 +3,8 @@
 static constexpr u64 VOL_WIN64 = 0x7ull | 0xF00ull | (0x3Full << 16);                  // rax rcx rdx r8-r11, xmm0-5
 static constexpr u64 VOL_SYSV64 = 0x7ull | 0xC0ull | 0xF00ull | (0xFFFFFFFFull << 16);  // + rsi rdi, all xmm
 static constexpr u64 VOL_X86 = 0x7ull | (0xFFull << 16);                                 // eax ecx edx, xmm0-7
+// GraalVM SubstrateVM x64: only rsp (4), r14 (14, heap base), r15 (15, isolate thread) are non-volatile.
+static constexpr u64 VOL_GRAAL64 = (0xFFFFull & ~((1ull << AR_SP) | (1ull << AR_R14) | (1ull << AR_R15))) | (0xFFFFFFFFull << 16);
 
 static const CallConvDesc s_cc[ACC_COUNT] = {
     // name, ptr, int args, n, float args, n, positional, stack off, home, pops, ret, ret hi, ret float, volatile
@@ -16,6 +18,9 @@ static const CallConvDesc s_cc[ACC_COUNT] = {
     { "__vectorcall", 4, { AR_CX, AR_DX }, 2, { 16, 17, 18, 19, 20, 21 }, 6, false, 4, 0, true, AR_AX, AR_DX, 16, VOL_X86 },
     { "", 8, { AR_DI, AR_SI, AR_DX, AR_CX, AR_R8, AR_R9 }, 6, { 16, 17, 18, 19, 20, 21, 22, 23 }, 8, false, 8, 0, false, AR_AX, AR_DX, 16, VOL_SYSV64 },
     { "", 4, {}, 0, {}, 0, false, 4, 0, false, AR_AX, AR_DX, AR_ST0, VOL_X86 },
+    // GraalVM SubstrateVM x64 Java ABI (Windows: rdx, r8, r9, rdi, rsi, rcx; Linux/macOS: rsi, rdx, rcx, r8, r9, rdi).
+    { "__graal", 8, { AR_DX, AR_R8, AR_R9, AR_DI, AR_SI, AR_CX }, 6, { 16, 17, 18, 19, 20, 21, 22, 23 }, 8, false, 8, 0, false, AR_AX, AR_DX, 16, VOL_GRAAL64 },
+    { "__graal", 8, { AR_SI, AR_DX, AR_CX, AR_R8, AR_R9, AR_DI }, 6, { 16, 17, 18, 19, 20, 21, 22, 23 }, 8, false, 8, 0, false, AR_AX, AR_DX, 16, VOL_GRAAL64 },
 };
 
 const CallConvDesc* abi_cc(AbiCc cc) { return &s_cc[cc < ACC_COUNT ? cc : ACC_DEFAULT]; }

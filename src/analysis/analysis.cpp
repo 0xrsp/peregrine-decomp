@@ -359,7 +359,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     if (!a->bytes) { analysis_free(a); return false; }
     if (!isa_is_x86(p->img.isa)) {          // bytecode only (class / dex / wasm / pyc / bundles): no x86 pipeline
         if (progress) progress->phase.store(AP_CFG, std::memory_order_relaxed);
-        bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a);
+        bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a, opts);
         if (!vm_ok) { analysis_free(a); return false; }
         a->stats.rounds = 1;
         a->stats.ms_total = (timer_now() - t0) * 1000.0;
@@ -614,7 +614,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
                     syscall_collect(s);
                     ((Analysis*)s->a)->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - t) * 1000.0;
                 }, &sys);
-            ok = vm_analyze(a);
+            ok = vm_analyze(a, opts);
             tp = timer_now();
             ok = ok && dynimport_scan(a);
             a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
@@ -629,7 +629,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
             tp = timer_now();
             ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
             a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
-            ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
+            ok = ok && vm_analyze(a, opts);         // bytecode methods of mixed images (.NET IL next to x86), Func.isa
             tp = timer_now();
             ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
             a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;

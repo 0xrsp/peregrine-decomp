@@ -1,5 +1,4 @@
 #include "arch/x86.h"
-#include "arch/x86_fast.h"
 #include "arch/zyd.h"
 #include <stdio.h>
 #include <string.h>
@@ -132,7 +131,7 @@ bool x86_far_target(Arch arch, const u8* code, u32 avail, u16* seg, u32* off) {
     return true;
 }
 
-static u32 x86_decode_cs_zydis(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
+u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
     *out = { rva, 1, FLOW_INVALID, 0, RVA_NONE, 0 };
     ZydisDecoderContext ctx;
     ZydisDecodedInstruction in;
@@ -197,23 +196,11 @@ static u32 x86_decode_cs_zydis(Arch arch, const u8* code, u32 avail, u64 base, R
     return in.length;
 }
 
-u32 x86_decode_cs(Arch arch, const u8* code, u32 avail, u64 base, Rva rva, u64 cs_base, Insn* out) {
-    if (arch == ARCH_X64) {
-        u32 flen = 0;
-        if (x86_fast_decode64(code, avail, base, rva, out, &flen)) return flen;
-    }
-    return x86_decode_cs_zydis(arch, code, avail, base, rva, cs_base, out);
-}
-
-u32 x86_decode64_zydis(const u8* code, u32 avail, u64 base, Rva rva, Insn* out) {
-    return x86_decode_cs_zydis(ARCH_X64, code, avail, base, rva, X86_CS_UNKNOWN, out);
-}
-
 u32 x86_format(Arch arch, const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user) {
     return x86_format_cs(arch, code, avail, va, X86_CS_UNKNOWN, buf, cap, sym, user);
 }
 
-static u32 x86_format_cs_zydis(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
+u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     if (!zyd_decode_visible(decoder(arch), code, avail, &in, ops)) {
@@ -228,18 +215,6 @@ static u32 x86_format_cs_zydis(Arch arch, const u8* code, u32 avail, u64 va, u64
     if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&s_fmt, &in, ops, in.operand_count_visible, buf, cap, va - cs_base, &u)))
         snprintf(buf, cap, "%s ?", ZydisMnemonicGetString(in.mnemonic));
     return in.length;
-}
-
-u32 x86_format_cs(Arch arch, const u8* code, u32 avail, u64 va, u64 cs, char* buf, u32 cap, SymbolizeFn sym, void* user) {
-    if (arch == ARCH_X64) {
-        u32 flen = 0;
-        if (x86_fast_format64(code, avail, va, buf, cap, sym, user, &flen)) return flen;
-    }
-    return x86_format_cs_zydis(arch, code, avail, va, cs, buf, cap, sym, user);
-}
-
-u32 x86_format64_zydis(const u8* code, u32 avail, u64 va, char* buf, u32 cap, SymbolizeFn sym, void* user) {
-    return x86_format_cs_zydis(ARCH_X64, code, avail, va, X86_CS_UNKNOWN, buf, cap, sym, user);
 }
 
 u8 x86_mem_access(Arch arch, const u8* code, u32 avail) {

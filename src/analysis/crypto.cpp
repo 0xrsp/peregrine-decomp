@@ -3,6 +3,7 @@
 // looks the anchor up at each offset and compares the whole pattern on a hit. Code: immediates and large
 // displacements of each function's instructions are looked up in the sorted constant list.
 #include "analysis/crypto.h"
+#include "arch/arch.h"
 #include "core/jobs.h"
 #include "core/vec.h"
 #include <windows.h>
@@ -295,16 +296,23 @@ bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
     bool ok = true;
     for (u32 f = 0; ok && f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
+        if (an_is_vm_code(a, fn.start)) continue;
         m.count = 0;
         for (u32 b = fn.first_block; b < fn.first_block + fn.block_count && b < a->block_count; ++b) {
             const Block& bl = a->blocks[b];
             for (u32 k = bl.first_insn; k < bl.first_insn + bl.insn_count && k < a->insn_count; ++k) {
                 const Insn& in = a->insns[k];
-                if (in.len < 5) continue;                       // no room for a 32-bit immediate / displacement
-                const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
-                if (!screen_hit(&screen, img->mem + in.rva, in.len < avail ? in.len : avail)) continue;
                 u64 vals[4];
-                u32 nv = x86_imm_values(img->arch, img->mem + in.rva, avail, vals, 2);
+                u32 nv = 0;
+                if (arch_is_x86(img->arch)) {
+                    if (in.len < 5) continue;                       // no room for a 32-bit immediate / displacement
+                    const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+                    if (!screen_hit(&screen, img->mem + in.rva, in.len < avail ? in.len : avail)) continue;
+                    nv = x86_imm_values(img->arch, img->mem + in.rva, avail, vals, 2);
+                } else {
+                    const u32 avail = img->mem_size - in.rva < 4 ? img->mem_size - in.rva : 4;
+                    nv = arch_imm_values(an_isa_at(a, in.rva), img->mem + in.rva, avail, vals, 2);
+                }
                 for (u32 v = 0, n0 = nv; v < n0; ++v)          // `sub x, K` is often emitted as `add x, -K`
                     vals[nv++] = vals[v] <= 0xFFFFFFFFull ? (0u - (u32)vals[v]) : 0 - vals[v];
                 for (u32 v = 0; v < nv; ++v) {

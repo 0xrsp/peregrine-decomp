@@ -531,6 +531,7 @@ static u32* assign_blocks(Builder* b) {
             auto is_cold_fragment = [&](u32 fi, u32 p) -> bool {
                 const Insn* insns = b->insns.data;
                 const Image* img = b->img;
+                if (!arch_is_x86(img->arch)) return false;
                 const bool x64 = img->arch == ARCH_X64;
                 bool has_sub_sp = false, has_add_sp = false, has_push = false, has_pop = false;
                 for (u32 bi = 0; bi < nb; ++bi) {

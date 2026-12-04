@@ -1707,7 +1707,7 @@ bool proto_for_tok(const CliModule* c, const Image* img, u32 tok, u32 gen_type, 
     const u32 np = s.param_count + (hasthis ? 1 : 0);
     out->nargs = (u8)(np < 16 ? np : 16);
     CL dummy = {};
-    dummy.ptr = img->arch == ARCH_X64 ? 8 : 4;
+    dummy.ptr = arch_is_64(img->arch) ? 8 : 4;
     const u8* p = s.ret;
     const u8 rk = type_kind(&dummy, p, s.end);
     const bool allow_placeholder = cli_tok_table(tok) == CLT_METHODDEF;

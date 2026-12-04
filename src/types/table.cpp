@@ -272,7 +272,13 @@ static u32 intern_shape(TypeTable* t, Type ty, const Param* params) {
 static bool valid_id(const TypeTable* t, u32 id) { return id && id < t->types.count; }
 
 u32 types_pointer_size(Abi abi) {
-    return abi == ABI_WIN32 || abi == ABI_SYSV32 || abi == ABI_DARWIN32 ? 4 : 8;
+    switch (abi) {
+    case ABI_WIN32: case ABI_SYSV32: case ABI_DARWIN32:
+    case ABI_WIN32_ARM: case ABI_AAPCS32: case ABI_DARWIN_ARM32: case ABI_UEFI_ARM32:
+        return 4;
+    default:
+        return 8;
+    }
 }
 
 u32 types_pointer(TypeTable* t, u32 base, u8 flags) {
@@ -443,7 +449,7 @@ bool types_define_record_explicit(TypeTable* t, u32 id, const Member* m, u32 cou
 }
 
 static void enum_underlying(const TypeTable* t, const Const* c, u32 count, u32* out) {
-    if (t->abi == ABI_WIN32 || t->abi == ABI_WIN64 || t->abi == ABI_UEFI) { *out = T_INT; return; }
+    if (tt_is_msvc(t->abi)) { *out = T_INT; return; }
     i64 lo = 0, hi = 0;
     for (u32 i = 0; i < count; ++i) {
         const i64 v = (const_flags(c[i]) & CF_SIGNED) ? (i64)c[i].value : (c[i].value > 0x7FFFFFFFFFFFFFFFull ? -1 : (i64)c[i].value);
@@ -715,9 +721,9 @@ u8 types_effective_cc(const TypeTable* t, u32 func) {
     if (f.kind != TK_FUNC) return CC_DEFAULT;
     const u8 cc = f.extra;
     switch (t->abi) {
-    case ABI_WIN64: case ABI_UEFI:
+    case ABI_WIN64: case ABI_UEFI: case ABI_WIN64_ARM64: case ABI_UEFI_ARM64:
         return cc == CC_VECTORCALL || cc == CC_SYSV ? cc : CC_WIN64;
-    case ABI_SYSV64: case ABI_DARWIN64:
+    case ABI_SYSV64: case ABI_DARWIN64: case ABI_AAPCS64: case ABI_DARWIN_ARM64:
         return cc == CC_WIN64 ? cc : CC_SYSV;
     default:
         return cc == CC_DEFAULT ? CC_CDECL : cc;

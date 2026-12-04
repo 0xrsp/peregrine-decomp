@@ -229,6 +229,7 @@ namespace {
 // Lightweight pre-lift scan over FuncCode to pre-seed f->escapes and f->esc_objs before pass 0 of pir_lift,
 // eliminating most relifts on stack-escaped functions while keeping pir_find_escapes() as the safety net.
 void pre_scan_escapes(Decompiler* d, PirFunc* f, u32 func) {
+    if (!arch_is_x86(d->an->prog->img.arch)) return;
     const u64 mark = d->arena.used;
     FuncCode c;
     if (!code_load(d, func, &c)) {
@@ -237,7 +238,7 @@ void pre_scan_escapes(Decompiler* d, PirFunc* f, u32 func) {
     }
     const Analysis* a = d->an;
     const CallConvDesc* cc = abi_cc(d->cc);
-    const u8 ptr = a->prog->img.arch == ARCH_X64 ? 8 : 4;
+    const u8 ptr = (u8)image_ptr_size(&a->prog->img);
     static const u8 fast[2] = { AR_CX, AR_DX };
     const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
     const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
@@ -497,7 +498,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     decomp_out_reset(out);
     const Analysis* a = d->an;
     if (func >= a->func_count) return false;
-    if (!isa_is_x86(a->funcs[func].isa)) {                  // MANAGED.md §2.8 (vl_decomp.cpp)
+    if (!isa_is_native(a->funcs[func].isa)) {               // MANAGED.md §2.8 (vl_decomp.cpp)
         if (d->tr && d->tr_mode == DTM_RECORD) d->tr->bad = true;       // not traced
         return decomp_function_vm(d, func, flags, out);
     }
@@ -563,7 +564,7 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
     DcCalleeSpec* cspec = nullptr;
     if (!d->root && !d->tr && !d->spec && d->opt.types && d->opt.threads > 1 &&
-        (!(flags & DF_NO_C) || (flags & DF_IL_FINAL)) && isa_is_x86(a->funcs[func].isa)) {
+        (!(flags & DF_NO_C) || (flags & DF_IL_FINAL)) && isa_is_native(a->funcs[func].isa)) {
         cspec = decomp_speculate_callees(d, func);
     }
     const f64 t = want_stats ? timer_now() : 0.0;

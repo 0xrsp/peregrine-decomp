@@ -409,22 +409,61 @@ static void cfstrings(ObjcCtx* c) {
     }
 }
 
-// lld's objc_msgSend selector stubs (__objc_stubs): mov rsi, [rip + selref]; jmp [rip + objc_msgSend GOT].
+static u64 decode_arm64_adrp(u64 pc, u32 insn) {
+    const u32 imm21 = ((insn >> 29) & 3u) | (((insn >> 5) & 0x7FFFFu) << 2);
+    const i64 sext = (i64)((i32)(imm21 << 11) >> 11);
+    return (pc & ~0xFFFull) + (u64)(sext << 12);
+}
+
+// lld's / ld64's objc_msgSend selector stubs (__objc_stubs):
+// x86-64: mov rsi, [rip + selref]; jmp [rip + objc_msgSend GOT]
+// arm64:  adrp x1, selref@PAGE; ldr x1, [x1, selref@PAGEOFF] (or add x1, x1, #off); adrp/ldr/br x16 (or b _objc_msgSend)
 static void selector_stubs(ObjcCtx* c, const ObjcRef* refs, u32 nrefs, MachoInfo* mi) {
     MachoLoader* L = c->L;
     if (!L->is64) return;
+    auto find_selref = [&](Rva selref) -> const char* {
+        if (selref == RVA_NONE) return nullptr;
+        u32 lo = 0, hi = nrefs;
+        while (lo < hi) { const u32 mid = (lo + hi) / 2; if (refs[mid].slot < selref) lo = mid + 1; else hi = mid; }
+        if (lo < nrefs && refs[lo].slot == selref && refs[lo].kind == OBJC_SELREF) return refs[lo].name;
+        return nullptr;
+    };
     for (u32 i = 0; i < mi->sect_count; ++i) {
         const MachoSection* s = &mi->sects[i];
         if (s->rva == RVA_NONE || strcmp(s->sectname, "__objc_stubs") || !in_mem(L->img, s->rva, s->size)) continue;
         const u8* b = L->img->mem + s->rva;
+        if (L->img->arch == ARCH_ARM64) {
+            for (u64 k = 0; k + 12 <= s->size; k += 4) {
+                const u32 w0 = rd32(b + k), w1 = rd32(b + k + 4), w2 = rd32(b + k + 8);
+                if ((w0 & 0x9F00001Fu) != 0x90000001u) continue;        // ADRP X1, page
+                const bool tail_ok = (w2 & 0x9F00001Fu) == 0x90000010u || (w2 & 0x9F00001Fu) == 0x90000011u ||
+                                     (w2 & 0xFC000000u) == 0x14000000u; // ADRP X16/X17 or B _objc_msgSend
+                if (!tail_ok) continue;
+                const Rva at = s->rva + (Rva)k;
+                const u64 page = decode_arm64_adrp(L->img->base + at, w0);
+                const char* sel = nullptr;
+                if ((w1 & 0xFFC003FFu) == 0xF9400021u) {                // LDR X1, [X1, #uimm12*8]
+                    const u64 off = ((u64)(w1 >> 10) & 0xFFFu) << 3;
+                    const Rva selref = va_rva(L, page + off);
+                    sel = find_selref(selref);
+                    if (!sel && selref != RVA_NONE) sel = str_va(c, ptr_at(c, selref));
+                } else if ((w1 & 0xFF8003FFu) == 0x91000021u) {         // ADD X1, X1, #imm12
+                    const u64 off = ((u64)(w1 >> 10) & 0xFFFu) << (((w1 >> 22) & 1u) ? 12 : 0);
+                    sel = str_va(c, page + off);
+                }
+                if (sel) {
+                    add_sym(L, at, fmt_name(c, "objc_msgSend$%s", sel), ISYM_FUNC, 0, false);
+                    k += 8;     // loop adds 4
+                }
+            }
+            continue;
+        }
         for (u64 k = 0; k + 13 <= s->size; k += 4) {
             if (b[k] != 0x48 || b[k + 1] != 0x8B || b[k + 2] != 0x35 || b[k + 7] != 0xFF || b[k + 8] != 0x25) continue;
             const Rva at = s->rva + (Rva)k;
             const Rva selref = at + 7 + (Rva)(i32)rd32(b + k + 3);
-            u32 lo = 0, hi = nrefs;
-            while (lo < hi) { const u32 mid = (lo + hi) / 2; if (refs[mid].slot < selref) lo = mid + 1; else hi = mid; }
-            if (lo < nrefs && refs[lo].slot == selref && refs[lo].kind == OBJC_SELREF)
-                add_sym(L, at, fmt_name(c, "objc_msgSend$%s", refs[lo].name), ISYM_FUNC, 0, false);
+            if (const char* sel = find_selref(selref))
+                add_sym(L, at, fmt_name(c, "objc_msgSend$%s", sel), ISYM_FUNC, 0, false);
         }
     }
 }

@@ -15,7 +15,7 @@ bool x86_imm_opcode(const u8* p, u32 avail, bool x64) {
 
 bool add_imm_xrefs(Builder* b) {
     const Image* img = b->img;
-    if (img->format == FMT_PE || img->format == FMT_TE) return true;
+    if (!arch_is_x86(img->arch) || img->format == FMT_PE || img->format == FMT_TE) return true;
     const bool x64 = img->arch == ARCH_X64;
     for (u32 i = 0; i < b->insns.count; ++i) {
         const Insn& in = b->insns.data[i];

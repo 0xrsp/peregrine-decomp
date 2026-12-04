@@ -153,7 +153,7 @@ void detect_unity_version(Il2Info* info, const char* bin_path) {
 bool looks_like_il2cpp(const Program* p) {
     const Image* img = &p->img;
     if ((img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO) ||
-        (img->arch != ARCH_X64 && img->arch != ARCH_X86)) return false;
+        (img->arch != ARCH_X64 && img->arch != ARCH_X86 && img->arch != ARCH_ARM64 && img->arch != ARCH_ARM32)) return false;
     for (u32 i = 0; i < img->export_count; ++i)
         if (img->exports[i].name && !strncmp(img->exports[i].name, "il2cpp_", 7)) return true;
     for (u32 i = 0; i < img->sym_count; ++i)

@@ -24,7 +24,7 @@ static u32 local_block_at(const Analysis* a, const Func& f, Rva rva, bool contai
 // Exception clauses of a bytecode function (VmEh of its method) -> FlowEh + EDGE_EH edges.
 static bool flow_ehs(FlowGraph* g, const Analysis* a, const Func& f, Arena* arena, u32 cap_edges) {
     const VmModule* mod = a->prog->img.vm;
-    if (isa_is_x86(f.isa) || !mod || !mod->frozen) return true;
+    if (isa_is_native(f.isa) || !mod || !mod->frozen) return true;
     const u32 m = vm_method_starting(mod, f.start);
     if (m == VM_NONE) return true;
     const VmMethod& vm = mod->methods[m];
@@ -70,7 +70,7 @@ bool flowgraph_build(FlowGraph* g, const Analysis* a, u32 func, Arena* arena) {
     for (u32 b = 0; b < f.block_count; ++b) total += a->blocks[f.first_block + b].edge_count;
     const VmModule* mod = a->prog->img.vm;
     u32 neh = 0;
-    if (!isa_is_x86(f.isa) && mod && mod->frozen) {
+    if (!isa_is_native(f.isa) && mod && mod->frozen) {
         const u32 m = vm_method_starting(mod, f.start);
         if (m != VM_NONE) neh = mod->methods[m].eh_count;
     }

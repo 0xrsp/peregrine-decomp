@@ -5,6 +5,7 @@
 #include "analysis/crypto.h"
 #include "analysis/dynimport.h"
 #include "analysis/objc.h"
+#include "arch/arch.h"
 #include "core/sort.h"
 #include "core/jobs.h"
 #include "core/profile.h"
@@ -307,6 +308,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
     pv->strings = copy_raw(&plan, src->strings, src->string_count);
     pv->sig_hits = copy_raw(&plan, src->sig_hits, src->sig_hit_count);
     pv->seg_runs = copy_raw(&plan, src->seg_runs, src->seg_run_count);
+    pv->isa_runs = src->isa_run_count ? copy_raw(&plan, src->isa_runs, src->isa_run_count) : nullptr;
     pv->overlaps = src->overlap_count ? copy_raw(&plan, src->overlaps, src->overlap_count) : nullptr;
     pv->switches = copy_raw(&plan, src->switches, src->switch_count);
     pv->eh = { copy_raw(&plan, src->eh.funcs, src->eh.func_count), src->eh.func_count,
@@ -325,7 +327,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
                    src->frames.slot_count };
     pv->labels = copy_raw(&plan, src->labels, src->label_count);
     bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
-              pv->strings && pv->sig_hits && pv->seg_runs && (!src->overlap_count || pv->overlaps) && pv->switches &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!src->isa_run_count || pv->isa_runs) && (!src->overlap_count || pv->overlaps) && pv->switches &&
               pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
               pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables &&
               (!src->frames.frames || pv->frames.frames) && (!src->frames.slots || pv->frames.slots) && pv->labels;
@@ -339,6 +341,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
     pv->string_count = src->string_count;
     pv->sig_hit_count = src->sig_hit_count;
     pv->seg_run_count = src->seg_run_count;
+    pv->isa_run_count = src->isa_run_count;
     pv->overlap_count = src->overlap_count;
     pv->switch_count = src->switch_count;
     pv->label_count = src->label_count;
@@ -357,7 +360,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     if (!arena_init(&a->arena, ARENA_RESERVE)) return false;
     a->bytes = arena_push_array<u8>(&a->arena, p->img.mem_size ? p->img.mem_size : 1);
     if (!a->bytes) { analysis_free(a); return false; }
-    if (!isa_is_x86(p->img.isa)) {          // bytecode only (class / dex / wasm / pyc / bundles): no x86 pipeline
+    if (!isa_is_native(p->img.isa)) {        // bytecode only (class / dex / wasm / pyc / bundles): no native pipeline
         if (progress) progress->phase.store(AP_CFG, std::memory_order_relaxed);
         bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a, opts);
         if (!vm_ok) { analysis_free(a); return false; }
@@ -858,6 +861,22 @@ u64 an_cs_base(const Analysis* a, Rva rva) {
     return cs == NO_CS ? X86_CS_UNKNOWN : cs;
 }
 
+u8 an_isa_at(const Analysis* a, Rva rva) {
+    if (a && a->isa_run_count) {
+        u32 lo = 0, hi = a->isa_run_count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (a->isa_runs[mid].rva <= rva) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo) {
+            const IsaRange& r = a->isa_runs[lo - 1];
+            if (rva - r.rva < r.size) return r.isa;
+        }
+    }
+    return a && a->prog ? image_isa_at(&a->prog->img, rva) : ISA_X64;
+}
+
 u32 an_string_at(const Analysis* a, Rva rva) {
     u32 lo = 0, hi = a->string_count;
     while (lo < hi) {
@@ -1029,6 +1048,9 @@ u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
         return isa_format_text(&c, isa, rva, buf, cap, an_symbolize, (void*)a);
     }
     const u32 left = img->mem_size - rva;
+    const u8 isa = an_isa_at(a, rva);
+    if (isa_is_arm(isa))
+        return arch_format(isa, img->mem + rva, left < 4 ? left : 4, img->base + rva, buf, cap, an_symbolize, (void*)a);
     return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
                          an_symbolize, (void*)a);
 }

@@ -1,6 +1,7 @@
 #include "app/listing.h"
 #include "analysis/lowlevel.h"
 #include "app/stack_names.h"
+#include "arch/arch.h"
 #include "db/db_types.h"
 #include "core/jobs.h"
 #include "core/vec.h"
@@ -565,7 +566,7 @@ bool listing_build(ListingIndex* ix, const Analysis* a, const std::atomic<bool>*
     ix->an = a;
     const Image* img = &a->prog->img;
     if (!arena_init(&ix->arena, 4 * GiB)) return false;
-    ix->ptr_size = img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4;
+    ix->ptr_size = image_ptr_size(img);
     // As many hex digits as the highest address needs, at least 8.
     ix->addr_digits = 8;
     for (u64 top = img->base + (img->mem_size ? img->mem_size - 1 : 0); ix->addr_digits < 16 && (top >> (ix->addr_digits * 4));) ++ix->addr_digits;
@@ -1616,9 +1617,15 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
                 const u8 isa = isa_ctx_at(img, r, &ic);
                 isa_format_text(&ic, isa, r, buf, sizeof(buf), capture_symbolize, &cap);
             } else {
-                const u64 cs = a->seg_run_count ? an_cs_base(a, r) : X86_CS_UNKNOWN;
-                x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, cs, buf, sizeof(buf),
-                              capture_symbolize, &cap);
+                const u8 isa = an_isa_at(a, r);
+                if (isa_is_arm(isa)) {
+                    arch_format(isa, img->mem + r, left < 4 ? left : 4, img->base + r, buf, sizeof(buf),
+                                capture_symbolize, &cap);
+                } else {
+                    const u64 cs = a->seg_run_count ? an_cs_base(a, r) : X86_CS_UNKNOWN;
+                    x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, cs, buf, sizeof(buf),
+                                  capture_symbolize, &cap);
+                }
             }
             const Database* db = ix->db;
             const bool need_tok = !raw || (db && !fmt->no_equates && (

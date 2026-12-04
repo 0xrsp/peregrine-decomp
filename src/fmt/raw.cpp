@@ -328,6 +328,13 @@ static Arch pick_arch(Image* img, const LoadOptions* opts, Arch fallback, bool w
     return fallback;
 }
 
+static void set_raw_arch(Image* img, Arch arch) {
+    img->arch = arch;
+    img->isa = isa_of_arch(arch);
+    if (arch == ARCH_ARM64) img->abi = ABI_AAPCS64;
+    else if (arch == ARCH_ARM32) img->abi = ABI_AAPCS32;
+}
+
 static bool load_flat(Image* img, Arena* arena, const u8* data, u64 map, u64 base, const char* name, char* err, u32 err_cap) {
     if (map > MAX_FLAT) {
         snprintf(err, err_cap, "raw image of %llu bytes doesn't fit the 4 GiB address model", (unsigned long long)map);
@@ -457,7 +464,7 @@ bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
         const bool parsed = kind == RAW_IHEX ? ihex_parse(data, size, arena, &rb, err, err_cap)
                                              : srec_parse(data, size, arena, &rb, err, err_cap);
         if (!parsed) return false;
-        img->arch = pick_arch(img, opts, ARCH_X86, true);
+        set_raw_arch(img, pick_arch(img, opts, ARCH_X86, true));
         if (!load_blocks(img, arena, &rb, kind == RAW_IHEX ? "hex" : "srec", opts, err, err_cap)) { image_free(img); return false; }
         if (opts->has_entry) set_entry(img, opts->entry);
         else if (rb.has_entry) set_entry(img, rb.entry);
@@ -467,7 +474,7 @@ bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
 
     RawLayout lay;
     if (raw_default_layout(kind, data, size, &lay)) {
-        img->arch = pick_arch(img, opts, lay.arch, false);
+        set_raw_arch(img, pick_arch(img, opts, lay.arch, false));
         const u64 base = opts->has_base ? opts->base : lay.base;
         const u64 entry = opts->has_entry ? opts->entry : lay.entry - lay.base + base;
         const char* name = kind == RAW_MBR ? "boot" : kind == RAW_OPTION_ROM ? "rom" : "flash";
@@ -484,7 +491,7 @@ bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
         return true;
     }
 
-    img->arch = pick_arch(img, opts, ARCH_X86, true);
+    set_raw_arch(img, pick_arch(img, opts, ARCH_X86, true));
     const u64 base = opts->has_base ? opts->base : 0;
     if (!load_flat(img, arena, data, size, base, "raw", err, err_cap)) { image_free(img); return false; }
     set_entry(img, opts->has_entry ? opts->entry : base);
@@ -495,9 +502,34 @@ bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
 
 static bool printable(u8 c) { return (c >= 0x20 && c < 0x7F) || c == '\t' || c == '\n' || c == '\r'; }
 
-// Typical function starts per mode (frame setup, hot-patch pad, x64 register saves / stack allocation).
-static bool prologue(const u8* p, u64 avail, Arch arch) {
+// Typical function starts per mode (frame setup, hot-patch pad, register saves / stack allocation).
+static bool prologue(const u8* p, u64 avail, Arch arch, bool aligned4) {
     if (avail < 4) return false;
+    if (arch == ARCH_ARM64) {
+        u32 w;
+        memcpy(&w, p, 4);
+        if ((w & 0xFFE07FFFu) == 0xA9A07BFDu) return true;                          // stp x29, x30, [sp, #-imm]!
+        if ((w & 0xFF8003FFu) == 0xD10003FFu) {                                     // sub sp, sp, #imm (16B aligned)
+            const u32 imm12 = (w >> 10) & 0xFFFu;
+            if (imm12 && ((w & 0x00400000u) || (imm12 & 0xFu) == 0)) return true;
+        }
+        if (w == 0xD503233Fu || w == 0xD503237Fu ||                                 // paciasp / pacibsp
+            w == 0xD503245Fu || w == 0xD50324DFu) return true;                      // bti c / bti jc
+        return false;
+    }
+    if (arch == ARCH_ARM32) {
+        if (aligned4) {
+            u32 w;
+            memcpy(&w, p, 4);
+            if ((w & 0xFFFFC000u) == 0xE92D4000u || w == 0xE52DE004u) return true;  // ARM: push {..., lr} / str lr, [sp, #-4]!
+        }
+        u16 h0, h1;
+        memcpy(&h0, p, 2);
+        memcpy(&h1, p + 2, 2);
+        if ((h0 & 0xFF00u) == 0xB500u) return true;                                 // Thumb-16: push {..., lr}
+        if (h0 == 0xE92Du && (h1 & 0xE000u) == 0x4000u) return true;                // Thumb-32: push.w {..., lr}
+        return false;
+    }
     if (p[0] == 0x55 && ((p[1] == 0x89 && p[2] == 0xE5) || (p[1] == 0x8B && p[2] == 0xEC))) return true;
     if (arch == ARCH_X64) {
         if (p[0] == 0x55 && p[1] == 0x48 && p[2] == 0x89 && p[3] == 0xE5) return true;
@@ -557,9 +589,9 @@ static int cmp_cand(const void* a, const void* b) {
 
 u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 max_out) {
     if (!size || !max_out || size > MAX_FLAT) return 0;
-    const u32 ptr = arch == ARCH_X64 ? 8 : arch == ARCH_X86_16 ? 2 : 4;
+    const u32 ptr = arch_is_64(arch) ? 8 : arch == ARCH_X86_16 ? 2 : 4;
     const u64 align = arch == ARCH_X86_16 ? 16 : 4096;
-    const u64 addr_max = arch == ARCH_X64 ? (1ull << 48) : arch == ARCH_X86_16 ? 0x110000 : (1ull << 32);
+    const u64 addr_max = arch_is_64(arch) ? (1ull << 48) : arch == ARCH_X86_16 ? 0x110000 : (1ull << 32);
     const u64 min_ptr = arch == ARCH_X86_16 ? 0 : 0x10000;
 
     // Targets: string starts (>= 4 printable bytes then NUL, after a non-printable byte) and prologues, bucketed by
@@ -572,8 +604,9 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
         if (j - i >= 4 && j < size && data[j] == 0) vec_push(&strs, i);
         i = j + 1;
     }
-    for (u64 i = 0; i + 4 <= size && code.count < (1u << 20); ++i)
-        if (prologue(data + i, size - i, arch)) vec_push(&code, i);
+    const u64 step = arch == ARCH_ARM64 ? 4 : arch == ARCH_ARM32 ? 2 : 1;
+    for (u64 i = 0; i + 4 <= size && code.count < (1u << 20); i += step)
+        if (prologue(data + i, size - i, arch, (i & 3) == 0)) vec_push(&code, i);
     const u32 nbuckets = (u32)align;
     u32* bucket_start = (u32*)calloc(nbuckets + 1, sizeof(u32));
     u64* targets = (u64*)malloc(((size_t)strs.count + code.count + 1) * sizeof(u64));
@@ -594,10 +627,7 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
             free(fill);
             // Vote: every aligned pointer-sized value against the targets in its bucket (capped per bucket).
             u64 votes_cast = 0;
-            for (u64 off = 0; off + ptr <= size && votes_cast < (1ull << 26); off += ptr) {
-                u64 v = 0;
-                memcpy(&v, data + off, ptr);
-                if (v < min_ptr || v >= addr_max) continue;
+            auto cast_votes = [&](u64 v) {
                 const u32 b = (u32)(v & (align - 1));
                 u32 lo = bucket_start[b], hi = bucket_start[b + 1];
                 if (hi - lo > 64) hi = lo + 64;
@@ -608,6 +638,13 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
                     vote(&vm, base);
                     ++votes_cast;
                 }
+            };
+            for (u64 off = 0; off + ptr <= size && votes_cast < (1ull << 26); off += ptr) {
+                u64 v = 0;
+                memcpy(&v, data + off, ptr);
+                if (v < min_ptr || v >= addr_max) continue;
+                cast_votes(v);
+                if (arch == ARCH_ARM32 && (v & 1)) cast_votes(v & ~1ull);
             }
         }
         // Rescore the most voted candidates exactly: distinct pointers hitting string starts / prologues.
@@ -639,8 +676,11 @@ u32 raw_guess_base(const u8* data, u64 size, Arch arch, BaseCandidate* out, u32 
             vec_unique(&seen);
             u32 sh = 0, ch = 0;
             for (u32 k = 0; k < seen.count; ++k) {
-                if (sorted_has(strs.data, strs.count, seen.data[k])) ++sh;
-                else if (sorted_has(code.data, code.count, seen.data[k])) ++ch;
+                const u64 r = seen.data[k];
+                if (sorted_has(strs.data, strs.count, r)) ++sh;
+                else if (sorted_has(code.data, code.count, r) ||
+                         (arch == ARCH_ARM32 && (r & 1) && sorted_has(code.data, code.count, r & ~1ull)))
+                    ++ch;
             }
             top[c].string_hits = sh;
             top[c].code_hits = ch;

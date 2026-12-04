@@ -2,6 +2,7 @@
 // and calls, stop at returns, traps, indirect jumps and calls that don't return. Marks the byte map and
 // appends instructions (unsorted; cfg.cpp sorts them).
 #include "analysis/internal.h"
+#include "arch/arch.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/sort.h"
@@ -29,7 +30,7 @@ static inline bool rtfunc_interior(const Image* img, Rva rva) {
 }
 
 void add_seed(Builder* b, Rva rva, u32 flags) {
-    if (b->img->isa_range_count && !isa_is_x86(image_isa_at(b->img, rva))) return;     // bytecode: vm_pass.cpp
+    if (b->img->isa_range_count && !isa_is_native(image_isa_at(b->img, rva))) return;     // bytecode: vm_pass.cpp
     if ((flags == FN_CALL || flags == FN_JUMP) && rtfunc_interior(b->img, rva)) return;
     vec_push(&b->seeds, Seed{ rva, flags });
 }
@@ -267,7 +268,9 @@ static u32 decode_cached(Builder* b, Rva rva, u32 avail, Insn* in, u32* dc_part,
         return in->flow == FLOW_INVALID ? 0 : in->len;
     }
     const Image* img = b->img;
-    const u32 len = x86_decode(img->arch, img->mem + rva, avail, img->base, rva, in);
+    const u32 len = arch_is_x86(img->arch)
+                        ? x86_decode(img->arch, img->mem + rva, avail, img->base, rva, in)
+                        : arch_decode(image_isa_at(img, rva), img->mem + rva, avail, img->base, rva, in);
     if (slot && dc_store(b, 0, slot, *in)) {
         *dc_part = 0;
         *dc_idx = b->dc_parts[0].count - 1;
@@ -609,7 +612,7 @@ static void slice_worker(void* arg) {
                         break;
                     }
                     if (code_target) {
-                        if ((!img->isa_range_count || isa_is_x86(image_isa_at(img, t))) && !rtfunc_interior(img, t))
+                        if ((!img->isa_range_count || isa_is_native(image_isa_at(img, t))) && !rtfunc_interior(img, t))
                             vec_push(&sc->seeds, Seed{ t, FN_CALL });
                         if (t >= slo && t < shi) {
                             const u8 tf = bytes[t];
@@ -627,7 +630,7 @@ static void slice_worker(void* arg) {
                 case FLOW_JCC:
                 case FLOW_JMP:
                     if (code_target) {
-                        if (after_padding_in_seg(img, ex.lo, t) && (!img->isa_range_count || isa_is_x86(image_isa_at(img, t))))
+                        if (after_padding_in_seg(img, ex.lo, t) && (!img->isa_range_count || isa_is_native(image_isa_at(img, t))))
                             vec_push(&sc->seeds, Seed{ t, FN_JUMP });
                         if (t >= slo && t < shi) {
                             const u8 tf = bytes[t];
@@ -790,8 +793,9 @@ static bool run_worklist_impl(Builder* b) {
     ExecRange ex = {};
     u32 since_check = 0;
     const bool rm = img->arch == ARCH_X86_16;
-    if (!rm && !b->dc_index && b->dc_hi == 0) dc_init(b);
-    if (!rm && b->dc_index && b->dc_hi > b->dc_lo && b->insns.count == 0 && b->work.count >= 512) {
+    const bool is_x86 = arch_is_x86(img->arch);
+    if (is_x86 && !rm && !b->dc_index && b->dc_hi == 0) dc_init(b);
+    if (is_x86 && !rm && b->dc_index && b->dc_hi > b->dc_lo && b->insns.count == 0 && b->work.count >= 512) {
         if (!run_worklist_parallel(b)) return false;
     }
     if (b->insns.cap == 0 && b->dc_hi > b->dc_lo) {
@@ -840,9 +844,11 @@ static bool run_worklist_impl(Builder* b) {
                 break;
             }
             Insn in;
-            const u32 avail = ex.hi - rva < 15 ? ex.hi - rva : 15;
-            const u32 len = rm ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
-                               : decode_cached(b, rva, avail, &in, &dc_part, &dc_idx);
+            const u32 max_len = is_x86 ? 15u : 4u;
+            const u32 avail = ex.hi - rva < max_len ? ex.hi - rva : max_len;
+            const u32 len = rm     ? x86_decode_cs(img->arch, img->mem + rva, avail, img->base, rva, cs, &in)
+                          : is_x86 ? decode_cached(b, rva, avail, &in, &dc_part, &dc_idx)
+                                   : arch_decode(image_isa_at(img, rva), img->mem + rva, avail, img->base, rva, &in);
             if (!len) { ++b->bad_paths; break; }
             if (len == 1) {
                 bytes[rva] = f | BF_CODE;
@@ -893,7 +899,7 @@ static bool run_worklist_impl(Builder* b) {
 
             // A lone int3 reached by flow is __debugbreak() and returns (DbgBreakPoint: int3; ret). Runs of CC are
             // padding between functions: stop there, also when NOP padding follows (int3 + nop before a jump table).
-            if (in.flow == FLOW_TRAP && img->mem[rva] == 0xCC && len == 1 && rva + 1 < ex.hi && img->mem[rva + 1] != 0xCC &&
+            if (is_x86 && in.flow == FLOW_TRAP && img->mem[rva] == 0xCC && len == 1 && rva + 1 < ex.hi && img->mem[rva + 1] != 0xCC &&
                 !is_nop_padding(img->mem + rva + 1, ex.hi - rva - 1))
                 in.flow = FLOW_NONE;
             const Rva t = in.target;
@@ -1033,12 +1039,16 @@ static void seed_data_pointers(Builder* b) {
         if (t == RVA_NONE || !in_exec(img, &ex, t) || (b->bytes[t] & BF_CODE_TAIL)) continue;
         // Already decoded (a switch case tail-jumping to a pointer-table function): still a function start.
         const bool decoded = (b->bytes[t] & BF_CODE) != 0;
-        if (img->arch == ARCH_X64) {
+        if (arch_is_64(img->arch)) {
             const RtFunc* rt = image_rtfunc_at(img, t);
             if (rt && rt->begin != t) continue;
-        } else if (!x86_prologue(img, t) && !after_padding(img, t) &&
-                   (decoded || scope_record_shape(img, &ex, site) || !plausible_code(b, t))) {
-            continue;
+        } else if (arch_is_x86(img->arch)) {
+            if (!x86_prologue(img, t) && !after_padding(img, t) &&
+                (decoded || scope_record_shape(img, &ex, site) || !plausible_code(b, t)))
+                continue;
+        } else if (img->rtfunc_count) {
+            const RtFunc* rt = image_rtfunc_at(img, t);
+            if (rt && rt->begin != t) continue;
         }
         add_seed(b, t, FN_DATA_PTR);
         if (!decoded) push_work(b, t);
@@ -1162,10 +1172,10 @@ static void mark_known_data(Builder* b) {
         const u32 n = d.size < img->mem_size - d.rva ? d.size : img->mem_size - d.rva;
         for (u32 k = 0; k < n; ++k) b->bytes[d.rva + k] |= BF_DATA;
     }
-    // Bytecode inside the image (IL bodies of mixed .NET images): data to the x86 passes.
+    // Bytecode inside the image (IL bodies of mixed .NET images): data to the native passes.
     for (u32 i = 0; i < img->isa_range_count; ++i) {
         const IsaRange& r = img->isa_ranges[i];
-        if (isa_is_x86(r.isa) || r.rva >= img->mem_size) continue;
+        if (isa_is_native(r.isa) || r.rva >= img->mem_size) continue;
         const u32 n = r.size < img->mem_size - r.rva ? r.size : img->mem_size - r.rva;
         for (u32 k = 0; k < n; ++k) b->bytes[r.rva + k] |= BF_DATA;
     }

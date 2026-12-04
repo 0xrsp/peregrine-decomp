@@ -23,7 +23,7 @@ struct DecompEnv {
 }  // namespace
 
 static SRWLOCK s_typelib_lock = SRWLOCK_INIT;
-static TypeLibCache s_typelibs[8];         // per Abi, opened on first use and kept for the process
+static TypeLibCache s_typelibs[ABI_UEFI_ARM32 + 1];  // per Abi, opened on first use and kept for the process
 
 static const TypeLibSet* typelibs_for(Abi abi) {
     if ((u32)abi >= ARRAY_COUNT(s_typelibs)) return nullptr;
@@ -38,7 +38,7 @@ static const TypeLibSet* typelibs_for(Abi abi) {
 
 // Declared calling convention (types/) -> ABI row (arch/abi.h).
 static u8 abi_cc_of(u8 cc, Arch arch, Abi abi) {
-    const bool x64 = arch == ARCH_X64;
+    const bool x64 = arch_is_64(arch);
     switch (cc) {
         case CC_CDECL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_CDECL;
         case CC_STDCALL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_STDCALL;
@@ -62,7 +62,7 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
     const Type& t = lib->types.data[ft];
     if (t.kind != TK_FUNC) return false;
     const Image& img = e->ctx->prog->img;
-    const u32 ptr = img.arch == ARCH_X64 ? 8 : 4;
+    const u32 ptr = image_ptr_size(&img);
     out->cc = abi_cc_of(types_effective_cc(lib, ft), img.arch, img.abi);
     out->nargs = (u8)(t.count < 16 ? t.count : 16);
     for (u32 i = 0; i < out->nargs; ++i) {
@@ -78,7 +78,7 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
     types_print(lib, t.base, nullptr, out->ret_type, sizeof(out->ret_type));
     const u32 rt = types_resolve(lib, t.base);
     const u8 rk = lib->types.data[rt].kind;
-    out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (img.arch == ARCH_X64 ? RET_FLOAT : RET_X87) : RET_INT;
+    out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (arch_is_64(img.arch) || arch_is_arm(img.arch) ? RET_FLOAT : RET_X87) : RET_INT;
     const u32 rs = type_size(lib, rt);
     out->ret_size = (u8)(rs && rs <= 8 ? rs : 0);
     out->noreturn = (t.flags & TF_NORETURN) != 0;

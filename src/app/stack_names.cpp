@@ -57,7 +57,7 @@ static void build(const Analysis* a, u32 f) {
     const Frame* fr = an_frame_of(a, f);
     const u8 fp_reg = fr ? fr->frame_reg : (u8)GPR_NONE;
     const i32 fp = fr && fr->frame_reg != GPR_NONE ? fr->frame_reg_offset : SP_UNKNOWN;
-    const u32 ptr = img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4;
+    const u32 ptr = image_ptr_size(img);
     s_sp.an = a;
     s_sp.func = f;
     s_sp.block_sp.count = 0;
@@ -103,6 +103,7 @@ const char* stack_operand_name(const Database* db, const Analysis* a, Rva insn, 
     }
     if (!any) return nullptr;
     const Image* img = &a->prog->img;
+    if (!arch_is_x86(img->arch)) return nullptr;
     X86Ins in;
     if (!x86_decode_at(img, insn, &in) || operand >= in.visible) return nullptr;
     const X86Op& o = in.ops[operand];
@@ -124,7 +125,7 @@ const char* stack_operand_name(const Database* db, const Analysis* a, Rva insn, 
         i32 sp = s_sp.block_sp.data[b];
         const u8 fp_reg = fr ? fr->frame_reg : (u8)GPR_NONE;
         const i32 fp = fr && fr->frame_reg != GPR_NONE ? fr->frame_reg_offset : SP_UNKNOWN;
-        const u32 ptr = img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4;
+        const u32 ptr = image_ptr_size(img);
         for (u32 k = 0; k < bl.insn_count && sp != SP_UNKNOWN; ++k) {
             const Rva r = a->insns[bl.first_insn + k].rva;
             if (r >= insn) break;

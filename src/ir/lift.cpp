@@ -2520,7 +2520,7 @@ bool pir_lift(PirFunc* f, Decompiler* dc, u32 func) {
     f->dc = dc;
     f->func = func;
     f->arch = a->prog->img.arch;
-    f->ptr = f->arch == ARCH_X64 ? 8 : 4;
+    f->ptr = arch_is_64(f->arch) ? 8 : 4;
     f->cc = graal_func_cc(dc, func);
     FuncCode* c = arena_push_array<FuncCode>(&dc->arena, 1);
     if (!c || !code_load(dc, func, c)) return false;

@@ -1,7 +1,7 @@
 // User tables, the undo log and the effective (user over auto) view.
 #include "db/db.h"
 #include "db/an_cache.h"
-#include "arch/x86.h"
+#include "arch/arch.h"
 #include "fmt/vm/isa.h"
 #include <windows.h>
 #include <stdio.h>
@@ -477,6 +477,9 @@ u32 db_format_insn(const Database* db, const Analysis* a, Rva rva, char* buf, u3
         const u8 isa = isa_ctx_at(img, rva, &ic);
         return isa_format_text(&ic, isa, rva, buf, cap, db_symbolize, &c);
     }
+    const u8 isa = an_isa_at(a, rva);
+    if (isa_is_arm(isa))
+        return arch_format(isa, img->mem + rva, left < 4 ? left : 4, img->base + rva, buf, cap, db_symbolize, &c);
     const u64 cs = a->seg_run_count ? an_cs_base(a, rva) : X86_CS_UNKNOWN;
     return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, cs, buf, cap,
                          db_symbolize, &c);

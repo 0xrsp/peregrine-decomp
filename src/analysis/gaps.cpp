@@ -113,6 +113,7 @@ static Rva check_region(const Builder* b, Rva start, Rva end) {
 }
 
 bool plausible_code(const Builder* b, Rva start) {
+    if (!arch_is_x86(b->img->arch)) return false;
     const Segment* seg = image_segment_at(b->img, start);
     if (!seg || claimed(b, start)) return false;
     const Rva hi = (u64)seg->rva + seg->vsize > b->img->mem_size ? b->img->mem_size : seg->rva + seg->vsize;
@@ -123,6 +124,7 @@ bool plausible_code(const Builder* b, Rva start) {
 
 u32 gap_seed(Builder* b) {
     const Image* img = b->img;
+    if (!arch_is_x86(img->arch)) return 0;
     u32 added = 0;
     for (u32 si = 0; si < img->seg_count; ++si) {
         const Segment* seg = &img->segs[si];

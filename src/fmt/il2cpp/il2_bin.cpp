@@ -791,7 +791,10 @@ bool il2_locate_from_init(const Image* img, u64* code_reg_out, u64* meta_reg_out
 bool il2_locate(Il2Info* info, const Image* img) {
     info->img = img;
     info->ver = info->meta.ver;
-    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) { warn(info, "IL2CPP: only x86 / x64 images are analysed"); return false; }
+    if (img->arch != ARCH_X64 && img->arch != ARCH_X86 && img->arch != ARCH_ARM64 && img->arch != ARCH_ARM32) {
+        warn(info, "IL2CPP: unsupported architecture");
+        return false;
+    }
     const Bin b = { img, image_ptr_size(img) };
     const Il2Meta& m = info->meta;
     info->method_rva = arena_push_array<Rva>(&info->arena, m.method_count ? m.method_count : 1);

@@ -1306,7 +1306,7 @@ bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
     *n = {};
     n->debug_header = n->rtr = n->hydrated = n->string_mt = RVA_NONE;
     if ((img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO) ||
-        (img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->mem) return false;
+        (img->arch != ARCH_X64 && img->arch != ARCH_X86 && img->arch != ARCH_ARM64 && img->arch != ARCH_ARM32) || !img->mem) return false;
     Ctx c = {};
     c.n = n;
     c.arena = arena;

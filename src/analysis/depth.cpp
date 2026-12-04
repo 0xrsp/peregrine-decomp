@@ -210,7 +210,7 @@ const Vtable* an_rtti_vtable_of(const Analysis* a, u32 cls, u32 offset) {
 Rva an_vtable_slot(const Analysis* a, const Vtable* vt, u32 slot) {
     if (!a || !vt || slot >= vt->slot_count) return RVA_NONE;
     const Image* img = &a->prog->img;
-    const u32 ptr = img->arch == ARCH_X64 ? 8u : 4u;
+    const u32 ptr = image_ptr_size(img);
     u64 va = 0;
     if (!image_read_ptr(img, vt->rva + slot * ptr, &va)) return RVA_NONE;
     const Rva t = image_rva(img, va);

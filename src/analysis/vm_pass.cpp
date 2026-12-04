@@ -525,7 +525,7 @@ bool vm_analyze(Analysis* a, const AnalysisOptions* opts) {
     static const AnalysisOptions no_opts = {};
     const AnalysisOptions* o = opts ? opts : &no_opts;
     const Image* img = &a->prog->img;
-    for (u32 f = 0; f < a->func_count; ++f) a->funcs[f].isa = img->isa;
+    for (u32 f = 0; f < a->func_count; ++f) a->funcs[f].isa = an_isa_at(a, a->funcs[f].start);
     const VmModule* mod = img->vm;
     if (!mod || !mod->frozen) return true;
     mark_user_data(a->bytes, img->mem_size, o, 0, img->mem_size);
@@ -546,7 +546,7 @@ bool vm_analyze(Analysis* a, const AnalysisOptions* opts) {
         const UserFuncHint& h = o->funcs[i];
         if (h.start >= img->mem_size || is_deleted(o, h.start) || in_user_data(o, h.start)) continue;
         const u8 isa = image_isa_at(img, h.start);
-        if (isa_is_x86(isa)) continue;
+        if (isa_is_native(isa)) continue;
         bool exists = false;
         for (u32 j = 0; j < work.count && !exists; ++j)
             if (work.data[j].start == h.start) { work.data[j].flags |= FN_USER; exists = true; }

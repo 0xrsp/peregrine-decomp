@@ -1164,6 +1164,21 @@ static u32 parse_enum(Parser* p) {
 }
 
 static u32 va_list_type(Parser* p) {
+    if (p->abi == ABI_AAPCS64) {
+        u32 tag = types_find_tag(p->t, "__va_list");
+        if (!tag) {
+            tag = types_tag(p->t, TK_STRUCT, "__va_list");
+            const u32 vp = types_pointer(p->t, T_VOID);
+            Member m[5] = {};
+            m[0].name = types_intern(p->t, "__stack", 7);   m[0].type = vp;
+            m[1].name = types_intern(p->t, "__gr_top", 8);  m[1].type = vp;
+            m[2].name = types_intern(p->t, "__vr_top", 8);  m[2].type = vp;
+            m[3].name = types_intern(p->t, "__gr_offs", 9); m[3].type = T_INT;
+            m[4].name = types_intern(p->t, "__vr_offs", 9); m[4].type = T_INT;
+            types_define_record(p->t, tag, m, 5, 0, 0, 0);
+        }
+        return tag;
+    }
     if (p->abi != ABI_SYSV64 && p->abi != ABI_DARWIN64) return types_pointer(p->t, T_CHAR);
     u32 tag = types_find_tag(p->t, "__va_list_tag");
     if (!tag) {
@@ -1667,18 +1682,31 @@ static void parser_free(Parser* p) {
 
 static void predefines(Abi abi, Vec<char>* out) {
     const bool p64 = types_pointer_size(abi) == 8;
+    const bool arm = tt_is_arm(abi);
     if (tt_is_msvc(abi)) {
         tt_puts(out, "#define _WIN32 1\n#define _MSC_VER 1940\n#define _MSC_EXTENSIONS 1\n#define _INTEGRAL_MAX_BITS 64\n");
-        tt_puts(out, p64 ? "#define _WIN64 1\n#define _M_X64 100\n#define _M_AMD64 100\n" : "#define _M_IX86 600\n");
-        if (abi == ABI_UEFI) tt_puts(out, p64 ? "#define MDE_CPU_X64 1\n" : "#define MDE_CPU_IA32 1\n");
+        if (arm) {
+            tt_puts(out, p64 ? "#define _WIN64 1\n#define _M_ARM64 1\n" : "#define _M_ARM 7\n#define _M_THUMB 1\n");
+            if (abi == ABI_UEFI_ARM64) tt_puts(out, "#define MDE_CPU_AARCH64 1\n");
+            else if (abi == ABI_UEFI_ARM32) tt_puts(out, "#define MDE_CPU_ARM 1\n");
+        } else {
+            tt_puts(out, p64 ? "#define _WIN64 1\n#define _M_X64 100\n#define _M_AMD64 100\n" : "#define _M_IX86 600\n");
+            if (abi == ABI_UEFI) tt_puts(out, p64 ? "#define MDE_CPU_X64 1\n" : "#define MDE_CPU_IA32 1\n");
+        }
         return;
     }
     tt_puts(out, "#define __STDC__ 1\n#define __GNUC__ 4\n#define __CHAR_BIT__ 8\n");
-    if (abi == ABI_DARWIN32 || abi == ABI_DARWIN64) tt_puts(out, "#define __APPLE__ 1\n#define __MACH__ 1\n");
+    if (tt_is_darwin(abi)) tt_puts(out, "#define __APPLE__ 1\n#define __MACH__ 1\n");
     else tt_puts(out, "#define __linux__ 1\n#define __linux 1\n#define __unix__ 1\n#define __ELF__ 1\n");
-    tt_puts(out, p64 ? "#define __x86_64__ 1\n#define __x86_64 1\n#define __amd64__ 1\n#define __LP64__ 1\n#define _LP64 1\n"
-                       "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_LONG__ 8\n"
-                     : "#define __i386__ 1\n#define __i386 1\n#define __SIZEOF_POINTER__ 4\n#define __SIZEOF_LONG__ 4\n");
+    if (arm) {
+        tt_puts(out, p64 ? "#define __aarch64__ 1\n#define __arm64__ 1\n#define __LP64__ 1\n#define _LP64 1\n"
+                           "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_LONG__ 8\n"
+                         : "#define __arm__ 1\n#define __ARM_EABI__ 1\n#define __SIZEOF_POINTER__ 4\n#define __SIZEOF_LONG__ 4\n");
+    } else {
+        tt_puts(out, p64 ? "#define __x86_64__ 1\n#define __x86_64 1\n#define __amd64__ 1\n#define __LP64__ 1\n#define _LP64 1\n"
+                           "#define __SIZEOF_POINTER__ 8\n#define __SIZEOF_LONG__ 8\n"
+                         : "#define __i386__ 1\n#define __i386 1\n#define __SIZEOF_POINTER__ 4\n#define __SIZEOF_LONG__ 4\n");
+    }
 }
 
 static void harvest_macros(Parser* p, PP* pp) {

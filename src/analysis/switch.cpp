@@ -1069,6 +1069,7 @@ static bool update_refs(Builder* b) {
 }
 
 u32 resolve_switches(Builder* b) {
+    if (!arch_is_x86(b->img->arch)) return 0;
     Vec<u32>* pending = &b->d.ind_jumps;
     // Pending jumps failed with exactly this code: nothing to gain from another try until more is decoded.
     if (!pending->count || b->insns.count == b->d.sw_tried_insns) return 0;

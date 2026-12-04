@@ -16,7 +16,7 @@ static const char* layout_name(u8 l) { return l == LAYOUT_FLAT ? "flat file" : l
 static bool man_module(const MfSource* src, MfDoc* doc) {
     const Image* img = src->img;
     const VmModule* m = img->vm;
-    if (!m && isa_is_x86(img->isa)) return false;
+    if (!m && isa_is_native(img->isa)) return false;
     const u32 s = mf_section_get(doc, MF_ROOT, "Module");
     mf_kv(doc, s, "format", format_name(img->format));
     mf_kv(doc, s, "isa", isa_name(img->isa));

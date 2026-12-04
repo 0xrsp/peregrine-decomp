@@ -10,7 +10,7 @@ u32 ld_eh_frame_starts(Image* img, Rva eh_frame, u64 size, Vec<Rva>* out) {
     if (size > img->mem_size - eh_frame) size = img->mem_size - eh_frame;
     DwarfSections secs = {};
     secs.container = DWC_ELF;
-    secs.addr_size = img->arch == ARCH_X64 ? 8 : 4;
+    secs.addr_size = arch_is_64(img->arch) ? 8 : 4;
     secs.image_base = img->base;
     DwSection& s = secs.sec[DWS_EH_FRAME];
     s.data = img->mem + eh_frame;

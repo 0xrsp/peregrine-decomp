@@ -19,7 +19,7 @@ struct OpenAs {
     char path[1024];
     char why[300];                  // why the normal open failed ("" when opened from the menu)
     int format;                     // Format (0 = detect)
-    int arch;                       // 0 = from the file, 1 x86-16, 2 x86, 3 x86-64
+    int arch;                       // 0 = from the file, 1 x86-16, 2 x86, 3 x86-64, 4 ARM32, 5 ARM64
     char base[32], entry[32], member[1024];
     char detected[160];
     BaseCandidate guesses[5];
@@ -45,7 +45,8 @@ static void detect_defaults() {
     if (fmt == FMT_UNKNOWN && raw_default_layout(rk, f.data, f.size, &lay)) {
         snprintf(s_oa.base, sizeof(s_oa.base), "0x%llX", (unsigned long long)lay.base);
         snprintf(s_oa.entry, sizeof(s_oa.entry), "0x%llX", (unsigned long long)lay.entry);
-        s_oa.arch = lay.arch == ARCH_X86_16 ? 1 : lay.arch == ARCH_X86 ? 2 : lay.arch == ARCH_X64 ? 3 : 0;
+        s_oa.arch = lay.arch == ARCH_X86_16 ? 1 : lay.arch == ARCH_X86 ? 2 : lay.arch == ARCH_X64 ? 3
+                  : lay.arch == ARCH_ARM32 ? 4 : lay.arch == ARCH_ARM64 ? 5 : 0;
         s_oa.format = FMT_RAW;
     }
     file_unmap(&f);
@@ -83,8 +84,9 @@ static bool parse_va(const char* s, u64* out) {
 static bool open_now() {
     LoadOptions o = {};
     o.format = (Format)s_oa.format;
-    static const Arch arches[] = { ARCH_NONE, ARCH_X86_16, ARCH_X86, ARCH_X64 };
-    o.arch = arches[s_oa.arch & 3];
+    static const Arch arches[] = { ARCH_NONE, ARCH_X86_16, ARCH_X86, ARCH_X64, ARCH_ARM32, ARCH_ARM64 };
+    const u32 ai = (u32)s_oa.arch < ARRAY_COUNT(arches) ? (u32)s_oa.arch : 0u;
+    o.arch = arches[ai];
     o.has_base = parse_va(s_oa.base, &o.base);
     o.has_entry = parse_va(s_oa.entry, &o.entry);
     o.member = s_oa.member[0] ? s_oa.member : nullptr;
@@ -116,11 +118,11 @@ void load_ui_draw() {
     ImGui::PopTextWrapPos();
     static const char* const formats[] = { "Detect", "PE", "TE", "ELF", "Mach-O", "COFF object", "ELF object",
                                            "Mach-O object", "Raw / firmware" };     // native formats (bytecode: detected)
-    static const char* const arches[] = { "From the file", "x86-16 (real mode)", "x86 (32-bit)", "x86-64" };
+    static const char* const arches[] = { "From the file", "x86-16 (real mode)", "x86 (32-bit)", "x86-64", "ARM32", "ARM64" };
     ImGui::SetNextItemWidth(em * 14.0f);
     ImGui::Combo("Format", &s_oa.format, formats, (int)ARRAY_COUNT(formats));
     ImGui::SetNextItemWidth(em * 14.0f);
-    ImGui::Combo("Architecture", &s_oa.arch, arches, 4);
+    ImGui::Combo("Architecture", &s_oa.arch, arches, (int)ARRAY_COUNT(arches));
     ImGui::SetNextItemWidth(em * 14.0f);
     ImGui::InputTextWithHint("Base (hex)", "default", s_oa.base, sizeof(s_oa.base));
     ImGui::SetNextItemWidth(em * 14.0f);
@@ -132,8 +134,9 @@ void load_ui_draw() {
         wide_from_utf8(w, 1024, s_oa.path);
         MappedFile f;
         if (file_map(&f, w)) {
-            static const Arch arches_v[] = { ARCH_X64, ARCH_X86_16, ARCH_X86, ARCH_X64 };
-            s_oa.guess_count = raw_guess_base(f.data, f.size, arches_v[s_oa.arch & 3], s_oa.guesses, 5);
+            static const Arch arches_v[] = { ARCH_X64, ARCH_X86_16, ARCH_X86, ARCH_X64, ARCH_ARM32, ARCH_ARM64 };
+            const u32 ai = (u32)s_oa.arch < ARRAY_COUNT(arches_v) ? (u32)s_oa.arch : 0u;
+            s_oa.guess_count = raw_guess_base(f.data, f.size, arches_v[ai], s_oa.guesses, 5);
             file_unmap(&f);
         }
     }

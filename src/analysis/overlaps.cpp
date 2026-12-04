@@ -70,6 +70,6 @@ void decode_stream(Builder* b, Rva start, u32 depth) {
 }  // namespace
 
 void decode_overlap(Builder* b, Rva start) {
-    if (b->img->arch == ARCH_X86_16) return;            // segmented decoding: not tracked
+    if (b->img->arch != ARCH_X86 && b->img->arch != ARCH_X64) return;   // segmented / non-x86: not tracked
     decode_stream(b, start, 0);
 }

@@ -40,7 +40,7 @@ struct ItaniumRtti {
 
 bool read_word(const Image* img, Rva site, u64* out) {
     *out = 0;
-    if (site == RVA_NONE || site >= img->mem_size || img->mem_size - site < (img->arch == ARCH_X64 ? 8u : 4u)) return false;
+    if (site == RVA_NONE || site >= img->mem_size || img->mem_size - site < image_ptr_size(img)) return false;
     return image_read_ptr(img, site, out);
 }
 
@@ -344,7 +344,7 @@ bool itanium_rtti_scan(Builder* b) {
     ItaniumRtti c = {};
     c.b = b;
     c.img = b->img;
-    c.ptr = b->img->arch == ARCH_X64 ? 8 : 4;
+    c.ptr = image_ptr_size(b->img);
     for_pointer_sites(&c, [&](Rva site) { try_typeinfo(&c, site); });
     sort_cands(&c);
     classify_unknown(&c);

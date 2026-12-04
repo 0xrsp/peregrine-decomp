@@ -51,7 +51,9 @@ bool ctx_load_option(CmdCtx* ctx, const char* name, const char* value, char* err
         else if (!_stricmp(value, "x86") || !_stricmp(value, "i386") || !_stricmp(value, "32")) o->arch = ARCH_X86;
         else if (!_stricmp(value, "x64") || !_stricmp(value, "x86-64") || !_stricmp(value, "amd64") || !_stricmp(value, "64"))
             o->arch = ARCH_X64;
-        else { snprintf(err, err_cap, "unknown --arch '%s' (x86-16, x86, x64)", value); return false; }
+        else if (!_stricmp(value, "arm") || !_stricmp(value, "arm32") || !_stricmp(value, "thumb")) o->arch = ARCH_ARM32;
+        else if (!_stricmp(value, "arm64") || !_stricmp(value, "aarch64")) o->arch = ARCH_ARM64;
+        else { snprintf(err, err_cap, "unknown --arch '%s' (x86-16, x86, x64, arm32, thumb, arm64)", value); return false; }
         return true;
     }
     if (name_is(name, "base") || name_is(name, "entry")) {
@@ -289,9 +291,9 @@ static void vm_details(const CmdCtx* ctx, CmdOut* o) {
         }
         return;
     }
-    if (!isa_is_x86(img->isa) || img->isa_range_count || img->layout != LAYOUT_REAL)
+    if (!isa_is_native(img->isa) || img->isa_range_count || img->layout != LAYOUT_REAL)
         out_text(o, "isa         %s%s%s, %s layout v%u\n", isa_name(img->isa), img->isa_range_count ? " + " : "",
-                 img->isa_range_count ? "bytecode ranges" : "", layout, img->layout_version);
+                 img->isa_range_count ? (img->vm ? "bytecode ranges" : "mixed ISA ranges") : "", layout, img->layout_version);
     if (m)
         out_text(o, "module      %s: %u types, %u methods (%u with code), %u fields, %u refs, %u literals%s%s\n", isa_name(m->isa),
                  m->type_count, m->method_count, m->by_code_count, m->field_count, m->ref_count, m->string_count,

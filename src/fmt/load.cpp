@@ -16,7 +16,7 @@ Format image_detect(const u8* data, u64 size) {
     if (size >= 2 && data[0] == 'M' && data[1] == 'Z') return FMT_PE;
     if (size >= 40 && data[0] == 'V' && data[1] == 'Z') {
         const u16 m = rd16(data + 2), stripped = rd16(data + 6);
-        if ((m == 0x14C || m == 0x8664) && stripped >= 40) return FMT_TE;
+        if ((m == 0x14C || m == 0x8664 || m == 0x01C4 || m == 0xAA64 || m == 0xA641) && stripped >= 40) return FMT_TE;
     }
     if (size >= 4 && !memcmp(data, "\x7F" "ELF", 4)) {
         const u16 type = size >= 18 ? rd16(data + 16) : 0;
@@ -37,8 +37,8 @@ Format image_detect(const u8* data, u64 size) {
     if (size >= 8 && (!memcmp(data, "!<arch>\n", 8) || !memcmp(data, "!<thin>\n", 8))) return FMT_COFF_OBJ;   // ar archive (.lib / .a): coff_load
     if (size >= 20) {
         const u16 machine = rd16(data);
-        if ((machine == 0x14C || machine == 0x8664) && rd16(data + 16) == 0 && rd16(data + 2) > 0 &&
-            20 + (u64)rd16(data + 2) * 40 <= size)
+        if ((machine == 0x14C || machine == 0x8664 || machine == 0x01C4 || machine == 0xAA64 || machine == 0xA641) &&
+            rd16(data + 16) == 0 && rd16(data + 2) > 0 && 20 + (u64)rd16(data + 2) * 40 <= size)
             return FMT_COFF_OBJ;
         if (rd16(data) == 0 && rd16(data + 2) == 0xFFFF) return FMT_COFF_OBJ;  // bigobj / import object header
     }
@@ -164,12 +164,13 @@ static bool load_dispatch(Image* img, Arena* arena, const u8* data, u64 size, co
                 ok = load_container_data(img, data, size, arena, err, err_cap);
                 break;
             }
-            snprintf(err, err_cap, "unknown file format (load it as raw with --format raw --arch <x86-16|x86|x64>)");
+            snprintf(err, err_cap, "unknown file format (load it as raw with --format raw --arch <x86-16|x86|x64|arm32|arm64>)");
             return false;
     }
     if (!ok) return false;
     if (is_native(img->format) && !img->vm) {       // a member loader may have produced a bytecode image already
-        img->isa = isa_of_arch(img->arch);
+        if (!(img->arch == ARCH_ARM32 && img->isa == ISA_THUMB))
+            img->isa = isa_of_arch(img->arch);
         img->layout = LAYOUT_REAL;
         vm_run_image_hooks(img, arena, opts);
     }
@@ -198,6 +199,8 @@ const char* arch_name(Arch a) {
         case ARCH_X86: return "x86";
         case ARCH_X64: return "x86-64";
         case ARCH_X86_16: return "x86-16";
+        case ARCH_ARM32: return "arm32";
+        case ARCH_ARM64: return "arm64";
         default: return "unknown";
     }
 }
@@ -210,7 +213,23 @@ const char* format_name(Format f) {
 }
 
 const char* abi_name(Abi a) {
-    static const char* names[] = { "none", "Win64", "Win32", "SysV x86-64", "SysV i386", "Darwin x86-64",
-                                   "Darwin i386", "UEFI" };
-    return a < ARRAY_COUNT(names) ? names[a] : "none";
+    switch (a) {
+        case ABI_NONE:         return "none";
+        case ABI_WIN64:        return "Win64";
+        case ABI_WIN32:        return "Win32";
+        case ABI_SYSV64:       return "SysV x86-64";
+        case ABI_SYSV32:       return "SysV i386";
+        case ABI_DARWIN64:     return "Darwin x86-64";
+        case ABI_DARWIN32:     return "Darwin i386";
+        case ABI_UEFI:         return "UEFI";
+        case ABI_WIN64_ARM64:  return "win64-arm64";
+        case ABI_WIN32_ARM:    return "win32-arm";
+        case ABI_AAPCS64:      return "aapcs64";
+        case ABI_AAPCS32:      return "aapcs32";
+        case ABI_DARWIN_ARM64: return "darwin-arm64";
+        case ABI_DARWIN_ARM32: return "darwin-arm32";
+        case ABI_UEFI_ARM64:   return "uefi-arm64";
+        case ABI_UEFI_ARM32:   return "uefi-arm32";
+        default:               return "none";
+    }
 }

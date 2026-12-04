@@ -22,7 +22,7 @@ static const char* GLOBAL_OPTIONS =
     "  --project P     project (.pgproj) the binary belongs to: resolve, xrefs --project across programs\n"
     "  --member M      archive / container member or fat slice (name, path or #index; see `members`)\n"
     "  --format F      force the format: pe, te, elf, macho, coff, raw\n"
-    "  --arch A        x86-16, x86 or x64 (raw files)\n"
+    "  --arch A        x86-16, x86, x64, arm32, thumb or arm64 (raw files)\n"
     "  --base X        base address, hex (raw files, objects)\n"
     "  --entry X       entry point VA, hex (raw files)\n"
     "  --no-debug-info don't load PDB / DWARF / separate debug files\n"

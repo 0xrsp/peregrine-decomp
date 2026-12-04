@@ -99,11 +99,153 @@ bool elf_write(Image* img, u64 rva, u64 value, u32 size) {
     return true;
 }
 
-// ---- .eh_frame ----------------------------------------------------------------------------------------------
+// ---- .eh_frame & ARM metadata ------------------------------------------------------------------------------
+
+Rva elf_code_rva(const ElfCtx* c, u64 va, bool* is_thumb) {
+    if (is_thumb) *is_thumb = false;
+    if (c->img->arch == ARCH_ARM32 && (va & 1)) {
+        if (is_thumb) *is_thumb = true;
+        va &= ~1ull;
+    }
+    return image_rva(c->img, va);
+}
+
+bool elf_is_arm_mapping_sym(Arch arch, const char* name, u8* out_kind) {
+    if (out_kind) *out_kind = ELF_MAP_NONE;
+    if (!arch_is_arm(arch) || !name || name[0] != '$' || !name[1]) return false;
+    if (name[2] != '\0' && name[2] != '.') return false;
+    u8 kind = ELF_MAP_NONE;
+    if (name[1] == 'd') kind = ELF_MAP_DATA;
+    else if (arch == ARCH_ARM32 && name[1] == 'a') kind = ELF_MAP_ARM32;
+    else if (arch == ARCH_ARM32 && name[1] == 't') kind = ELF_MAP_THUMB;
+    else if (arch == ARCH_ARM64 && name[1] == 'x') kind = ELF_MAP_ARM64;
+    else return false;
+    if (out_kind) *out_kind = kind;
+    return true;
+}
+
+namespace {
+struct ArmMapEntry {
+    u32 sec;
+    Rva rva;
+    u32 order;
+    u8 kind;
+};
+}  // namespace
+
+static int cmp_arm_map(const void* a, const void* b) {
+    const ArmMapEntry* x = (const ArmMapEntry*)a;
+    const ArmMapEntry* y = (const ArmMapEntry*)b;
+    if (x->sec != y->sec) return x->sec < y->sec ? -1 : 1;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    return x->order < y->order ? -1 : x->order > y->order;
+}
+
+void elf_parse_arm_mapping_syms(ElfCtx* c, View symtab, View strtab, View shndx_tab, const Rva* sec_rva) {
+    if (!arch_is_arm(c->img->arch) || !symtab.p || !strtab.p) return;
+    const u64 n = symtab.n / elf_sym_size(c);
+    const u64 cap = n < (1u << 22) ? n : (1u << 22);
+    Vec<ArmMapEntry> entries = {};
+    for (u64 i = 1; i < cap; ++i) {
+        ElfSym s;
+        if (!elf_read_sym(c, symtab, i, &s)) break;
+        const char* name = view_str(strtab, s.name, 4096);
+        u8 kind = ELF_MAP_NONE;
+        if (!elf_is_arm_mapping_sym(c->img->arch, name, &kind)) continue;
+        u32 shndx = s.shndx;
+        if (shndx == SHN_XINDEX) shndx = shndx_tab.p ? rd_u32(shndx_tab, i * 4) : SHN_UNDEF;
+        if (shndx == 0 || shndx >= c->shnum) continue;
+        const ElfSh& sh = c->sh[shndx];
+        if (!(sh.flags & SHF_EXECINSTR) || sh.type == SHT_NOBITS || !sh.size) continue;
+        Rva sec_start = RVA_NONE;
+        Rva rva = RVA_NONE;
+        if (sec_rva) {
+            sec_start = sec_rva[shndx];
+            if (sec_start == RVA_NONE || s.value > sh.size) continue;
+            rva = sec_start + (Rva)(s.value & ~1ull);
+        } else {
+            sec_start = image_rva(c->img, sh.addr);
+            if (sec_start == RVA_NONE) continue;
+            rva = image_rva(c->img, s.value & ~1ull);
+        }
+        const u64 raw_end = (u64)sec_start + sh.size;
+        const Rva sec_end = raw_end > c->img->mem_size ? c->img->mem_size : (Rva)raw_end;
+        if (rva == RVA_NONE || rva < sec_start || rva > sec_end) continue;
+        vec_push(&entries, ArmMapEntry{ shndx, rva, (u32)i, kind });
+    }
+    if (entries.count > 1) qsort(entries.data, entries.count, sizeof(ArmMapEntry), cmp_arm_map);
+    for (u32 k = 0; k < entries.count; ++k) {
+        const ArmMapEntry& e = entries.data[k];
+        const ElfSh& sh = c->sh[e.sec];
+        const Rva sec_start = sec_rva ? sec_rva[e.sec] : image_rva(c->img, sh.addr);
+        if (sec_start == RVA_NONE) continue;
+        const u64 raw_end = (u64)sec_start + sh.size;
+        const Rva sec_end = raw_end > c->img->mem_size ? c->img->mem_size : (Rva)raw_end;
+        Rva end = (k + 1 < entries.count && entries.data[k + 1].sec == e.sec) ? entries.data[k + 1].rva : sec_end;
+        if (end > sec_end) end = sec_end;
+        if (end <= e.rva) continue;
+        const u32 sz = end - e.rva;
+        if (e.kind == ELF_MAP_DATA) {
+            vec_push(&c->data_ranges, DataRange{ e.rva, sz });
+        } else {
+            const u8 isa = e.kind == ELF_MAP_THUMB ? ISA_THUMB : e.kind == ELF_MAP_ARM64 ? ISA_ARM64 : ISA_ARM32;
+            vec_push(&c->isa_ranges, IsaRange{ e.rva, sz, isa });
+        }
+    }
+    vec_free(&entries);
+}
+
+static i32 sext31(u32 w) {
+    return (i32)((w & 0x7FFFFFFFu) | ((w & 0x40000000u) ? 0x80000000u : 0u));
+}
+
+static void parse_arm_exidx_range(ElfCtx* c, Rva rva, u64 size) {
+    Image* img = c->img;
+    if (rva >= img->mem_size || size < 8) return;
+    if (size > img->mem_size - rva) size = img->mem_size - rva;
+    const u64 n = size / 8;
+    const u64 lim = n < (1u << 22) ? n : (1u << 22);
+    for (u64 i = 0; i < lim; ++i) {
+        const Rva entry_rva = rva + (Rva)(i * 8);
+        u32 w0 = 0;
+        memcpy(&w0, img->mem + entry_rva, 4);
+        const i64 target = (i64)entry_rva + (i64)sext31(w0);
+        if (target < 0 || (u64)target >= img->mem_size) continue;
+        const Rva fn = (Rva)target & ~1u;
+        if (image_is_exec(img, fn)) vec_push(&c->starts, fn);
+    }
+}
+
+void elf_load_arm_exidx(ElfCtx* c, const Rva* sec_rva) {
+    if (c->img->arch != ARCH_ARM32) return;
+    bool found = false;
+    for (u32 i = 1; i < c->shnum; ++i) {
+        const ElfSh& s = c->sh[i];
+        if (s.type != SHT_ARM_EXIDX && strcmp(elf_sec_name(c, i), ".ARM.exidx")) continue;
+        if (s.type == SHT_NOBITS || !s.size) continue;
+        const Rva r = sec_rva ? sec_rva[i] : image_rva(c->img, s.addr);
+        if (r != RVA_NONE) {
+            parse_arm_exidx_range(c, r, s.size);
+            found = true;
+        }
+    }
+    if (found || sec_rva) return;
+    for (u32 i = 0; i < c->phnum; ++i) {
+        const ElfPh& p = c->ph[i];
+        if (p.type != PT_ARM_EXIDX || !p.memsz) continue;
+        const Rva r = image_rva(c->img, p.vaddr);
+        if (r != RVA_NONE) parse_arm_exidx_range(c, r, p.memsz);
+    }
+}
 
 // FDE starts through the shared CFI parser (fmt/ld_cfi.cpp -> dbg/dwarf/cfi.cpp).
 void elf_eh_frame_starts(ElfCtx* c, Rva start, u64 size) {
+    const u32 before = c->starts.count;
     ld_eh_frame_starts(c->img, start, size, &c->starts);
+    if (c->img->arch == ARCH_ARM32) {
+        for (u32 i = before; i < c->starts.count; ++i)
+            c->starts.data[i] &= ~1u;
+    }
 }
 
 // eh_frame_ptr of .eh_frame_hdr: absptr / udata4 / sdata4 / udata8, absolute or pc-relative (all linkers use 0x1B).
@@ -422,16 +564,85 @@ static int cmp_import(const void* a, const void* b) {
     return x->iat < y->iat ? -1 : x->iat > y->iat;
 }
 
+static int cmp_isa_range(const void* a, const void* b) {
+    const IsaRange* x = (const IsaRange*)a;
+    const IsaRange* y = (const IsaRange*)b;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    return x->size > y->size ? -1 : x->size < y->size;
+}
+
+static int cmp_data_range(const void* a, const void* b) {
+    const DataRange* x = (const DataRange*)a;
+    const DataRange* y = (const DataRange*)b;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    return x->size > y->size ? -1 : x->size < y->size;
+}
+
+static void finalize_isa_ranges(ElfCtx* c) {
+    // Only use thumb_hints for ranges not already covered by explicit ARM mapping symbols.
+    if (c->thumb_hints.count && !c->isa_ranges.count) {
+        for (u32 i = 0; i < c->thumb_hints.count; ++i) vec_push(&c->isa_ranges, c->thumb_hints.data[i]);
+    }
+    if (!c->isa_ranges.count) return;
+    if (c->isa_ranges.count > 1) qsort(c->isa_ranges.data, c->isa_ranges.count, sizeof(IsaRange), cmp_isa_range);
+    u32 out = 0;
+    for (u32 i = 0; i < c->isa_ranges.count; ++i) {
+        IsaRange cur = c->isa_ranges.data[i];
+        if (!cur.size) continue;
+        if (out) {
+            IsaRange& prev = c->isa_ranges.data[out - 1];
+            const u64 prev_end = (u64)prev.rva + prev.size;
+            const u64 cur_end = (u64)cur.rva + cur.size;
+            if (cur_end <= prev_end) continue;
+            if (cur.rva < prev_end) {
+                cur.size = (u32)(cur_end - prev_end);
+                cur.rva = (Rva)prev_end;
+            }
+            if (cur.rva == prev_end && cur.isa == prev.isa) {
+                prev.size = (u32)(cur_end - prev.rva);
+                continue;
+            }
+        }
+        c->isa_ranges.data[out++] = cur;
+    }
+    c->isa_ranges.count = out;
+}
+
+static void finalize_data_ranges(ElfCtx* c) {
+    if (!c->data_ranges.count) return;
+    if (c->data_ranges.count > 1) qsort(c->data_ranges.data, c->data_ranges.count, sizeof(DataRange), cmp_data_range);
+    u32 out = 0;
+    for (u32 i = 0; i < c->data_ranges.count; ++i) {
+        const DataRange cur = c->data_ranges.data[i];
+        if (!cur.size) continue;
+        if (out) {
+            DataRange& prev = c->data_ranges.data[out - 1];
+            const u64 prev_end = (u64)prev.rva + prev.size;
+            const u64 cur_end = (u64)cur.rva + cur.size;
+            if (cur.rva <= prev_end) {
+                if (cur_end > prev_end) prev.size = (u32)(cur_end - prev.rva);
+                continue;
+            }
+        }
+        c->data_ranges.data[out++] = cur;
+    }
+    c->data_ranges.count = out;
+}
+
 static void finish(ElfCtx* c) {
     Image* img = c->img;
     c->relocs.count = ld_sort_unique(c->relocs.data, c->relocs.count);
     c->starts.count = ld_sort_unique(c->starts.data, c->starts.count);
     if (c->imports.count > 1) qsort(c->imports.data, c->imports.count, sizeof(Import), cmp_import);
+    finalize_isa_ranges(c);
+    finalize_data_ranges(c);
     img->relocs = copy_vec(c->arena, &c->relocs, &img->reloc_count);
     img->func_starts = copy_vec(c->arena, &c->starts, &img->func_start_count);
     img->imports = copy_vec(c->arena, &c->imports, &img->import_count);
     img->syms = copy_vec(c->arena, &c->syms, &img->sym_count);
     img->exports = copy_vec(c->arena, &c->exports, &img->export_count);
+    img->isa_ranges = copy_vec(c->arena, &c->isa_ranges, &img->isa_range_count);
+    img->data_ranges = copy_vec(c->arena, &c->data_ranges, &img->data_range_count);
 }
 
 static void free_ctx(ElfCtx* c) {
@@ -441,6 +652,9 @@ static void free_ctx(ElfCtx* c) {
     vec_free(&c->syms);
     vec_free(&c->exports);
     vec_free(&c->irelative);
+    vec_free(&c->isa_ranges);
+    vec_free(&c->thumb_hints);
+    vec_free(&c->data_ranges);
 }
 
 bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
@@ -473,10 +687,14 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
     const u16 phentsize = rd_u16(file, hb), shentsize = rd_u16(file, hb + 4);
     u32 phnum = rd_u16(file, hb + 2), shnum = rd_u16(file, hb + 6), shstrndx = rd_u16(file, hb + 8);
 
-    if (c.machine == EM_X86_64) img->arch = ARCH_X64;
-    else if (c.machine == EM_386) img->arch = ARCH_X86;
-    else { snprintf(err, err_cap, "unsupported ELF machine %u (only x86 / x86-64)", c.machine); return false; }
+    if (c.machine == EM_X86_64) { img->arch = ARCH_X64; img->abi = ABI_SYSV64; img->isa = ISA_X64; }
+    else if (c.machine == EM_386) { img->arch = ARCH_X86; img->abi = ABI_SYSV32; img->isa = ISA_X86; }
+    else if (c.machine == EM_AARCH64) { img->arch = ARCH_ARM64; img->abi = ABI_AAPCS64; img->isa = ISA_ARM64; }
+    else if (c.machine == EM_ARM) { img->arch = ARCH_ARM32; img->abi = ABI_AAPCS32; img->isa = (entry & 1) ? ISA_THUMB : ISA_ARM32; }
+    else { snprintf(err, err_cap, "unsupported ELF machine %u (only x86 / x86-64 / ARM / AArch64)", c.machine); return false; }
     if (img->arch == ARCH_X64 && !c.is64) img_warn(img, "x32 ABI (ELF32 x86-64): pointers are read as 64-bit");
+    if (img->arch == ARCH_ARM64 && !c.is64) img_warn(img, "ELF32 AArch64 (ILP32): pointers are read as 64-bit");
+    if (img->arch == ARCH_ARM32 && c.is64) img_warn(img, "ELF64 EM_ARM header mismatch");
     c.ptr = c.is64 ? 8 : 4;
     if (c.type == ET_CORE) { snprintf(err, err_cap, "ELF core dumps are not supported"); return false; }
     if (c.type != ET_REL && c.type != ET_EXEC && c.type != ET_DYN) {
@@ -484,7 +702,6 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
         return false;
     }
     img->format = c.type == ET_REL ? FMT_ELF_REL : FMT_ELF;
-    img->abi = img->arch == ARCH_X64 ? ABI_SYSV64 : ABI_SYSV32;
 
     // Section headers (extended counts live in section 0).
     const u32 sh_need = c.is64 ? 64 : 40;
@@ -545,12 +762,15 @@ bool elf_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOpti
             for (u32 i = 0; i < c.phnum; ++i)
                 if (c.ph[i].type == PT_INTERP) c.info->interp = view_str(view_sub(file, c.ph[i].offset, c.ph[i].filesz), 0, 4096);
             if (entry) {
-                img->entry = image_rva(img, entry);
+                bool thumb_entry = false;
+                img->entry = elf_code_rva(&c, entry, &thumb_entry);
+                if (thumb_entry) img->isa = ISA_THUMB;
                 if (img->entry == RVA_NONE) img_warn(img, "entry point 0x%llX outside the image", (unsigned long long)entry);
             }
             elf_load_dynamic(&c);
             elf_load_symtabs(&c);
             load_eh_frame(&c);
+            elf_load_arm_exidx(&c, nullptr);
             elf_find_main(&c);
             c.info->pie = c.type == ET_DYN && (c.info->pie || c.info->interp);
             img->is_dll = c.type == ET_DYN && !c.info->pie;

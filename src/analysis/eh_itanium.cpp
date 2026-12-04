@@ -47,7 +47,7 @@ ItaniumEh* tables(Builder* b) {
     const Image* img = b->img;
     DwarfSections* s = &it->secs;
     s->container = img->macho ? DWC_MACHO : DWC_ELF;
-    s->addr_size = img->arch == ARCH_X64 ? 8 : 4;
+    s->addr_size = arch_is_64(img->arch) ? 8 : 4;
     s->image_base = img->base;
     if (const ElfInfo* e = img->elf) {
         for (u32 i = 0; i < e->section_count; ++i) {

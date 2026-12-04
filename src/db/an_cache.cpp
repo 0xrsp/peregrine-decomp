@@ -25,7 +25,7 @@
 
 // Adding a table or a field to Analysis (or changing a record) must update the rows below: these asserts fail
 // until it is done. Bump CACHE_VERSION when the meaning of a stored field changes without its size changing.
-static_assert(sizeof(Analysis) == 784, "Analysis changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(Analysis) == 800, "Analysis changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Insn) == 16, "Insn changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Block) == 28, "Block changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(Edge) == 12, "Edge changed: update the table rows in db/an_cache.cpp");
@@ -35,6 +35,7 @@ static_assert(sizeof(StrLit) == 12, "StrLit changed: update the table rows in db
 static_assert(sizeof(ObjcSend) == 24, "ObjcSend changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SigHit) == 40, "SigHit changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SegRun) == 12, "SegRun changed: update the table rows in db/an_cache.cpp");
+static_assert(sizeof(IsaRange) == 12, "IsaRange changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(CryptoHit) == 40, "CryptoHit changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(SyscallSite) == 24, "SyscallSite changed: update the table rows in db/an_cache.cpp");
 static_assert(sizeof(OverlapInsn) == 16, "OverlapInsn changed: update the table rows in db/an_cache.cpp");
@@ -58,7 +59,7 @@ static_assert(sizeof(AnalysisStats) == 232, "AnalysisStats changed: update the t
 
 namespace {
 
-constexpr u32 CACHE_VERSION = 7;          // 2: Func.isa (docs/MANAGED.md); 3-6: more run-time imports / libraries; 7: chunked LZ4
+constexpr u32 CACHE_VERSION = 8;          // 2: Func.isa (docs/MANAGED.md); 3-6: more run-time imports / libraries; 7: chunked LZ4; 8: Analysis.isa_runs
 constexpr u32 CACHE_FLAG_LZ4 = 1u << 0;
 constexpr u32 CACHE_LZ4_MIN = (u32)(16 * KiB);
 constexpr u32 CACHE_LZ4_CHUNK = (u32)(1 * MiB);
@@ -122,6 +123,7 @@ const TableRow ROWS[] = {
     ROWS1(29, labels, label_count, MetaLabel, name),
     ROW(30, stats, stats, CNT_INLINE, AnalysisStats),
     ROWS2(31, dynimports, dynimport_count, DynImport, name, lib),
+    ROW(32, isa_runs, isa_run_count, CNT_FIELD, IsaRange),
 };
 
 struct CacheHeader {            // 128 bytes
@@ -319,6 +321,10 @@ bool validate(const Analysis* a, u32 mem) {
             (d.use != RVA_NONE && d.use >= mem) || d.algo >= apihash_algo_count())
             return false;
     }
+    for (u32 i = 0; i < a->isa_run_count; ++i) {
+        const IsaRange& r = a->isa_runs[i];
+        if (r.rva >= mem || r.size > mem - r.rva || r.isa >= ISA_COUNT) return false;
+    }
     return true;
 }
 
@@ -338,6 +344,8 @@ void an_cache_key(const Program* p, const AnalysisOptions* opts, u8 out[32]) {
     k.val(img->arch);
     k.val(img->format);
     k.val(img->abi);
+    k.val(img->isa);
+    k.add(img->isa_ranges, (u64)img->isa_range_count * sizeof(IsaRange));
     k.add(img->segs, (u64)img->seg_count * sizeof(Segment));
     k.add(img->relocs, (u64)img->reloc_count * sizeof(Rva));
     k.add(img->rtfuncs, (u64)img->rtfunc_count * sizeof(RtFunc));

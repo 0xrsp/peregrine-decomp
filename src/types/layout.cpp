@@ -12,7 +12,7 @@
 void types_builtin_layout(Abi abi, u32 b, u32* size, u32* align) {
     const bool msvc = tt_is_msvc(abi);
     const bool p64 = types_pointer_size(abi) == 8;
-    const bool darwin = abi == ABI_DARWIN32 || abi == ABI_DARWIN64;
+    const bool darwin = tt_is_darwin(abi);
     u32 s = 0, a = 0;
     switch (b) {
     case T_VOID: s = 0; a = 1; break;
@@ -20,11 +20,11 @@ void types_builtin_layout(Abi abi, u32 b, u32* size, u32* align) {
     case T_SHORT: case T_USHORT: case T_CHAR16: case T_FLOAT16: case T_BF16: s = 2; break;
     case T_INT: case T_UINT: case T_CHAR32: case T_FLOAT: s = 4; break;
     case T_LONG: case T_ULONG: s = msvc || !p64 ? 4 : 8; break;
-    case T_LLONG: case T_ULLONG: case T_DOUBLE: s = 8; a = msvc || p64 ? 8 : 4; break;
+    case T_LLONG: case T_ULLONG: case T_DOUBLE: s = 8; a = msvc || p64 || abi == ABI_AAPCS32 ? 8 : 4; break;
     case T_INT128: case T_UINT128: case T_FLOAT128: s = 16; break;
     case T_WCHAR: s = msvc ? 2 : 4; break;
     case T_LDOUBLE:
-        if (msvc) s = 8;
+        if (msvc || abi == ABI_DARWIN_ARM64 || abi == ABI_DARWIN_ARM32 || abi == ABI_AAPCS32) s = 8;
         else if (p64 || darwin) s = 16;
         else { s = 12; a = 4; }
         break;

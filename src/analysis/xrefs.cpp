@@ -3,6 +3,7 @@
 // data: vtables, function pointer tables, pointer-to-string tables).
 #include "analysis/aot.h"
 #include "analysis/internal.h"
+#include "arch/arch.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/sort.h"
@@ -14,6 +15,14 @@ static u8 code_xref_kind(const Image* img, const Insn& in) {
         case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: return XREF_JUMP;
         case FLOW_JMP_TABLE: return XREF_READ;       // reads the table; the cases are added separately
         default: break;
+    }
+    if (!arch_is_x86(img->arch)) {
+        const u32 avail = img->mem_size - in.rva < 4 ? img->mem_size - in.rva : 4;
+        switch (arch_mem_access(image_isa_at(img, in.rva), img->mem + in.rva, avail)) {
+            case MEM_WRITE: return XREF_WRITE;
+            case MEM_OFFSET: return XREF_OFFSET;
+            default: return XREF_READ;
+        }
     }
     // Fast-path common mnemonics directly from Insn.mnemonic / opcode bytes instead of re-decoding with Zydis.
     switch ((ZydisMnemonic)in.mnemonic) {

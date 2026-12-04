@@ -65,7 +65,7 @@ static void read_tables(const wchar_t* path) {
     char err[256];
     if (p && a && program_open(p, path, err, sizeof(err), &opts)) {
         if (analysis_run(p, a, nullptr)) {
-            const u32 ps = p->img.arch == ARCH_X64 ? 8 : 4;
+            const u32 ps = image_ptr_size(&p->img);
             for (u32 i = 0; i < a->dynimport_count; ++i) {
                 const DynImport& t = a->dynimports[i];
                 if (t.kind != DI_TABLE || t.use == RVA_NONE) continue;

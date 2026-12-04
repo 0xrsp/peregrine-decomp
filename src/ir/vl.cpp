@@ -57,7 +57,7 @@ bool vl_lift(PirFunc* f, Decompiler* dc, u32 func) {
     f->dc = dc;
     f->func = func;
     f->arch = a->prog->img.arch;
-    f->ptr = a->prog->img.arch == ARCH_X64 ? 8 : 4;
+    f->ptr = arch_is_64(a->prog->img.arch) ? 8 : 4;
     f->cc = vl_cc(f->ptr);
     if (!row) {
         pir_warn(f, "no lifter for this bytecode");
@@ -75,7 +75,7 @@ bool vl_proto_first(const Analysis* a, Rva target) {
     u8 isa = img->vm->isa;
     const u32 fn = an_func_at(a, target);
     if (fn != NONE) isa = a->funcs[fn].isa;
-    const VlLifterDesc* row = isa_is_x86(isa) ? nullptr : vl_lifter(isa);
+    const VlLifterDesc* row = isa_is_native(isa) ? nullptr : vl_lifter(isa);
     return row && row->proto_first;
 }
 
@@ -85,7 +85,7 @@ bool vl_proto(const Analysis* a, Rva target, DecompProto* out) {
     u8 isa = img->vm->isa;
     const u32 fn = an_func_at(a, target);
     if (fn != NONE) isa = a->funcs[fn].isa;
-    if (isa_is_x86(isa)) return false;
+    if (isa_is_native(isa)) return false;
     const VlLifterDesc* row = vl_lifter(isa);
     return row && row->proto && row->proto(a, target, out);
 }
@@ -93,7 +93,7 @@ bool vl_proto(const Analysis* a, Rva target, DecompProto* out) {
 bool vl_call_proto(const PirFunc* f, Rva insn, DecompProto* out) {
     if (!f || !f->an || f->func >= f->an->func_count || insn == RVA_NONE) return false;
     const u8 isa = f->an->funcs[f->func].isa;
-    if (isa_is_x86(isa)) return false;
+    if (isa_is_native(isa)) return false;
     const VlLifterDesc* row = vl_lifter(isa);
     return row && row->call_proto && row->call_proto(f, insn, out);
 }

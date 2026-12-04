@@ -49,7 +49,7 @@ static int cmp_send(const void* x, const void* y) {
 bool objc_resolve_sends(Analysis* a) {
     const Image* img = &a->prog->img;
     const MachoInfo* mi = img->macho;
-    if (!mi || (!mi->objc_ref_count && !mi->objc_msgsend_count)) return true;
+    if (!arch_is_x86(img->arch) || !mi || (!mi->objc_ref_count && !mi->objc_msgsend_count)) return true;
     const bool x64 = img->arch == ARCH_X64;
     const u16 caller_saved = x64 ? (u16)(0x0F07 | 0xC0) : (u16)0x0007;   // rax rcx rdx rsi rdi r8-r11 / eax ecx edx
     Vec<ObjcSend> out = {};

@@ -162,6 +162,7 @@ struct Analysis {
     ObjcSend* objc_sends; u32 objc_send_count;   // objc_msgSend sites with a known selector (objc.h), by call
     SigHit* sig_hits; u32 sig_hit_count;         // library signature matches (sig/sig.h), sorted by rva
     SegRun* seg_runs; u32 seg_run_count;         // x86-16 only, sorted by start
+    IsaRange* isa_runs; u32 isa_run_count;       // ARM32/Thumb interworking & ARM64EC runs discovered, sorted by rva
     CryptoHit* crypto; u32 crypto_count;         // crypto tables / constants (crypto.h), sorted by rva
     SyscallSite* syscalls; u32 syscall_count;    // system call sites with their numbers / names (lowlevel.h), sorted
     OverlapInsn* overlaps; u32 overlap_count;    // instructions of overlapping streams (lowlevel.h), sorted by rva
@@ -237,7 +238,9 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
 bool vm_analyze(Analysis* a);
 bool vm_empty_tables(Analysis* a);      // empty (non-null) tables for an image without x86 code
 // Is the instruction at rva bytecode (not x86)?
-inline bool an_is_vm_code(const Analysis* a, Rva rva) { return !isa_is_x86(image_isa_at(&a->prog->img, rva)); }
+inline bool an_is_vm_code(const Analysis* a, Rva rva) { return !isa_is_native(image_isa_at(&a->prog->img, rva)); }
+// Effective ISA at `rva`: checks a->isa_runs first, then falls back to image_isa_at(&a->prog->img, rva).
+u8 an_isa_at(const Analysis* a, Rva rva);
 void analysis_free(Analysis* a);
 
 // ---- queries (binary searches over the sorted tables) ----

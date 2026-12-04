@@ -37,8 +37,14 @@ struct DbTypes {
 static Abi program_abi(const Program* p) {
     if (!p) return ABI_WIN64;
     const Image& img = p->img;
-    if (img.format == FMT_TE || (img.format == FMT_PE && img.subsystem >= 10 && img.subsystem <= 13)) return ABI_UEFI;
+    if (img.format == FMT_TE || (img.format == FMT_PE && img.subsystem >= 10 && img.subsystem <= 13)) {
+        if (img.arch == ARCH_ARM64) return ABI_UEFI_ARM64;
+        if (img.arch == ARCH_ARM32) return ABI_UEFI_ARM32;
+        return ABI_UEFI;
+    }
     if (img.abi != ABI_NONE) return img.abi;
+    if (img.arch == ARCH_ARM64) return ABI_WIN64_ARM64;
+    if (img.arch == ARCH_ARM32) return ABI_WIN32_ARM;
     return img.arch == ARCH_X86 ? ABI_WIN32 : ABI_WIN64;
 }
 

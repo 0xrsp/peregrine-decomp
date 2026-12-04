@@ -14,6 +14,8 @@ static constexpr u32 MAX_SYMS = 1u << 24;
 static constexpr u32 MAX_UNWIND = 1u << 20;
 static constexpr u64 MAX_SPAN = 0xFFFFF000ull;      // Rva is u32: the mapped span must fit in 4 GiB
 static constexpr u32 MAX_FAT_ARCHS = 64;
+enum : u32 { CPU_TYPE_ARM = 12, CPU_TYPE_ARM64 = 0x0100000C };
+static constexpr u16 N_ARM_THUMB_DEF = 0x0008;
 
 enum : u32 {
     LC_SEGMENT = 0x1, LC_SYMTAB = 0x2, LC_THREAD = 0x4, LC_UNIXTHREAD = 0x5, LC_DYSYMTAB = 0xB, LC_LOAD_DYLIB = 0xC,
@@ -342,7 +344,7 @@ static void parse_segment(MachoLoader* L, CmdTables* t, u32 off, u32 cmdsize, bo
     vec_push(&t->segs, sg);
 }
 
-// x86 thread state in LC_UNIXTHREAD: rip (x86_THREAD_STATE64) / eip (x86_THREAD_STATE32).
+// Thread state in LC_UNIXTHREAD: rip/eip (x86), pc at word 64 / offset 256 (ARM64), pc at word 15 / offset 60 (ARM32).
 static void parse_thread(MachoLoader* L, u64 off, u32 cmdsize) {
     u64 at = 8;
     while (at + 8 <= cmdsize) {
@@ -351,12 +353,26 @@ static void parse_thread(MachoLoader* L, u64 off, u32 cmdsize) {
         u64 state = at + 8;
         if (count > (cmdsize - state) / 4) break;
         const u64 end = state + (u64)count * 4;
-        if (flavor == 7 && count >= 2) {                // x86_THREAD_STATE: { flavor, count } header + state
-            flavor = rd32(L->d + off + state);
-            state += 8;
+        if (L->img->arch == ARCH_ARM64) {
+            if (flavor == 6 && end >= state + 264) {     // ARM_THREAD_STATE64: pc at offset 256 (word 64)
+                L->thread_pc = rd64(L->d + off + state + 256);
+                L->has_thread = true;
+            }
+        } else if (L->img->arch == ARCH_ARM32) {
+            if (flavor == 1 && end >= state + 16 * 4) {  // ARM_THREAD_STATE: pc at offset 60 (word 15)
+                u64 pc = rd32(L->d + off + state + 15 * 4);
+                if (end >= state + 17 * 4 && (rd32(L->d + off + state + 16 * 4) & 0x20u)) pc |= 1u;  // CPSR.T
+                L->thread_pc = pc;
+                L->has_thread = true;
+            }
+        } else {
+            if (flavor == 7 && count >= 2) {             // x86_THREAD_STATE: { flavor, count } header + state
+                flavor = rd32(L->d + off + state);
+                state += 8;
+            }
+            if (flavor == 4 && end >= state + 17 * 8) { L->thread_pc = rd64(L->d + off + state + 16 * 8); L->has_thread = true; }
+            if (flavor == 1 && end >= state + 11 * 4) { L->thread_pc = rd32(L->d + off + state + 10 * 4); L->has_thread = true; }
         }
-        if (flavor == 4 && end >= state + 17 * 8) { L->thread_pc = rd64(L->d + off + state + 16 * 8); L->has_thread = true; }
-        if (flavor == 1 && end >= state + 11 * 4) { L->thread_pc = rd32(L->d + off + state + 10 * 4); L->has_thread = true; }
         at = end;
     }
 }
@@ -620,9 +636,27 @@ static bool temp_label(const char* n) {
            !strncmp(n, "_OBJC_CLASSLIST_SUP_REFS_", 25);
 }
 
-static void read_symbols(MachoLoader* L) {
+namespace {
+struct ArmSymMark {
+    u32 sect;
+    Rva rva;
+    u8 thumb;
+};
+}  // namespace
+
+static int cmp_arm_sym_mark(const void* a, const void* b) {
+    const ArmSymMark* x = (const ArmSymMark*)a;
+    const ArmSymMark* y = (const ArmSymMark*)b;
+    if (x->sect != y->sect) return x->sect < y->sect ? -1 : 1;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    return (int)y->thumb - (int)x->thumb;
+}
+
+static void read_symbols(MachoLoader* L, Vec<IsaRange>* isa_ranges) {
     MachoInfo* mi = L->mi;
     const bool obj = mi->filetype == MH_OBJECT;
+    const bool arm32 = L->img->arch == ARCH_ARM32;
+    Vec<ArmSymMark> marks = {};
     for (u32 i = 0; i < L->nsyms; ++i) {
         NList n;
         nlist_at(L, i, &n);
@@ -635,14 +669,40 @@ static void read_symbols(MachoLoader* L) {
             continue;
         }
         if (t != N_SECT || temp_label(name)) continue;
-        const Rva rva = va_rva(L, n.value);
+        const bool thumb = arm32 && (((n.desc & N_ARM_THUMB_DEF) != 0) || ((n.value & 1) != 0));
+        const Rva rva = va_rva(L, arm32 ? (n.value & ~1ull) : n.value);
         if (rva == RVA_NONE) continue;
         u8 kind = ISYM_DATA;
         if (n.sect >= 1 && n.sect <= mi->sect_count) {
             const MachoSection* sc = &mi->sects[n.sect - 1];
-            if (sc->rva != RVA_NONE && rva >= sc->rva && rva - sc->rva < sc->size && sect_is_code(sc)) kind = ISYM_FUNC;
+            if (sc->rva != RVA_NONE && rva >= sc->rva && rva - sc->rva < sc->size && sect_is_code(sc)) {
+                kind = ISYM_FUNC;
+                if (arm32) vec_push(&marks, ArmSymMark{ (u32)(n.sect - 1), rva, (u8)thumb });
+            }
         }
         add_sym(L, rva, name, kind, (n.type & N_EXT) != 0, true);
+    }
+    if (marks.count) {
+        if (marks.count > 1) qsort(marks.data, marks.count, sizeof(ArmSymMark), cmp_arm_sym_mark);
+        for (u32 i = 0; i < marks.count; ++i) {
+            if (!marks.data[i].thumb) continue;
+            const MachoSection* sc = &mi->sects[marks.data[i].sect];
+            const Rva sec_end = sc->rva + (Rva)sc->size;
+            Rva end = sec_end;
+            for (u32 j = i + 1; j < marks.count && marks.data[j].sect == marks.data[i].sect; ++j) {
+                if (marks.data[j].rva > marks.data[i].rva) { end = marks.data[j].rva; break; }
+            }
+            if (end <= marks.data[i].rva) continue;
+            if (isa_ranges->count) {
+                IsaRange& prev = isa_ranges->data[isa_ranges->count - 1];
+                if (prev.rva + prev.size == marks.data[i].rva && prev.isa == ISA_THUMB) {
+                    prev.size = end - prev.rva;
+                    continue;
+                }
+            }
+            vec_push(isa_ranges, IsaRange{ marks.data[i].rva, end - marks.data[i].rva, ISA_THUMB });
+        }
+        vec_free(&marks);
     }
 }
 
@@ -709,7 +769,7 @@ static void export_one(void* ctx, const char* name, u64 flags, u64 v, const char
         e.rva = RVA_NONE;
         vec_push(&L->exports, e);
     } else {
-        e.rva = hdr_rva(L, v);
+        e.rva = hdr_rva(L, L->img->arch == ARCH_ARM32 ? (v & ~1ull) : v);
         if ((flags & 3) != 2 && e.rva != RVA_NONE) vec_push(&L->exports, e);       // skip absolute symbols
     }
 }
@@ -731,7 +791,7 @@ static void function_starts(MachoLoader* L) {
         const u64 delta = read_uleb(&p, end, &ok);
         if (!ok || !delta) break;
         addr += delta;
-        const Rva r = hdr_rva(L, addr);
+        const Rva r = hdr_rva(L, L->img->arch == ARCH_ARM32 ? (addr & ~1ull) : addr);
         if (r == RVA_NONE) { mwarn(L->img, "function start outside the image"); break; }
         vec_push(&L->starts, r);
     }
@@ -798,43 +858,50 @@ static void data_in_code(MachoLoader* L, Vec<MachoDataInCode>* dice, Vec<DataRan
 
 static void initializers(MachoLoader* L) {
     const MachoInfo* mi = L->mi;
+    const bool arm32 = L->img->arch == ARCH_ARM32;
     for (u32 i = 0; i < mi->sect_count; ++i) {
         const MachoSection* s = &mi->sects[i];
         if (s->rva == RVA_NONE || !in_mem(L->img, s->rva, s->size)) continue;
         const u32 t = s->flags & S_TYPE_MASK;
         if (t == S_MOD_INIT_FUNC_POINTERS || t == S_MOD_TERM_FUNC_POINTERS) {
             for (u64 k = 0; k + L->ptr <= s->size; k += L->ptr) {
-                const Rva r = va_rva(L, mem_ptr(L, s->rva + (Rva)k));
+                const u64 v = mem_ptr(L, s->rva + (Rva)k);
+                const Rva r = va_rva(L, arm32 ? (v & ~1ull) : v);
                 if (r != RVA_NONE) vec_push(&L->starts, r);
             }
         } else if (t == S_INIT_FUNC_OFFSETS) {
             for (u64 k = 0; k + 4 <= s->size; k += 4) {
-                const Rva r = hdr_rva(L, rd32(L->img->mem + s->rva + k));
+                const u32 off = rd32(L->img->mem + s->rva + k);
+                const Rva r = hdr_rva(L, arm32 ? (off & ~1u) : off);
                 if (r != RVA_NONE) vec_push(&L->starts, r);
             }
         }
     }
     if (L->has_routine) {
-        const Rva r = va_rva(L, L->init_routine);
+        const Rva r = va_rva(L, arm32 ? (L->init_routine & ~1ull) : L->init_routine);
         if (r != RVA_NONE) vec_push(&L->starts, r);
     }
 }
 
 static void entry_point(MachoLoader* L) {
     Image* img = L->img;
+    const bool arm32 = img->arch == ARCH_ARM32;
     img->entry = RVA_NONE;
     if (L->has_main) {
         const MachoInfo* mi = L->mi;
+        const u64 eoff = arm32 ? (L->entry_off & ~1ull) : L->entry_off;
+        if (arm32 && (L->entry_off & 1)) img->isa = ISA_THUMB;
         for (u32 i = 0; i < mi->seg_count; ++i) {
             const MachoSegment* s = &mi->segs[i];
-            if (s->mapped && L->entry_off >= s->fileoff && L->entry_off - s->fileoff < s->filesize) {
-                img->entry = va_rva(L, s->vmaddr + (L->entry_off - s->fileoff));
+            if (s->mapped && eoff >= s->fileoff && eoff - s->fileoff < s->filesize) {
+                img->entry = va_rva(L, s->vmaddr + (eoff - s->fileoff));
                 break;
             }
         }
         if (img->entry == RVA_NONE) mwarn(img, "LC_MAIN entry outside the mapped segments");
     } else if (L->has_thread) {
-        img->entry = va_rva(L, L->thread_pc);
+        if (arm32 && (L->thread_pc & 1)) img->isa = ISA_THUMB;
+        img->entry = va_rva(L, arm32 ? (L->thread_pc & ~1ull) : L->thread_pc);
         if (img->entry == RVA_NONE) mwarn(img, "LC_UNIXTHREAD entry outside the image");
     }
 }
@@ -928,10 +995,14 @@ static bool same_arch(const char* want, const char* have) {
     if (!strcmp(have, "x86_64") || !strcmp(have, "x86_64h"))
         return !strcmp(want, "x86-64") || !strcmp(want, "x64") || !strcmp(want, "amd64") || !strcmp(want, "x86_64");
     if (!strcmp(have, "i386")) return !strcmp(want, "x86") || !strcmp(want, "i686");
+    if (!strcmp(have, "arm64")) return !strcmp(want, "aarch64");
+    if (!strcmp(have, "arm64e")) return !strcmp(want, "arm64") || !strcmp(want, "aarch64");
+    if (!strcmp(have, "arm"))
+        return !strcmp(want, "armv7") || !strcmp(want, "armv7s") || !strcmp(want, "armv7k") || !strcmp(want, "arm32");
     return false;
 }
 
-// Chooses the slice of a fat file: LoadOptions.member names it, else x86-64 before i386.
+// Chooses the slice of a fat file: LoadOptions.member names it, else x86_64 -> arm64 -> arm -> i386 -> slice 0.
 static bool pick_slice(const u8* data, u64 size, const LoadOptions* opts, u64* off, u64* len, char* err, u32 err_cap) {
     MachoSlice sl[MAX_FAT_ARCHS];
     const u32 n = macho_list_slices(data, size, sl, MAX_FAT_ARCHS);
@@ -939,12 +1010,15 @@ static bool pick_slice(const u8* data, u64 size, const LoadOptions* opts, u64* o
     i32 pick = -1;
     if (opts && opts->member && opts->member[0]) {
         for (u32 i = 0; i < n && pick < 0; ++i)
+            if (!strcmp(opts->member, sl[i].name)) pick = (i32)i;
+        for (u32 i = 0; i < n && pick < 0; ++i)
             if (same_arch(opts->member, sl[i].name)) pick = (i32)i;
     } else {
-        for (u32 i = 0; i < n && pick < 0; ++i)
-            if (sl[i].cputype == CPU_TYPE_X86_64) pick = (i32)i;
-        for (u32 i = 0; i < n && pick < 0; ++i)
-            if (sl[i].cputype == CPU_TYPE_X86) pick = (i32)i;
+        static const u32 pref[] = { CPU_TYPE_X86_64, CPU_TYPE_ARM64, CPU_TYPE_ARM, CPU_TYPE_X86 };
+        for (u32 p = 0; p < ARRAY_COUNT(pref) && pick < 0; ++p)
+            for (u32 i = 0; i < n && pick < 0; ++i)
+                if (sl[i].cputype == pref[p]) pick = (i32)i;
+        if (pick < 0) pick = 0;
     }
     if (pick < 0) {
         char have[256] = "";
@@ -952,8 +1026,7 @@ static bool pick_slice(const u8* data, u64 size, const LoadOptions* opts, u64* o
             const size_t l = strlen(have);
             snprintf(have + l, sizeof(have) - l, "%s%s", i ? ", " : "", sl[i].name);
         }
-        if (opts && opts->member && opts->member[0]) snprintf(err, err_cap, "no %s slice in the fat file (has %s)", opts->member, have);
-        else snprintf(err, err_cap, "no x86 slice in the fat file (has %s)", have);
+        snprintf(err, err_cap, "no %s slice in the fat file (has %s)", opts->member, have);
         return false;
     }
     *off = sl[pick].offset;
@@ -989,8 +1062,8 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     if (magic == 0xCEFAEDFE || magic == 0xCFFAEDFE) snprintf(err, err_cap, "big-endian Mach-O (PowerPC) is not supported");
     else if (magic != 0xFEEDFACE && magic != 0xFEEDFACF) snprintf(err, err_cap, "not a Mach-O file");
     else if (len - hdr < hdr_size) snprintf(err, err_cap, "truncated Mach-O header");
-    else if (cputype != CPU_TYPE_X86 && cputype != CPU_TYPE_X86_64)
-        snprintf(err, err_cap, "Mach-O for %s is not supported (x86 / x86-64 only)", macho_cpu_name(cputype, rd32(d + 8)));
+    else if (cputype != CPU_TYPE_X86 && cputype != CPU_TYPE_X86_64 && cputype != CPU_TYPE_ARM && cputype != CPU_TYPE_ARM64)
+        snprintf(err, err_cap, "Mach-O for %s is not supported (x86 / x86-64 / ARM / ARM64 only)", macho_cpu_name(cputype, rd32(d + 8)));
     MachoInfo* mi = err[0] ? nullptr : arena_push_array<MachoInfo>(arena, 1);
     if (!mi) {
         if (!err[0]) snprintf(err, err_cap, "out of memory");
@@ -1007,10 +1080,12 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     mi->header_offset = hdr;
     mi->cache_image = cache_path;
     mi->eh_frame = RVA_NONE;
-    img->arch = cputype == CPU_TYPE_X86_64 ? ARCH_X64 : ARCH_X86;
-    if (is64 != (img->arch == ARCH_X64)) mwarn(img, "header size doesn't match the CPU type");
+    if (cputype == CPU_TYPE_X86_64) { img->arch = ARCH_X64; img->abi = ABI_DARWIN64; img->isa = ISA_X64; }
+    else if (cputype == CPU_TYPE_X86) { img->arch = ARCH_X86; img->abi = ABI_DARWIN32; img->isa = ISA_X86; }
+    else if (cputype == CPU_TYPE_ARM64) { img->arch = ARCH_ARM64; img->abi = ABI_DARWIN_ARM64; img->isa = ISA_ARM64; }
+    else { img->arch = ARCH_ARM32; img->abi = ABI_DARWIN_ARM32; img->isa = ISA_ARM32; }
+    if (is64 != arch_is_64(img->arch)) mwarn(img, "header size doesn't match the CPU type");
     img->format = mi->filetype == MH_OBJECT ? FMT_MACHO_OBJ : FMT_MACHO;
-    img->abi = img->arch == ARCH_X64 ? ABI_DARWIN64 : ABI_DARWIN32;
     img->is_dll = mi->filetype == MH_DYLIB || mi->filetype == MH_BUNDLE || mi->filetype == MH_KEXT_BUNDLE ||
                   mi->filetype == MH_DYLIB_STUB;
 
@@ -1022,7 +1097,7 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     L.size = len;
     L.hdr_off = hdr;
     L.in_cache = cache_path != nullptr;
-    L.is64 = img->arch == ARCH_X64;
+    L.is64 = arch_is_64(img->arch);
     L.ptr = L.is64 ? 8 : 4;
     CmdTables t = {};
     parse_commands(&L, &t, hdr_size, rd32(d + 16), rd32(d + 20));
@@ -1053,7 +1128,11 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
             if (L.sym_slot[i] != RVA_NONE) L.sym_slot[i] = L.extra_rva + L.sym_slot[i] * L.ptr;
     build_segments(&L, off);
 
-    read_symbols(&L);
+    Vec<IsaRange> isa_ranges = {};
+    read_symbols(&L, &isa_ranges);
+    img->isa_ranges = to_arena(arena, isa_ranges);
+    img->isa_range_count = img->isa_ranges ? isa_ranges.count : 0;
+    vec_free(&isa_ranges);
     if (mi->filetype == MH_OBJECT) {
         macho_object_relocs(&L);
     } else {

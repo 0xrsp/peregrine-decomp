@@ -106,7 +106,7 @@ static u32 scan_upcoming_callees(const DecompPar* p, u32 lo, u32 hi, u32* out, u
                     continue;
                 const u32 g = an_func_at(a, in.target);
                 if (g == NONE || g == f || g >= p->count) continue;
-                if (!isa_is_x86(a->funcs[g].isa) || a->funcs[g].insn_count > IPT_MAX_INSNS) continue;
+                if (!isa_is_native(a->funcs[g].isa) || a->funcs[g].insn_count > IPT_MAX_INSNS) continue;
                 if (decomp_types_is_done(p->main->opt.types, g)) continue;
                 if (dc_observe(&p->spec.memo[(size_t)g * 2])) continue;
                 if (p->spec.infer_claim[(size_t)g * 2].load(std::memory_order_relaxed)) continue;
@@ -247,7 +247,7 @@ DecompPar* decomp_par_start(Decompiler* d, u32 threads) {
     const Analysis* a = d->an;
     if (threads < 2 || d->root || !d->opt.types || !d->sums || a->prog->img.vm || a->func_count < PAR_MIN_FUNCS) return nullptr;
     for (u32 i = 0; i < a->func_count; ++i)
-        if (!isa_is_x86(a->funcs[i].isa)) return nullptr;
+        if (!isa_is_native(a->funcs[i].isa)) return nullptr;
     if (code_cookie_candidates(a) > 1) return nullptr;      // which one counts would depend on the order
     DecompPar* p = (DecompPar*)calloc(1, sizeof(DecompPar));
     if (!p) return nullptr;
@@ -438,7 +438,7 @@ DcCalleeSpec* decomp_speculate_callees(Decompiler* d, u32 func) {
     const Analysis* a = d->an;
     if (!d->opt.types || !d->sums || d->opt.threads < 2 || d->root || d->tr || d->spec || a->prog->img.vm)
         return nullptr;
-    if (func >= a->func_count || !isa_is_x86(a->funcs[func].isa)) return nullptr;
+    if (func >= a->func_count || !isa_is_native(a->funcs[func].isa)) return nullptr;
     if (code_cookie_candidates(a) > 1) return nullptr;
 
     // Collect uncached direct callees (<= IPT_MAX_INSNS) and up to IPT_MAX_CALLERS direct callers.
@@ -446,7 +446,7 @@ DcCalleeSpec* decomp_speculate_callees(Decompiler* d, u32 func) {
     u32 ncands = 0;
     auto add_cand = [&](u32 g) {
         if (ncands >= CALLEE_SPEC_MAX_CANDS || g >= a->func_count || g == func) return;
-        if (!isa_is_x86(a->funcs[g].isa) || a->funcs[g].insn_count > IPT_MAX_INSNS) return;
+        if (!isa_is_native(a->funcs[g].isa) || a->funcs[g].insn_count > IPT_MAX_INSNS) return;
         if (decomp_types_is_done(d->opt.types, g)) return;
         for (u32 k = 0; k < ncands; ++k)
             if (cands[k] == g) return;

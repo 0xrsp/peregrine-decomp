@@ -60,14 +60,17 @@ static const char* import_name(Arena* arena, const ArMember* m) {
 }
 
 static bool set_arch(Image* img, u16 machine, char* err, u32 err_cap) {
-    if (machine == 0x8664) img->arch = ARCH_X64;
-    else if (machine == 0x14C) img->arch = ARCH_X86;
-    else {
-        snprintf(err, err_cap, "unsupported COFF machine 0x%04X (only x86 / x86-64)", machine);
-        return false;
+    switch (machine) {
+        case 0x8664: img->arch = ARCH_X64;   img->isa = ISA_X64;   img->abi = ABI_WIN64;       return true;
+        case 0x014C: img->arch = ARCH_X86;   img->isa = ISA_X86;   img->abi = ABI_WIN32;       return true;
+        case 0xAA64:
+        case 0xA641:
+        case 0xA64E: img->arch = ARCH_ARM64; img->isa = ISA_ARM64; img->abi = ABI_WIN64_ARM64; return true;
+        case 0x01C4: img->arch = ARCH_ARM32; img->isa = ISA_THUMB; img->abi = ABI_WIN32_ARM;   return true;
+        default:
+            snprintf(err, err_cap, "unsupported COFF machine 0x%04X (only x86 / x86-64 / ARM / ARM64)", machine);
+            return false;
     }
-    img->abi = img->arch == ARCH_X64 ? ABI_WIN64 : ABI_WIN32;
-    return true;
 }
 
 bool coff_import_image(Image* img, Arena* arena, const ArMember* imps, u32 count, u16 machine, char* err, u32 err_cap) {
@@ -76,7 +79,7 @@ bool coff_import_image(Image* img, Arena* arena, const ArMember* imps, u32 count
     img->security_cookie = RVA_NONE;
     img->format = FMT_COFF_OBJ;
     if (!set_arch(img, machine, err, err_cap)) return false;
-    const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const u32 ptr = arch_is_64(img->arch) ? 8 : 4;
     img->base = DEFAULT_BASE;
     img->mem_size = ld_align_up(count * ptr, 4096);
     img->mem = (u8*)VirtualAlloc(nullptr, img->mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -217,10 +220,32 @@ static int cmp_rtfunc(const void* a, const void* b) {
     return x->begin < y->begin ? -1 : x->begin > y->begin;
 }
 
+static i64 sign_ext(u64 v, u32 bits) {
+    const u64 m = 1ull << (bits - 1);
+    return (i64)(((v & ((1ull << bits) - 1)) ^ m) - m);
+}
+
+static u16 decode_thumb_mov16(u16 h1, u16 h2) {
+    return (u16)(((h1 & 0x000Fu) << 12) | ((h1 & 0x0400u) << 1) | ((h2 & 0x7000u) >> 4) | (h2 & 0x00FFu));
+}
+
+static void encode_thumb_mov16(u16* h1, u16* h2, u16 imm) {
+    *h1 = (u16)((*h1 & 0xFBF0u) | ((imm >> 12) & 0x000Fu) | ((imm >> 1) & 0x0400u));
+    *h2 = (u16)((*h2 & 0x8F00u) | ((imm << 4) & 0x7000u) | (imm & 0x00FFu));
+}
+
+static u16 decode_arm_mov16(u32 w) {
+    return (u16)(((w >> 4) & 0xF000u) | (w & 0x0FFFu));
+}
+
+static u32 encode_arm_mov16(u32 w, u16 imm) {
+    return (w & 0xFFF0F000u) | (((u32)imm & 0xF000u) << 4) | ((u32)imm & 0x0FFFu);
+}
+
 static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
     Image* img = c->img;
     Vec<ObjFixup> fixups = {};
-    const bool x64 = img->arch == ARCH_X64;
+    const Arch arch = img->arch;
     u32 bad = 0, unsupported = 0, total = 0;
     bool truncated = false;
     for (u32 si = 0; si < c->nsec && !truncated; ++si) {
@@ -235,6 +260,157 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
             if (!r.p) { ++bad; break; }
             const u32 off = rd_u32(r, 0) - s.vaddr, sym = rd_u32(r, 4);
             const u16 type = rd_u16(r, 8);
+            if (type == 0) continue;
+
+            if (arch == ARCH_ARM64) {
+                // SECREL / SECREL_LOW12A / SECREL_HIGH12A / SECREL_LOW12L / TOKEN / SECTION: link-time only.
+                if (type >= 0x08 && type <= 0x0D) {
+                    const u32 width = type == 0x0D ? 2 : 4;
+                    if ((u64)off + width <= s.raw_size && sym < c->nsyms)
+                        vec_push(&fixups, ObjFixup{ s.rva + off, RVA_NONE, (u8)width, 0 });
+                    continue;
+                }
+                u32 width = 4;
+                bool pc = false, ptr_site = false;
+                if (type == 0x0E) { width = 8; ptr_site = true; }                                   // ADDR64
+                else if (type == 0x01 || type == 0x02 || type == 0x06 || type == 0x07) {}           // ADDR32 / ADDR32NB / PAGEOFFSET_12A/L
+                else if (type == 0x03 || type == 0x04 || type == 0x05 ||
+                         type == 0x0F || type == 0x10 || type == 0x11) pc = true;                   // BRANCH26/19/14 / PAGEBASE_REL21 / REL21 / REL32
+                else { ++unsupported; continue; }
+                if ((u64)off + width > s.raw_size || sym >= c->nsyms || !c->sym_mapped[sym]) {
+                    if (sym >= c->nsyms || (u64)off + width > s.raw_size) ++bad;
+                    continue;
+                }
+                const Rva P = s.rva + off;
+                const u64 S = c->sym_va[sym];
+                const u64 p_va = img->base + P;
+                if (type == 0x0E) {
+                    i64 A; memcpy(&A, img->mem + P, 8);
+                    const u64 v = S + (u64)A;
+                    memcpy(img->mem + P, &v, 8);
+                } else if (type == 0x01 || type == 0x02 || type == 0x11) {
+                    i32 A; memcpy(&A, img->mem + P, 4);
+                    u64 v = S + (u64)(i64)A;
+                    if (type == 0x02) v -= img->base;
+                    else if (type == 0x11) v -= p_va + 4;
+                    const u32 v32 = (u32)v;
+                    memcpy(img->mem + P, &v32, 4);
+                } else {
+                    u32 insn; memcpy(&insn, img->mem + P, 4);
+                    if (type == 0x03) {                                                             // BRANCH26: B / BL
+                        const i64 A = sign_ext(insn & 0x03FFFFFFu, 26) * 4;
+                        const i64 disp = (i64)(S + (u64)A - p_va);
+                        insn = (insn & 0xFC000000u) | (u32)(((u64)disp >> 2) & 0x03FFFFFFu);
+                    } else if (type == 0x04) {                                                      // PAGEBASE_REL21: ADRP
+                        const u32 raw21 = ((insn >> 29) & 3u) | (((insn >> 5) & 0x7FFFFu) << 2);
+                        const i64 A = sign_ext(raw21, 21);
+                        const i64 delta = ((i64)((S + (u64)A) & ~0xFFFull) - (i64)(p_va & ~0xFFFull)) >> 12;
+                        const u32 imm21 = (u32)delta & 0x1FFFFFu;
+                        insn = (insn & 0x9F00001Fu) | ((imm21 & 3u) << 29) | (((imm21 >> 2) & 0x7FFFFu) << 5);
+                    } else if (type == 0x05) {                                                      // REL21: ADR
+                        const u32 raw21 = ((insn >> 29) & 3u) | (((insn >> 5) & 0x7FFFFu) << 2);
+                        const i64 A = sign_ext(raw21, 21);
+                        const u32 imm21 = (u32)(S + (u64)A - p_va) & 0x1FFFFFu;
+                        insn = (insn & 0x9F00001Fu) | ((imm21 & 3u) << 29) | (((imm21 >> 2) & 0x7FFFFu) << 5);
+                    } else if (type == 0x06) {                                                      // PAGEOFFSET_12A: ADD imm
+                        const u32 orig = (insn >> 10) & 0xFFFu;
+                        const u32 imm12 = (u32)((S + orig) & 0xFFFu);
+                        insn = (insn & ~(0xFFFu << 10)) | (imm12 << 10);
+                    } else if (type == 0x07) {                                                      // PAGEOFFSET_12L: LDR/STR uimm
+                        u32 scale = insn >> 30;
+                        if ((insn & 0x04800000u) == 0x04800000u && scale == 0) scale = 4;           // 128-bit Q load/store
+                        const u32 orig = ((insn >> 10) & 0xFFFu) << scale;
+                        const u32 imm12 = (u32)(((S + orig) & 0xFFFu) >> scale);
+                        insn = (insn & ~(0xFFFu << 10)) | ((imm12 & 0xFFFu) << 10);
+                    } else if (type == 0x0F) {                                                      // BRANCH19: B.cond / CBZ / CBNZ
+                        const i64 A = sign_ext((insn >> 5) & 0x7FFFFu, 19) * 4;
+                        const i64 disp = (i64)(S + (u64)A - p_va);
+                        insn = (insn & ~(0x7FFFFu << 5)) | ((u32)(((u64)disp >> 2) & 0x7FFFFu) << 5);
+                    } else {                                                                        // BRANCH14: TBZ / TBNZ
+                        const i64 A = sign_ext((insn >> 5) & 0x3FFFu, 14) * 4;
+                        const i64 disp = (i64)(S + (u64)A - p_va);
+                        insn = (insn & ~(0x3FFFu << 5)) | ((u32)(((u64)disp >> 2) & 0x3FFFu) << 5);
+                    }
+                    memcpy(img->mem + P, &insn, 4);
+                }
+                if (ptr_site) vec_push(relocs, P);
+                vec_push(&fixups, ObjFixup{ P, S >= img->base && S - img->base < img->mem_size ? (Rva)(S - img->base) : RVA_NONE,
+                                            (u8)width, (u8)pc });
+                continue;
+            }
+
+            if (arch == ARCH_ARM32) {
+                if (type == 0x05 || type == 0x0E || type == 0x0F) {                                 // TOKEN / SECTION / SECREL
+                    const u32 width = type == 0x0E ? 2 : 4;
+                    if ((u64)off + width <= s.raw_size && sym < c->nsyms)
+                        vec_push(&fixups, ObjFixup{ s.rva + off, RVA_NONE, (u8)width, 0 });
+                    continue;
+                }
+                u32 width = 4;
+                bool pc = false, ptr_site = false;
+                if (type == 0x01) ptr_site = true;                                                  // ADDR32
+                else if (type == 0x02) {}                                                           // ADDR32NB
+                else if (type == 0x10 || type == 0x11) width = 8;                                   // MOV32A / MOV32T
+                else if (type == 0x12 || type == 0x14 || type == 0x15) pc = true;                   // BRANCH20T / BRANCH24T / BLX23T
+                else { ++unsupported; continue; }
+                if ((u64)off + width > s.raw_size || sym >= c->nsyms || !c->sym_mapped[sym]) {
+                    if (sym >= c->nsyms || (u64)off + width > s.raw_size) ++bad;
+                    continue;
+                }
+                const Rva P = s.rva + off;
+                const u64 S = c->sym_va[sym];
+                const u64 p_va = img->base + P;
+                if (type == 0x01 || type == 0x02) {
+                    i32 A; memcpy(&A, img->mem + P, 4);
+                    u64 v = S + (u64)(i64)A;
+                    if (type == 0x02) v -= img->base;
+                    const u32 v32 = (u32)v;
+                    memcpy(img->mem + P, &v32, 4);
+                } else if (type == 0x11) {                                                          // MOV32T: Thumb-2 MOVW+MOVT
+                    u16 hw[4]; memcpy(hw, img->mem + P, 8);
+                    const u32 orig = (u32)decode_thumb_mov16(hw[0], hw[1]) | ((u32)decode_thumb_mov16(hw[2], hw[3]) << 16);
+                    const u32 val = (u32)(S + orig);
+                    encode_thumb_mov16(&hw[0], &hw[1], (u16)(val & 0xFFFFu));
+                    encode_thumb_mov16(&hw[2], &hw[3], (u16)(val >> 16));
+                    memcpy(img->mem + P, hw, 8);
+                } else if (type == 0x10) {                                                          // MOV32A: ARM MOVW+MOVT
+                    u32 w[2]; memcpy(w, img->mem + P, 8);
+                    const u32 orig = (u32)decode_arm_mov16(w[0]) | ((u32)decode_arm_mov16(w[1]) << 16);
+                    const u32 val = (u32)(S + orig);
+                    w[0] = encode_arm_mov16(w[0], (u16)(val & 0xFFFFu));
+                    w[1] = encode_arm_mov16(w[1], (u16)(val >> 16));
+                    memcpy(img->mem + P, w, 8);
+                } else if (type == 0x12) {                                                          // BRANCH20T: Thumb-2 B<cc>.W
+                    u16 hw[2]; memcpy(hw, img->mem + P, 4);
+                    const u32 sb = (hw[0] >> 10) & 1u, j1 = (hw[1] >> 13) & 1u, j2 = (hw[1] >> 11) & 1u;
+                    const u32 raw21 = (sb << 20) | (j2 << 19) | (j1 << 18) | ((u32)(hw[0] & 0x3Fu) << 12) | ((u32)(hw[1] & 0x7FFu) << 1);
+                    const i64 A = sign_ext(raw21, 21);
+                    const u32 disp = (u32)(S + (u64)A - (p_va + 4));
+                    hw[0] = (u16)((hw[0] & 0xFBC0u) | (((disp >> 20) & 1u) << 10) | ((disp >> 12) & 0x3Fu));
+                    hw[1] = (u16)((hw[1] & 0xD000u) | (((disp >> 18) & 1u) << 13) | (((disp >> 19) & 1u) << 11) | ((disp >> 1) & 0x7FFu));
+                    memcpy(img->mem + P, hw, 4);
+                } else {                                                                            // BRANCH24T (0x14) / BLX23T (0x15)
+                    u16 hw[2]; memcpy(hw, img->mem + P, 4);
+                    const u32 sb = (hw[0] >> 10) & 1u, j1 = (hw[1] >> 13) & 1u, j2 = (hw[1] >> 11) & 1u;
+                    const u32 i1 = (~(j1 ^ sb)) & 1u, i2 = (~(j2 ^ sb)) & 1u;
+                    const u32 raw25 = (sb << 24) | (i1 << 23) | (i2 << 22) | ((u32)(hw[0] & 0x3FFu) << 12) | ((u32)(hw[1] & 0x7FFu) << 1);
+                    const i64 A = sign_ext(raw25, 25);
+                    const u64 pc_base = type == 0x15 ? ((p_va + 4) & ~3ull) : (p_va + 4);
+                    const u32 disp = (u32)(S + (u64)A - pc_base);
+                    const u32 ns = (disp >> 24) & 1u, ni1 = (disp >> 23) & 1u, ni2 = (disp >> 22) & 1u;
+                    const u32 nj1 = (~(ni1 ^ ns)) & 1u, nj2 = (~(ni2 ^ ns)) & 1u;
+                    const u32 imm11 = type == 0x15 ? ((disp >> 1) & 0x7FEu) : ((disp >> 1) & 0x7FFu);
+                    hw[0] = (u16)((hw[0] & 0xF800u) | (ns << 10) | ((disp >> 12) & 0x3FFu));
+                    hw[1] = (u16)((hw[1] & 0xD000u) | (nj1 << 13) | (nj2 << 11) | imm11);
+                    memcpy(img->mem + P, hw, 4);
+                }
+                if (ptr_site) vec_push(relocs, P);
+                vec_push(&fixups, ObjFixup{ P, S >= img->base && S - img->base < img->mem_size ? (Rva)(S - img->base) : RVA_NONE,
+                                            (u8)width, (u8)pc });
+                continue;
+            }
+
+            // x86 / x64
             u32 width = 4;
             u64 add = 0;                    // subtracted P-relative bias (REL32_x: P + 4 + x)
             bool pc = false, rva = false, ptr_site = false;
@@ -247,15 +423,13 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
                     vec_push(&fixups, ObjFixup{ s.rva + off, RVA_NONE, (u8)width, 0 });
                 continue;
             }
-            if (x64) {
-                if (type == 0) continue;
+            if (arch == ARCH_X64) {
                 if (type == 1) { width = 8; ptr_site = true; }
                 else if (type == 2) {}
                 else if (type == 3) rva = true;
                 else if (type >= 4 && type <= 9) { pc = true; add = 4 + (type - 4); }
                 else { ++unsupported; continue; }
             } else {
-                if (type == 0) continue;
                 if (type == 6) ptr_site = true;
                 else if (type == 7) rva = true;
                 else if (type == 0x14) { pc = true; add = 4; }
@@ -285,19 +459,44 @@ static void apply_relocs(CoffCtx* c, Vec<Rva>* relocs) {
     if (unsupported) img_warn(img, "%u relocations of unsupported types", unsupported);
 }
 
-// x64 .pdata of the object (RVAs after relocation): exact function extents like a linked PE.
+// x64 (12-byte) and ARM64 / ARMNT (8-byte) .pdata of the object (RVAs after relocation): exact function extents.
 static void load_pdata(CoffCtx* c) {
     Image* img = c->img;
-    if (img->arch != ARCH_X64) return;
+    if (img->arch != ARCH_X64 && !arch_is_arm(img->arch)) return;
     Vec<RtFunc> fns = {};
     for (u32 si = 0; si < c->nsec && fns.count < MAX_RELOCS; ++si) {
         const CoffSec& s = c->secs[si];
-        if (s.rva == RVA_NONE || strcmp(s.name, ".pdata")) continue;
-        for (u64 off = 0; off + 12 <= s.raw_size && fns.count < MAX_RELOCS; off += 12) {
-            u32 e[3];
-            memcpy(e, img->mem + s.rva + off, 12);
-            if (e[0] >= e[1] || e[1] > img->mem_size) continue;
-            vec_push(&fns, RtFunc{ e[0], e[1], e[2], e[0] });
+        if (s.rva == RVA_NONE || (strcmp(s.name, ".pdata") && strncmp(s.name, ".pdata$", 7))) continue;
+        if (img->arch == ARCH_X64) {
+            for (u64 off = 0; off + 12 <= s.raw_size && fns.count < MAX_RELOCS; off += 12) {
+                u32 e[3];
+                memcpy(e, img->mem + s.rva + off, 12);
+                if (e[0] >= e[1] || e[1] > img->mem_size) continue;
+                vec_push(&fns, RtFunc{ e[0], e[1], e[2], e[0] });
+            }
+        } else {
+            const bool arm64 = img->arch == ARCH_ARM64;
+            const u32 scale = arm64 ? 4 : 2;
+            for (u64 off = 0; off + 8 <= s.raw_size && fns.count < MAX_RELOCS; off += 8) {
+                u32 e[2];
+                memcpy(e, img->mem + s.rva + off, 8);
+                const Rva begin = arm64 ? e[0] : (e[0] & ~1u);
+                const u32 uw = e[1];
+                const u32 flag = uw & 3u;
+                u32 func_len = 0;
+                if (flag == 0) {
+                    if (!uw || (u64)uw + 4 > img->mem_size) continue;
+                    u32 xhdr = 0;
+                    memcpy(&xhdr, img->mem + uw, 4);
+                    func_len = (xhdr & 0x3FFFFu) * scale;
+                } else if (flag == 1 || flag == 2) {
+                    func_len = ((uw >> 2) & 0x7FFu) * scale;
+                } else {
+                    continue;
+                }
+                if (!func_len || begin >= img->mem_size || func_len > img->mem_size - begin) continue;
+                vec_push(&fns, RtFunc{ begin, begin + func_len, uw, begin });
+            }
         }
     }
     if (!fns.count) return;
@@ -371,7 +570,7 @@ bool coff_obj_load(Image* img, Arena* arena, const u8* data, u64 size, const Loa
         sec_off = 20 + (u64)rd_u16(c.file, 16);
     }
     if (!set_arch(img, machine, err, err_cap)) return false;
-    const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const u32 ptr = arch_is_64(img->arch) ? 8 : 4;
     const u32 orig_nsyms = c.nsyms;
     if (c.nsec > MAX_SECTIONS) { img_warn(img, "%u sections, only %u read", c.nsec, MAX_SECTIONS); c.nsec = MAX_SECTIONS; }
     if (c.nsyms > MAX_SYMS) { img_warn(img, "%u symbols, only %u read", c.nsyms, MAX_SYMS); c.nsyms = MAX_SYMS; }
@@ -437,7 +636,7 @@ bool coff_obj_load(Image* img, Arena* arena, const u8* data, u64 size, const Loa
     cur += (u64)ext_n * ptr;
     if (cur > max_size) { snprintf(err, err_cap, "object too large to lay out"); return false; }
     img->base = opts && opts->has_base ? opts->base : DEFAULT_BASE;
-    if (img->arch == ARCH_X86 && img->base + cur > 0xFFFFFFFFull) {
+    if (!arch_is_64(img->arch) && img->base + cur > 0xFFFFFFFFull) {
         snprintf(err, err_cap, "base leaves no room for the object");
         return false;
     }

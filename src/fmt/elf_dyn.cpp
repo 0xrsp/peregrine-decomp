@@ -205,9 +205,12 @@ static void load_dynsyms(ElfCtx* c, const Dyn* d) {
         const u8 bind = s.info >> 4, type = s.info & 15, vis = s.other & 3;
         if (s.shndx == SHN_UNDEF || s.shndx == SHN_ABS || (bind != STB_GLOBAL && bind != STB_WEAK && bind != STB_GNU_UNIQUE)) continue;
         if (vis == 1 || vis == 2 || type == STT_TLS || type == STT_SECTION || type == STT_FILE) continue;
-        const Rva rva = image_rva(c->img, s.value);
         const char* name = dyn_name(c, s);
-        if (rva == RVA_NONE || !name || !name[0]) continue;
+        if (!name || !name[0] || elf_is_arm_mapping_sym(c->img->arch, name, nullptr)) continue;
+        bool is_thumb = false;
+        const Rva rva = (type == STT_FUNC || type == STT_GNU_IFUNC) ? elf_code_rva(c, s.value, &is_thumb) : image_rva(c->img, s.value);
+        if (rva == RVA_NONE) continue;
+        if (is_thumb && s.size > 0) vec_push(&c->thumb_hints, IsaRange{ rva, (u32)s.size, ISA_THUMB });
         const u16 ver = sym_version(c, i);
         if ((ver & 0x8000) && (ver & 0x7FFF) < c->ver_count && c->ver_names[ver & 0x7FFF])
             name = make_name(c, name, "@", c->ver_names[ver & 0x7FFF]);
@@ -233,6 +236,33 @@ static u8 rel_kind(const ElfCtx* c, u32 type) {
             case 10: case 11: return RK_ABS32;  // 32, 32S
             case 37: return RK_IRELATIVE;
             case 16: case 17: case 18: case 36: return RK_SKIP;    // TLS
+            default: return RK_UNKNOWN;
+        }
+    }
+    if (c->img->arch == ARCH_ARM64) {
+        switch (type) {
+            case 0: return RK_NONE;
+            case 257: return RK_ABS;            // R_AARCH64_ABS64
+            case 258: return RK_ABS32;          // R_AARCH64_ABS32
+            case 261: return RK_PC32;           // R_AARCH64_PREL32
+            case 1024: return RK_COPY;          // R_AARCH64_COPY
+            case 1025: case 1026: return RK_GOT; // R_AARCH64_GLOB_DAT, R_AARCH64_JUMP_SLOT
+            case 1027: return RK_RELATIVE;      // R_AARCH64_RELATIVE
+            case 1032: return RK_IRELATIVE;     // R_AARCH64_IRELATIVE
+            case 1028: case 1029: case 1030: case 1031: return RK_SKIP;  // TLS
+            default: return RK_UNKNOWN;
+        }
+    }
+    if (c->img->arch == ARCH_ARM32) {
+        switch (type) {
+            case 0: return RK_NONE;
+            case 2: return RK_ABS;              // R_ARM_ABS32
+            case 3: return RK_PC32;             // R_ARM_REL32
+            case 20: return RK_COPY;            // R_ARM_COPY
+            case 21: case 22: return RK_GOT;    // R_ARM_GLOB_DAT, R_ARM_JUMP_SLOT
+            case 23: return RK_RELATIVE;        // R_ARM_RELATIVE
+            case 160: return RK_IRELATIVE;      // R_ARM_IRELATIVE
+            case 17: case 18: case 19: case 103: return RK_SKIP;         // TLS
             default: return RK_UNKNOWN;
         }
     }
@@ -293,7 +323,7 @@ static void apply_dyn_rel(ElfCtx* c, const ElfRel& r, bool rela, View syms, View
             break;
         case RK_IRELATIVE: {
             if (rela) elf_write(img, site, A, c->ptr);
-            const Rva resolver = image_rva(img, A);
+            const Rva resolver = elf_code_rva(c, A);
             if (resolver != RVA_NONE) {
                 vec_push(&c->starts, resolver);
                 vec_push(&c->irelative, (u64)site << 32 | resolver);
@@ -408,11 +438,127 @@ static const Import* import_at(const ElfCtx* c, Rva slot) {
     return lo < c->imports.count && c->imports.data[lo].iat == slot ? &c->imports.data[lo] : nullptr;
 }
 
+static const char* plt_slot_name(const ElfCtx* c, Rva slot, char* abs_buf, u32 abs_cap) {
+    if (slot == RVA_NONE) return nullptr;
+    const Import* im = import_at(c, slot);
+    if (im && im->name) return im->name;
+    for (u32 k = 0; k < c->irelative.count; ++k)
+        if ((Rva)(c->irelative.data[k] >> 32) == slot) {
+            snprintf(abs_buf, abs_cap, "*ABS*+0x%llX", (unsigned long long)(c->img->base + (u32)c->irelative.data[k]));
+            return abs_buf;
+        }
+    return nullptr;
+}
+
+static u64 decode_a64_adrp(u64 pc, u32 insn) {
+    const u32 imm21 = ((insn >> 29) & 3u) | (((insn >> 5) & 0x7FFFFu) << 2);
+    const i64 sext = (i64)((i32)(imm21 << 11) >> 11);
+    return (pc & ~0xFFFull) + (u64)(sext << 12);
+}
+
+static u32 decode_arm_mod_imm(u32 insn) {
+    const u32 imm8 = insn & 0xFFu;
+    const u32 rot = ((insn >> 8) & 0xFu) * 2;
+    return rot ? ((imm8 >> rot) | (imm8 << (32 - rot))) : imm8;
+}
+
+static u32 rd_u32_mem(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
+
+// AArch64 .plt stubs: [bti c/jc] adrp x16, page; ldr x17, [x16, #lo12]; [add x16, x16, #lo12]; br x17
+static void scan_plt_arm64(ElfCtx* c, Rva start, u64 size) {
+    Image* img = c->img;
+    const u8* m = img->mem;
+    const u64 end = (u64)start + size;
+    for (u64 e = (start + 3u) & ~3ull; e + 12 <= end; e += 4) {
+        u64 p = e;
+        const u32 w0 = rd_u32_mem(m + p);
+        if ((w0 & 0xFFFFFF3Fu) == 0xD503241Fu) {        // BTI / BTI c / BTI j / BTI jc
+            p += 4;
+            if (p + 12 > end) break;
+        }
+        const u32 adrp = rd_u32_mem(m + p);
+        if ((adrp & 0x9F000000u) != 0x90000000u) continue;
+        const u32 rd = adrp & 31u;
+        if (rd != 16u && rd != 17u) continue;
+        const u32 ldr = rd_u32_mem(m + p + 4);
+        if ((ldr & 0xFFC00000u) != 0xF9400000u || ((ldr >> 5) & 31u) != rd) continue;
+        const u32 rt = ldr & 31u;
+        const u64 slot_va = decode_a64_adrp(img->base + p, adrp) + (((u64)(ldr >> 10) & 0xFFFu) << 3);
+        // Optional ADD Xd, Xd, #lo12 before BR Xt (or BRAAZ/BRABZ Xt)
+        u64 br_at = p + 8;
+        if (br_at + 4 > end) continue;
+        u32 br = rd_u32_mem(m + br_at);
+        if ((br & 0xFF800000u) == 0x91000000u && (br & 31u) == rd && ((br >> 5) & 31u) == rd) {
+            br_at += 4;
+            if (br_at + 4 > end) continue;
+            br = rd_u32_mem(m + br_at);
+        }
+        const bool is_br = (br == (0xD61F0000u | (rt << 5))) || (br == (0xD61F081Fu | (rt << 5))) ||
+                           (br == (0xD61F0C1Fu | (rt << 5)));
+        if (!is_br) continue;
+        const Rva slot = image_rva(img, slot_va);
+        char abs[40];
+        const char* name = plt_slot_name(c, slot, abs, sizeof(abs));
+        if (!name) continue;
+        const u32 stub_sz = (u32)(br_at + 4 - e);
+        elf_add_sym(c, (Rva)e, stub_sz, make_name(c, name, "@", "plt"), ISYM_FUNC, false);
+        ++c->info->plt_count;
+        e = br_at;      // loop adds 4
+    }
+}
+
+// ARM32 .plt stubs: add ip, pc, #imm1; [add ip, ip, #imm2]; ldr pc, [ip, #imm3](!)
+// or ldr ip, [pc, #4]; add ip, pc, ip; ldr pc, [ip]; .word disp
+static void scan_plt_arm32(ElfCtx* c, Rva start, u64 size) {
+    Image* img = c->img;
+    const u8* m = img->mem;
+    const u64 end = (u64)start + size;
+    for (u64 e = (start + 3u) & ~3ull; e + 8 <= end; e += 4) {
+        const u32 w0 = rd_u32_mem(m + e);
+        u64 slot_va = 0;
+        u32 stub_sz = 0;
+        if ((w0 & 0xFFFFF000u) == 0xE28FC000u) {        // ADD ip, pc, #imm1
+            u64 acc = (img->base + e + 8) + decode_arm_mod_imm(w0);
+            const u32 w1 = rd_u32_mem(m + e + 4);
+            if ((w1 & 0xFFFFF000u) == 0xE28CC000u && e + 12 <= end) {  // ADD ip, ip, #imm2
+                acc += decode_arm_mod_imm(w1);
+                const u32 w2 = rd_u32_mem(m + e + 8);
+                if ((w2 & 0xFF5FF000u) == 0xE51CF000u) {               // LDR pc, [ip, #+/-imm3](!)
+                    const u32 imm3 = w2 & 0xFFFu;
+                    slot_va = ((w2 >> 23) & 1u) ? (acc + imm3) : (acc - imm3);
+                    stub_sz = 12;
+                }
+            } else if ((w1 & 0xFF5FF000u) == 0xE51CF000u) {            // LDR pc, [ip, #+/-imm2](!)
+                const u32 imm2 = w1 & 0xFFFu;
+                slot_va = ((w1 >> 23) & 1u) ? (acc + imm2) : (acc - imm2);
+                stub_sz = 8;
+            }
+        } else if (w0 == 0xE59FC004u && e + 16 <= end) {               // LDR ip, [pc, #4]
+            const u32 w1 = rd_u32_mem(m + e + 4), w2 = rd_u32_mem(m + e + 8);
+            if (w1 == 0xE08FC00Cu && w2 == 0xE59CF000u) {              // ADD ip, pc, ip; LDR pc, [ip]
+                const i32 disp = (i32)rd_u32_mem(m + e + 12);
+                slot_va = (img->base + e + 12) + (u64)(i64)disp;
+                stub_sz = 16;
+            }
+        }
+        if (!stub_sz) continue;
+        const Rva slot = image_rva(img, slot_va & 0xFFFFFFFFull);
+        char abs[40];
+        const char* name = plt_slot_name(c, slot, abs, sizeof(abs));
+        if (!name) continue;
+        elf_add_sym(c, (Rva)e, stub_sz, make_name(c, name, "@", "plt"), ISYM_FUNC, false);
+        ++c->info->plt_count;
+        e += stub_sz - 4;
+    }
+}
+
 // Entries start 8-byte aligned: [endbr64 / endbr32] [bnd] jmp [rip+X] (x64), jmp [X] / jmp [ebx+X] (x86).
 static void scan_plt(ElfCtx* c, Rva start, u64 size) {
     Image* img = c->img;
     if (start >= img->mem_size) return;
     if (size > img->mem_size - start) size = img->mem_size - start;
+    if (img->arch == ARCH_ARM64) { scan_plt_arm64(c, start, size); return; }
+    if (img->arch == ARCH_ARM32) { scan_plt_arm32(c, start, size); return; }
     const u8* m = img->mem;
     const Rva got = c->info->got;
     for (u64 e = start + ((8 - (start & 7)) & 7); e + 6 <= (u64)start + size; e += 8) {
@@ -427,14 +573,8 @@ static void scan_plt(ElfCtx* c, Rva start, u64 size) {
         else if (m[p + 1] == 0xA3 && img->arch == ARCH_X86 && got != RVA_NONE) slot_va = img->base + got + (u64)(i64)disp;
         else continue;
         const Rva slot = image_rva(img, slot_va & (img->arch == ARCH_X64 ? ~0ull : 0xFFFFFFFFull));
-        const Import* im = slot == RVA_NONE ? nullptr : import_at(c, slot);
-        const char* name = im ? im->name : nullptr;
         char abs[40];
-        for (u32 k = 0; !im && slot != RVA_NONE && k < c->irelative.count; ++k)
-            if ((Rva)(c->irelative.data[k] >> 32) == slot) {        // ifunc stub: named like objdump, *ABS*+0x<resolver>
-                snprintf(abs, sizeof(abs), "*ABS*+0x%llX", (unsigned long long)(img->base + (u32)c->irelative.data[k]));
-                name = abs;
-            }
+        const char* name = plt_slot_name(c, slot, abs, sizeof(abs));
         if (!name) continue;
         elf_add_sym(c, (Rva)e, p + 6 - e <= 8 ? 8 : 16, make_name(c, name, "@", "plt"), ISYM_FUNC, false);
         ++c->info->plt_count;
@@ -466,7 +606,7 @@ static void name_plt(ElfCtx* c) {
 // ---- init / fini seeds ------------------------------------------------------------------------------------------
 
 static void add_start_va(ElfCtx* c, u64 va) {
-    const Rva r = image_rva(c->img, va);
+    const Rva r = elf_code_rva(c, va);
     if (va && r != RVA_NONE && image_is_exec(c->img, r)) vec_push(&c->starts, r);
 }
 
@@ -534,6 +674,10 @@ void elf_load_symtabs(ElfCtx* c) {
         if (c->sh[t].type != SHT_SYMTAB) continue;
         const View tab = elf_section_view(c, t);
         const View strs = c->sh[t].link < c->shnum ? elf_section_view(c, c->sh[t].link) : View{};
+        View shndx_tab = {};
+        for (u32 j = 1; j < c->shnum; ++j)
+            if (c->sh[j].type == SHT_SYMTAB_SHNDX && c->sh[j].link == t) { shndx_tab = elf_section_view(c, j); break; }
+        if (arch_is_arm(c->img->arch)) elf_parse_arm_mapping_syms(c, tab, strs, shndx_tab, nullptr);
         const u64 n = tab.n / elf_sym_size(c);
         const u64 add = n < MAX_SYMTAB_SYMS ? n : MAX_SYMTAB_SYMS;
         c->info->symtab_count += (u32)(add < (0xFFFFFFFFu - c->info->symtab_count) ? add : (0xFFFFFFFFu - c->info->symtab_count));
@@ -543,14 +687,21 @@ void elf_load_symtabs(ElfCtx* c) {
             const u8 type = s.info & 15, bind = s.info >> 4;
             if (s.shndx == SHN_UNDEF || s.shndx == SHN_ABS || s.shndx == SHN_COMMON) continue;
             if (type != STT_FUNC && type != STT_GNU_IFUNC && type != STT_OBJECT && type != STT_NOTYPE) continue;
-            const Rva rva = image_rva(c->img, s.value);
+            const char* name = view_str(strs, s.name, 4096);
+            if (!name || !name[0] || elf_is_arm_mapping_sym(c->img->arch, name, nullptr)) continue;
+            bool is_thumb = false;
+            const bool maybe_code = type == STT_FUNC || type == STT_GNU_IFUNC ||
+                                    (type == STT_NOTYPE && c->img->arch == ARCH_ARM32 && (s.value & 1));
+            const Rva rva = maybe_code ? elf_code_rva(c, s.value, &is_thumb) : image_rva(c->img, s.value);
             if (rva == RVA_NONE) continue;
+            if (is_thumb && s.size > 0 && image_is_exec(c->img, rva))
+                vec_push(&c->thumb_hints, IsaRange{ rva, (u32)s.size, ISA_THUMB });
             const bool global = bind != STB_LOCAL;
             u8 kind = ISYM_LABEL;
             if (type == STT_FUNC || type == STT_GNU_IFUNC) kind = ISYM_FUNC;
             else if (type == STT_OBJECT) kind = ISYM_DATA;
             else if (global && image_is_exec(c->img, rva)) kind = ISYM_FUNC;      // asm entry points
-            elf_add_sym(c, rva, (u32)s.size, view_str(strs, s.name, 4096), kind, global);
+            elf_add_sym(c, rva, (u32)s.size, name, kind, global);
         }
     }
     if (total >= MAX_SYMTAB_SYMS) img_warn(c->img, "symbol table truncated at %u entries", MAX_SYMTAB_SYMS);
@@ -619,6 +770,176 @@ static Rva elf_read_got_code(const ElfCtx* c, Rva slot_rva) {
     return RVA_NONE;
 }
 
+// AArch64 _start -> __libc_start_main(main in x0, ..., init in x3, fini in x4).
+static void find_main_arm64(ElfCtx* c, const Segment* seg) {
+    Image* img = c->img;
+    u64 avail = (u64)seg->rva + seg->vsize - img->entry;
+    if (avail > 160) avail = 160;
+    const u8* m = img->mem + img->entry;
+    const u64 va0 = img->base + img->entry;
+    u64 xreg[31] = {};
+    bool xvalid[31] = {};
+    for (u64 i = 0; i + 4 <= avail; i += 4) {
+        const u32 w = rd_u32_mem(m + i);
+        const u64 pc = va0 + i;
+        if (w == 0xD65F03C0u || (w & 0xFFE0001Fu) == 0xD4200000u || (w & 0xFFE0001Fu) == 0xD4400000u) return; // RET/BRK/HLT
+        if ((w & 0x9F000000u) == 0x90000000u) {                         // ADRP Xd, page
+            const u32 rd = w & 31u;
+            if (rd < 31u) { xreg[rd] = decode_a64_adrp(pc, w); xvalid[rd] = true; }
+        } else if ((w & 0x9F000000u) == 0x10000000u) {                  // ADR Xd, rel
+            const u32 rd = w & 31u;
+            const u32 imm21 = ((w >> 29) & 3u) | (((w >> 5) & 0x7FFFFu) << 2);
+            const i64 sext = (i64)((i32)(imm21 << 11) >> 11);
+            if (rd < 31u) { xreg[rd] = pc + (u64)sext; xvalid[rd] = true; }
+        } else if ((w & 0xFF800000u) == 0x91000000u) {                  // ADD Xd, Xn, #imm12
+            const u32 rd = w & 31u, rn = (w >> 5) & 31u;
+            const u64 imm = ((w >> 10) & 0xFFFu) << (((w >> 22) & 1u) ? 12 : 0);
+            if (rd < 31u) {
+                if (rn < 31u && xvalid[rn]) { xreg[rd] = xreg[rn] + imm; xvalid[rd] = true; }
+                else xvalid[rd] = false;
+            }
+        } else if ((w & 0xFFC00000u) == 0xF9400000u) {                  // LDR Xt, [Xn, #uimm12*8]
+            const u32 rt = w & 31u, rn = (w >> 5) & 31u;
+            const u64 off = ((u64)(w >> 10) & 0xFFFu) << 3;
+            if (rt < 31u) {
+                xvalid[rt] = false;
+                if (rn < 31u && xvalid[rn]) {
+                    const Rva slot = image_rva(img, xreg[rn] + off);
+                    if (slot != RVA_NONE && (u64)slot + 8 <= img->mem_size) {
+                        u64 v = 0;
+                        memcpy(&v, img->mem + slot, 8);
+                        if (v) { xreg[rt] = v; xvalid[rt] = true; }
+                    }
+                }
+            }
+        } else if ((w & 0xFF000000u) == 0x58000000u) {                  // LDR Xt, literal
+            const u32 rt = w & 31u;
+            const i64 off = (i64)((i32)(((w >> 5) & 0x7FFFFu) << 13) >> 11);
+            if (rt < 31u) {
+                xvalid[rt] = false;
+                const Rva lit = image_rva(img, pc + (u64)off);
+                if (lit != RVA_NONE && (u64)lit + 8 <= img->mem_size) {
+                    u64 v = 0;
+                    memcpy(&v, img->mem + lit, 8);
+                    xreg[rt] = v; xvalid[rt] = true;
+                }
+            }
+        } else if ((w & 0xFFE0FFE0u) == 0xAA0003E0u) {                  // MOV Xd, Xm (ORR Xd, XZR, Xm)
+            const u32 rd = w & 31u, rm = (w >> 16) & 31u;
+            if (rd < 31u) {
+                if (rm < 31u && xvalid[rm]) { xreg[rd] = xreg[rm]; xvalid[rd] = true; }
+                else xvalid[rd] = false;
+            }
+        } else if ((w & 0x7C000000u) == 0x14000000u) {                  // B / BL imm26
+            const bool is_bl = (w >> 31) != 0;
+            const i64 off = (i64)((i32)((w & 0x03FFFFFFu) << 6) >> 4);
+            const Rva target = image_rva(img, pc + (u64)off);
+            const bool confirmed = is_start_main(c, target, false);
+            if (confirmed || (xvalid[0] && xvalid[3] && xvalid[4] && exec_va(img, xreg[0]) && exec_va(img, xreg[3]) && exec_va(img, xreg[4]))) {
+                if (xvalid[0] && exec_va(img, xreg[0])) {
+                    elf_add_sym(c, image_rva(img, xreg[0]), 0, "main", ISYM_FUNC, true);
+                    if (confirmed) {
+                        if (xvalid[3] && exec_va(img, xreg[3])) elf_add_sym(c, image_rva(img, xreg[3]), 0, "__libc_csu_init", ISYM_FUNC, true);
+                        if (xvalid[4] && exec_va(img, xreg[4])) elf_add_sym(c, image_rva(img, xreg[4]), 0, "__libc_csu_fini", ISYM_FUNC, true);
+                    }
+                }
+                return;
+            }
+            if (!is_bl) return;
+        }
+    }
+}
+
+// ARM32 _start -> __libc_start_main(main in r0).
+static void find_main_arm32(ElfCtx* c, const Segment* seg) {
+    Image* img = c->img;
+    if (img->isa == ISA_THUMB) return;
+    u64 avail = (u64)seg->rva + seg->vsize - img->entry;
+    if (avail > 160) avail = 160;
+    const u8* m = img->mem + img->entry;
+    const u64 va0 = img->base + img->entry;
+    u32 r[16] = {};
+    bool rvalid[16] = {};
+    for (u64 i = 0; i + 4 <= avail; i += 4) {
+        const u32 w = rd_u32_mem(m + i);
+        const u64 pc = va0 + i;
+        if ((w >> 28) != 0xEu) continue;                                // only unconditional AL instructions
+        if ((w & 0x0FFFFFF0u) == 0x012FFF10u) return;                   // BX Rm
+        if ((w & 0x0F7F0000u) == 0x051F0000u) {                         // LDR Rd, [pc, #+/-imm12]
+            const u32 rd = (w >> 12) & 15u;
+            const u32 imm = w & 0xFFFu;
+            const u64 lit_va = ((w >> 23) & 1u) ? (pc + 8 + imm) : (pc + 8 - imm);
+            const Rva lit = image_rva(img, lit_va & 0xFFFFFFFFull);
+            if (rd < 15u) {
+                rvalid[rd] = false;
+                if (lit != RVA_NONE && (u64)lit + 4 <= img->mem_size) {
+                    r[rd] = rd_u32_mem(img->mem + lit);
+                    rvalid[rd] = true;
+                }
+            }
+        } else if ((w & 0x0FF00000u) == 0x03000000u) {                  // MOVW Rd, #imm16
+            const u32 rd = (w >> 12) & 15u;
+            if (rd < 15u) {
+                r[rd] = ((w & 0x000F0000u) >> 4) | (w & 0xFFFu);
+                rvalid[rd] = true;
+            }
+        } else if ((w & 0x0FF00000u) == 0x03400000u) {                  // MOVT Rd, #imm16
+            const u32 rd = (w >> 12) & 15u;
+            if (rd < 15u && rvalid[rd]) {
+                const u32 hi = ((w & 0x000F0000u) >> 4) | (w & 0xFFFu);
+                r[rd] = (r[rd] & 0xFFFFu) | (hi << 16);
+            }
+        } else if ((w & 0x0FE00FF0u) == 0x00800000u) {                  // ADD Rd, Rn, Rm
+            const u32 rd = (w >> 12) & 15u, rn = (w >> 16) & 15u, rm = w & 15u;
+            if (rd < 15u) {
+                const bool vn = rn == 15u || rvalid[rn];
+                const bool vm = rm == 15u || rvalid[rm];
+                if (vn && vm) {
+                    const u32 an = rn == 15u ? (u32)(pc + 8) : r[rn];
+                    const u32 am = rm == 15u ? (u32)(pc + 8) : r[rm];
+                    r[rd] = an + am;
+                    rvalid[rd] = true;
+                } else {
+                    rvalid[rd] = false;
+                }
+            }
+        } else if ((w & 0x0F700FF0u) == 0x07100000u) {                  // LDR Rd, [Rn, +/-Rm]
+            const u32 rd = (w >> 12) & 15u, rn = (w >> 16) & 15u, rm = w & 15u;
+            if (rd < 15u) {
+                rvalid[rd] = false;
+                if (rn < 15u && rm < 15u && rvalid[rn] && rvalid[rm]) {
+                    const u32 slot_va = ((w >> 23) & 1u) ? (r[rn] + r[rm]) : (r[rn] - r[rm]);
+                    const Rva slot = image_rva(img, (u64)slot_va);
+                    if (slot != RVA_NONE && (u64)slot + 4 <= img->mem_size) {
+                        r[rd] = rd_u32_mem(img->mem + slot);
+                        rvalid[rd] = true;
+                    }
+                }
+            }
+        } else if ((w & 0x0FE00FF0u) == 0x01A00000u) {                  // MOV Rd, Rm
+            const u32 rd = (w >> 12) & 15u, rm = w & 15u;
+            if (rd < 15u) {
+                if (rm < 15u && rvalid[rm]) { r[rd] = r[rm]; rvalid[rd] = true; }
+                else rvalid[rd] = false;
+            }
+        } else if ((w & 0x0E000000u) == 0x0A000000u) {                  // B / BL imm24
+            const bool is_bl = ((w >> 24) & 1u) != 0;
+            const i64 off = (i64)((i32)((w & 0x00FFFFFFu) << 8) >> 6);
+            const Rva target = image_rva(img, (pc + 8 + (u64)off) & 0xFFFFFFFFull);
+            const bool confirmed = is_start_main(c, target, false);
+            if (confirmed) {
+                if (rvalid[0]) {
+                    const Rva mr = elf_code_rva(c, (u64)r[0]);
+                    if (mr != RVA_NONE && image_is_exec(img, mr))
+                        elf_add_sym(c, mr, 0, "main", ISYM_FUNC, true);
+                }
+                return;
+            }
+            if (!is_bl) return;
+        }
+    }
+}
+
 // glibc / musl _start passes main (and on old glibc __libc_csu_init / fini) to __libc_start_main: x86-64 in
 // rdi / rcx / r8 (lea reg, [rip+X] or mov reg, imm32), i386 as the last push before the call (including PIE
 // PIC-base GOT / GOTOFF sequences with `call $+5; pop r; add r, imm` or `call __x86.get_pc_thunk.*`).
@@ -628,6 +949,9 @@ void elf_find_main(ElfCtx* c) {
     if (c->imports.count > 1) qsort(c->imports.data, c->imports.count, sizeof(Import), cmp_import);
     const Segment* seg = image_segment_at(img, img->entry);
     if (!seg) return;
+    if (img->arch == ARCH_ARM64) { find_main_arm64(c, seg); return; }
+    if (img->arch == ARCH_ARM32) { find_main_arm32(c, seg); return; }
+    if (!arch_is_x86(img->arch)) return;
     u64 avail = (u64)seg->rva + seg->vsize - img->entry;
     if (avail > 128) avail = 128;
     const u8* m = img->mem + img->entry;

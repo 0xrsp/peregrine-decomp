@@ -89,7 +89,9 @@ arguments. Emulator: `peregrine-cli emu-call app.exe decrypt --args buf:64,64` r
 
 **MCP**: `peregrine-cli mcp [file]` serves every command as an MCP tool over stdio (Claude Code:
 `claude mcp add peregrine -- peregrine-cli mcp C:\path\to\app.exe`). `peregrine-cli mcp --attach` connects to a
-running GUI instead; agent edits are undoable there like any other.
+running GUI instead; agent edits are undoable there like any other. A ready-to-use [.mcp.json](.mcp.json) and a
+portable agent skill with the full JSON tool schema live in [skills/peregrine/](skills/peregrine/SKILL.md)
+(regenerate `references/tools.json` with `tools/gen_mcp_schema.ps1`).
 
 ## Tests
 

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "peregrine": {
+      "command": "build/release/peregrine-cli.exe",
+      "args": ["mcp"]
+    }
+  }
+}

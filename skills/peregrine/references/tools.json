@@ -1,0 +1,4495 @@
+{
+  "protocolVersion": "2025-11-25",
+  "serverInfo": {
+    "name": "peregrine",
+    "title": "Peregrine binary analysis",
+    "version": "0.3.0"
+  },
+  "instructions": "Peregrine: x86 / x64 binary analysis (PE, ELF, Mach-O, raw). Addresses are hex virtual addresses (0x optional) or names (exports, imports, sub_<va>, loc_<va>, user names). If no program is open, call open_binary first. List tools page with cursor / limit (follow next_cursor). Edits (rename, set_comment, define, create_function, ...) are recorded with source=agent, are undoable and visible to the user; call save to write the database. Pass json=true to any tool for JSON output.",
+  "toolCount": 129,
+  "tools": [
+    {
+      "name": "android_xml",
+      "description": "Android binary XML (AndroidManifest.xml, res/*.xml) as text XML (--member, --tree for the aapt2 view)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "apk / xapk / apks, or a binary XML file"
+          },
+          "member": {
+            "type": "string",
+            "description": "Binary XML member (default AndroidManifest.xml; '!' between nesting levels)"
+          },
+          "tree": {
+            "type": "boolean",
+            "description": "aapt2 xmltree view: namespaces, elements, attributes with resource ids and typed values"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "apply_sigs",
+      "description": "Re-run the analysis with an extra library signature set",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": ".pgsig file to use (\"none\": no signatures, not even the bundled ones)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["file"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "apply_type",
+      "description": "Apply a type to the data at an address (defines it as data); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Data address or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "type": {
+            "type": "string",
+            "description": "Type (\"GUID\", \"struct _IMAGE_DOS_HEADER\", \"DWORD[4]\"); empty: remove"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "assemble",
+      "description": "Assemble Intel-syntax code at an address (no change to the program)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address the code is assembled for (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "text": {
+            "type": "string",
+            "description": "Intel syntax; statements separated by ';' or newlines; labels, db/dw/dd/dq, symbols by name"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "text"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "bookmark",
+      "description": "Add, change or remove a bookmark; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "text": {
+            "type": "string",
+            "description": "Note"
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove the bookmark instead"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "class_info",
+      "description": "Detailed view of one C++ class: hierarchy, derived classes, vtables, refs and struct layout",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Class name (exact or substring match)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "corpus",
+      "description": "Similarity corpus file: add this program's functions, query similar functions, or info",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "add (this program's functions), query, or info"
+          },
+          "corpus": {
+            "type": "string",
+            "description": "Corpus file (created by add)"
+          },
+          "func": {
+            "type": "string",
+            "description": "query: one function (address or name); default: every function, best hit each"
+          },
+          "top": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "query --func: number of hits (default 5)"
+          },
+          "min_score": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "query: minimum score in percent (default 50)"
+          },
+          "min_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "add / query: skip functions with fewer instructions (default 5)"
+          },
+          "label": {
+            "type": "string",
+            "description": "add: program label (default: its path)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["action", "corpus"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "create_function",
+      "description": "Create a function at an address; re-runs the analysis; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Start address (VA). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "end": {
+            "type": "string",
+            "description": "End address (exclusive): unowned code up to it joins the function. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "decompile",
+      "description": "Decompile a function to C (structured, readability passes, declarations where used, trivial callees inlined), or one IL level",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function address or name (any address inside the function). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "il": {
+            "type": "string",
+            "description": "Print this IL level instead of C: lifted, ssa or final"
+          },
+          "decls": {
+            "type": "string",
+            "description": "Variable declarations: scope (where used, default) or top (all at the top)"
+          },
+          "inline": {
+            "type": "string",
+            "description": "Inline callees: auto (thunks / wrappers / getters, default), none, small (small callees too)"
+          },
+          "fold": {
+            "type": "string",
+            "description": "Readability passes to run (comma list, default all): temps const compound for ternary elseif guard dead index char goto bool names"
+          },
+          "no_fold": {
+            "type": "boolean",
+            "description": "No readability passes (structured output as built)"
+          },
+          "project": {
+            "type": "boolean",
+            "description": "With names from the other programs of the project (implicit: the libraries next to the binary)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "define",
+      "description": "Define code / data / string at an address, or undefine it; re-runs the analysis; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "kind": {
+            "type": "string",
+            "description": "code, data, string or undefine"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes (data: default the element size; string: default up to the terminator; undefine: default the item at the address)"
+          },
+          "elem": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Data element size: 1, 2, 4 or 8 (default 1)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "kind"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "define_type",
+      "description": "Add C type definitions to the program's types; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "declaration": {
+            "type": "string",
+            "description": "C declarations, e.g. \"struct pt { int x, y; };\" or \"typedef unsigned long u32_t;\""
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["declaration"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "delete_function",
+      "description": "Delete a function (the code stays); re-runs the analysis; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function start (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "demangle",
+      "description": "Demangle C++ (MSVC, Itanium) and Rust symbol names",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "names": {
+            "type": "string",
+            "description": "Mangled names, separated by spaces (MSVC ?..., Itanium _Z..., Rust _R... / _ZN...h<hash>E, _f@8)"
+          },
+          "name_only": {
+            "type": "boolean",
+            "description": "Only the qualified name: no parameters, return type, calling convention or access"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["names"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diff",
+      "description": "Match the functions of this program against another version: changed / removed / added",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "other": {
+            "type": "string",
+            "description": "The other version (binary, .pgdb or project program path)"
+          },
+          "show": {
+            "type": "string",
+            "description": "Rows: changes (default: changed + removed + added), changed, removed, added, matched, all"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only functions whose name (either side) contains this"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["other"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "diff_function",
+      "description": "Side-by-side block / instruction diff of a function and its match in another version",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "Function of this program (address or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "other": {
+            "type": "string",
+            "description": "The other version"
+          },
+          "func": {
+            "type": "string",
+            "description": "Function of the other program to compare with (default: the matched one)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["function", "other"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "disassemble",
+      "description": "Disassemble from an address, or a whole function (--func)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Start address (VA) or name (default: the entry point). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of instructions (default 32; whole function with --func)"
+          },
+          "func": {
+            "type": "boolean",
+            "description": "Disassemble the whole function containing the address"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With --func: index of the first instruction (from next_cursor)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_apply_targets",
+      "description": "Emulator session: feed the indirect call / jump targets the runs resolved into the program (functions at call targets, code at jump targets, a comment per site; one undo step)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_bp",
+      "description": "Emulator session: add / remove / enable breakpoints (execution or data), or list them",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address / name / register(+offset); without it: list the breakpoints"
+          },
+          "kind": {
+            "type": "string",
+            "description": "exec (default), write, read or access (data breakpoints stop after the access)"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Data breakpoints: bytes watched (1 .. 8)"
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove the breakpoint"
+          },
+          "disable": {
+            "type": "boolean",
+            "description": "Disable it (kept)"
+          },
+          "enable": {
+            "type": "boolean",
+            "description": "Enable it again"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_call",
+      "description": "Run one function on the emulator (no OS: imports answered by stubs) and report the return value, memory written, strings written, imports called and resolved indirect call / jump targets. String decryption, computed jump targets, checking decompiler output.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "Function to run: address or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "args": {
+            "type": "string",
+            "description": "Comma-separated arguments: numbers (0x hex, negative decimal), names / addresses, buf:N (zeroed N-byte buffer), str:text, wstr:text (UTF-16), hex:00112233 (bytes); '\\,' for a comma inside text"
+          },
+          "abi": {
+            "type": "string",
+            "description": "Calling convention: win64 (default for PE) or sysv"
+          },
+          "stub": {
+            "type": "string",
+            "description": "Comma-separated answers for imports / functions: name=value, dll!name=value, #ordinal=value, or a function name / address =value (that function is not run)"
+          },
+          "unhooked": {
+            "type": "string",
+            "description": "Imports without a stub: 'stop' (default: the run stops there) or the value they return"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit (default 10 000 000)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default 10 000)"
+          },
+          "base": {
+            "type": "string",
+            "description": "Map the image at this base instead of its preferred one"
+          },
+          "trace": {
+            "type": "boolean",
+            "description": "Also print the instruction trace (first --limit instructions)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Trace entries to print with --trace (default 200)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["function"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_calls",
+      "description": "Emulator session: imports called (arguments, results) and indirect targets resolved; sandbox: the typed API calls and the system calls (latest --limit)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entries per list (default 200)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_close",
+      "description": "Close the emulator session",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_console",
+      "description": "Emulator session (sandbox): what the program wrote to stdout / stderr",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_continue",
+      "description": "Emulator session: run until a breakpoint, an exception, the return or the limits",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_coverage",
+      "description": "Emulator session: instructions executed so far, per function",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Functions to list (default 100, 0 = all)"
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "Clear the coverage first"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_dump",
+      "description": "Emulator session: dump guest memory (unpacked code, a mapped image) as a PE file that loads at the same address, and add it to the project as a new program",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address in the region (default: its whole allocation)"
+          },
+          "size": {
+            "type": "string",
+            "description": "Bytes from the address instead of the allocation"
+          },
+          "entry": {
+            "type": "string",
+            "description": "Entry point of the dumped program (default: the image's, or the start)"
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file (default: <program>.dump_<base>.exe next to the program)"
+          },
+          "no_project": {
+            "type": "boolean",
+            "description": "Don't add it to the project"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_read",
+      "description": "Emulator session: read guest memory (hex dump + string)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address / name / register(+offset)"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes (default 128, at most 65 536)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_regions",
+      "description": "Guest memory map of the emulator (image sections, import stubs, stack, TEB, argument buffers) after running a function, or right after setup",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "Function to run first (address or name); without it: the map after setup. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "args": {
+            "type": "string",
+            "description": "Comma-separated arguments: numbers (0x hex, negative decimal), names / addresses, buf:N (zeroed N-byte buffer), str:text, wstr:text (UTF-16), hex:00112233 (bytes); '\\,' for a comma inside text"
+          },
+          "abi": {
+            "type": "string",
+            "description": "Calling convention: win64 (default for PE) or sysv"
+          },
+          "stub": {
+            "type": "string",
+            "description": "Comma-separated answers for imports / functions: name=value, dll!name=value, #ordinal=value, or a function name / address =value (that function is not run)"
+          },
+          "unhooked": {
+            "type": "string",
+            "description": "Imports without a stub: 'stop' (default: the run stops there) or the value they return"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit (default 10 000 000)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default 10 000)"
+          },
+          "base": {
+            "type": "string",
+            "description": "Map the image at this base instead of its preferred one"
+          },
+          "free": {
+            "type": "boolean",
+            "description": "Also list free address ranges"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_run",
+      "description": "Run an x64 Windows executable in the emulator sandbox (real DLLs, emulated system calls)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Executable to run (default: the open program's file)"
+          },
+          "dlls": {
+            "type": "string",
+            "description": "Folder with the real system DLLs, only read (default: the host's System32)"
+          },
+          "max_insns": {
+            "type": "string",
+            "description": "Instruction limit for the whole run (default 100000000)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default 30000)"
+          },
+          "trace": {
+            "type": "string",
+            "description": "syscalls: every system call; api: also calls from the sample into DLL exports; api-all: every cross-module export call"
+          },
+          "trace_limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum trace lines (default 2000)"
+          },
+          "args": {
+            "type": "string",
+            "description": "Command-line arguments after the program name"
+          },
+          "stop_on_unknown": {
+            "type": "boolean",
+            "description": "Stop at the first system call that has no implementation"
+          },
+          "console": {
+            "type": "boolean",
+            "description": "Standard handles are a console (ConDrv) instead of pipes"
+          },
+          "stdin": {
+            "type": "string",
+            "description": "Text served as standard input"
+          },
+          "itrace": {
+            "type": "string",
+            "description": "Instruction trace FROM:COUNT (instruction counts): every instruction with the GPRs"
+          },
+          "report": {
+            "type": "boolean",
+            "description": "Run report: API trace, files / registry written, network, processes / threads, exceptions"
+          },
+          "sinkhole": {
+            "type": "string",
+            "description": "IPv4 address every DNS name resolves to (default: one per name in 192.0.2.0/24)"
+          },
+          "net_reply": {
+            "type": "string",
+            "description": "Canned network replies: SPEC=TEXT;;... (SPEC port | host | host:port | *, TEXT with \\r\\n escapes or @file)"
+          },
+          "quantum": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instructions per thread time slice (default 100000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_run_to",
+      "description": "Emulator session: run until an address is reached",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Where to stop (not executed): name, address or register"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_set_reg",
+      "description": "Emulator session: set a register",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "register": {
+            "type": "string",
+            "description": "Register (rax, eax, rip, rflags ...)"
+          },
+          "value": {
+            "type": "string",
+            "description": "Number (0x hex) or an address expression"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["register", "value"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_snapshot",
+      "description": "Emulator session: take / restore / delete copy-on-write snapshots (CPU + memory), or list them",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "take": {
+            "type": "string",
+            "description": "Take a snapshot with this name ('' for a default name)"
+          },
+          "restore": {
+            "type": "string",
+            "description": "Restore a snapshot (id or name)"
+          },
+          "delete": {
+            "type": "string",
+            "description": "Delete a snapshot (id or name)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_start",
+      "description": "Start an emulator session: the function prepared for a call (arguments, stubs) at its entry; then emu_continue / emu_step / emu_bp ... (one session per open program, kept across commands)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "Function to call: address or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "args": {
+            "type": "string",
+            "description": "Comma-separated arguments: numbers (0x hex, negative decimal), names / addresses, buf:N (zeroed N-byte buffer), str:text, wstr:text (UTF-16), hex:00112233 (bytes); '\\,' for a comma inside text"
+          },
+          "abi": {
+            "type": "string",
+            "description": "Calling convention: win64 (default for PE) or sysv"
+          },
+          "stub": {
+            "type": "string",
+            "description": "Comma-separated answers for imports / functions: name=value, dll!name=value, #ordinal=value, or a function name / address =value (that function is not run)"
+          },
+          "unhooked": {
+            "type": "string",
+            "description": "Imports without a stub: 'stop' (default: the run stops there) or the value they return"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit (default 10 000 000)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default 10 000)"
+          },
+          "base": {
+            "type": "string",
+            "description": "Map the image at this base instead of its preferred one"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["function"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_start_process",
+      "description": "Start an emulator session running the open program as a Windows process in the sandbox (real DLLs, emulated system calls, nothing runs on the host), stopped at its first instruction; then emu_bp / emu_continue / emu_step ..., emu_console, emu_calls",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "args": {
+            "type": "string",
+            "description": "Command-line arguments after the program name"
+          },
+          "stdin": {
+            "type": "string",
+            "description": "Text served as standard input"
+          },
+          "console": {
+            "type": "boolean",
+            "description": "Standard handles are a console (ConDrv) instead of pipes"
+          },
+          "dlls": {
+            "type": "string",
+            "description": "Folder with the real system DLLs, only read (default: the host's System32)"
+          },
+          "api": {
+            "type": "string",
+            "description": "Typed DLL-boundary API trace: sample (default: the program's calls), all or off"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_state",
+      "description": "Emulator session: last event, registers, call stack (unwound through .pdata) and the code at pc",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "frames": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Call stack frames to show (default 16)"
+          },
+          "code": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instructions to show from pc (default 8)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_step",
+      "description": "Emulator session: step instructions (into calls)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instructions to step (default 1)"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_step_out",
+      "description": "Emulator session: run until the current function returns",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_step_over",
+      "description": "Emulator session: step over a call / rep instruction",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit for this run (default: the session's)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default: the session's, at most 120 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_trace",
+      "description": "Instruction or block trace of a function run on the emulator (bounded), with the indirect targets it resolved",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "Function to run: address or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "args": {
+            "type": "string",
+            "description": "Comma-separated arguments: numbers (0x hex, negative decimal), names / addresses, buf:N (zeroed N-byte buffer), str:text, wstr:text (UTF-16), hex:00112233 (bytes); '\\,' for a comma inside text"
+          },
+          "abi": {
+            "type": "string",
+            "description": "Calling convention: win64 (default for PE) or sysv"
+          },
+          "stub": {
+            "type": "string",
+            "description": "Comma-separated answers for imports / functions: name=value, dll!name=value, #ordinal=value, or a function name / address =value (that function is not run)"
+          },
+          "unhooked": {
+            "type": "string",
+            "description": "Imports without a stub: 'stop' (default: the run stops there) or the value they return"
+          },
+          "max_insns": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction limit (default 10 000 000)"
+          },
+          "time_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Wall-clock limit in milliseconds (default 10 000)"
+          },
+          "base": {
+            "type": "string",
+            "description": "Map the image at this base instead of its preferred one"
+          },
+          "blocks": {
+            "type": "boolean",
+            "description": "Block trace (entries in order + hit counts by address) instead of every instruction"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entries to record / print (default 500, at most 100 000)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["function"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "emu_write",
+      "description": "Emulator session: write guest memory",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address / name / register(+offset)"
+          },
+          "bytes": {
+            "type": "string",
+            "description": "Hex bytes (00ff12...)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "bytes"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_binexport",
+      "description": "BinExport2 protobuf for BinDiff",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "File to write (.BinExport, for BinDiff)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["output"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_c_header",
+      "description": "C header of the program's user types (function prototypes)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "File to write (default: the command output)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_json",
+      "description": "Project JSON: segments, functions (user names), imports, exports, strings, xref summary, comments",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "File to write (default: the command output)"
+          },
+          "max_strings": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Limit the strings list"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_listing",
+      "description": "Listing text (whole program, a range or a function) with user names and comments",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "File to write (default: the command output)"
+          },
+          "function": {
+            "type": "string",
+            "description": "Only this function (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "from": {
+            "type": "string",
+            "description": "Range start (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "Range end, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "no_bytes": {
+            "type": "boolean",
+            "description": "Leave out the instruction bytes column"
+          },
+          "no_xrefs": {
+            "type": "boolean",
+            "description": "Leave out the XREF lines"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_patched",
+      "description": "Write the input file with the patches applied (PE checksum updated)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "output": {
+            "type": "string",
+            "description": "Path of the patched file to write"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["output"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_pseudo_c",
+      "description": "Pseudo-C of one or all functions",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "function": {
+            "type": "string",
+            "description": "One function (VA or name); default: all functions. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "output": {
+            "type": "string",
+            "description": "File to write (default: the command output)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "extract_members",
+      "description": "Write container / installer / wrapper members to disk (--member or --all, --out required)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Container, installer or wrapped program"
+          },
+          "out": {
+            "type": "string",
+            "description": "Output file or directory (required: nothing is written without it)"
+          },
+          "member": {
+            "type": "string",
+            "description": "Member path ('!' between nesting levels: a.xapk!base.apk!classes.dex)"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Every member of the container (the one --member names, else the file's) into the --out directory"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["path", "out"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_callees",
+      "description": "Callee tree of a function (what it calls, imports included)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Any address inside the function, or its name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Tree levels (default 1 = direct only, max 16)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_callers",
+      "description": "Caller tree of a function (who calls it, recursively to a depth)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Any address inside the function, or its name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Tree levels (default 1 = direct only, max 16)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_callgraph",
+      "description": "Call graph around a function: callers / callees up to a depth, imports as external nodes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Any address inside the center function, or its name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Caller and callee levels to include (default 1)"
+          },
+          "up": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Caller levels (overrides depth)"
+          },
+          "down": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Callee levels (overrides depth)"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of functions (default 200)"
+          },
+          "format": {
+            "type": "string",
+            "description": "Output: text (default), json (same as --json) or dot (Graphviz)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_cfg",
+      "description": "Control-flow graph of a function: blocks, successor edges (taken / not_taken / jump / fall / case), optional disassembly and layout",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Any address inside the function, or its name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "format": {
+            "type": "string",
+            "description": "Output: text (default), json (same as --json) or dot (Graphviz)"
+          },
+          "insns": {
+            "type": "boolean",
+            "description": "Include each block's disassembly"
+          },
+          "layout": {
+            "type": "boolean",
+            "description": "Include the layered layout (block rects, edge polylines; 8 units per column, 16 per line)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_eh",
+      "description": "Exception-handling metadata of a function (SEH scopes, C++ try / catch, funclets)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (address or name; any address inside it). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_frame",
+      "description": "Stack frame of a function: allocation, saved registers, stack slots",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (address or name; any address inside it). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_function",
+      "description": "Function extent, flags, comment, callers and callees",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Any address inside the function, or its name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_il",
+      "description": "Intermediate language (PIR) of a function at one of three levels",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function address or name (any address inside the function). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "level": {
+            "type": "string",
+            "description": "lifted (pre-SSA), ssa (SSA + data-flow passes, default) or final (variables, statements)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_inlines",
+      "description": "Calls inlined into a function (PDB inline sites) with their source lines",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (address or name; any address inside it). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_locals",
+      "description": "PDB parameters and locals of a function with their locations (registers, frame slots, ranges)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (address or name; any address inside it). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_prototype",
+      "description": "Prototype of a function or import (user, debug info, then the bundled type libraries by name)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "description": "Function / import address or name, or any symbol name (CreateFileW)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["symbol"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_proximity",
+      "description": "Cross-reference graph around an item: what references it and what it references (functions, imports, strings, data), to a depth",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function, string, import slot or data address (or a name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Reference steps to follow (default 1, max 8)"
+          },
+          "max": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items (default 100)"
+          },
+          "format": {
+            "type": "string",
+            "description": "Output: text (default), json (same as --json) or dot (Graphviz)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_type",
+      "description": "Definition and layout (offsets, sizes, fields) of a type from the program's table or the bundled libraries",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Type name (DWORD, struct _PEB, enum color, ...)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "history",
+      "description": "The undo log: every edit with its source (gui / cli / agent)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Only edits from gui, cli or agent"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "il2cpp_info",
+      "description": "Unity IL2CPP metadata: summary, or images / classes / methods / strings / usages",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "list": {
+            "type": "string",
+            "description": "What to list: images, classes, methods, strings, usages (default: summary)"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only items whose name / text contains this (case-insensitive)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "import_symbols",
+      "description": "Apply a symbol map (.map, nm output, address-name list) as user names; one undo step",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Symbol map: MSVC / lld .map, nm output or \"address name\" lines"
+          },
+          "format": {
+            "type": "string",
+            "description": "auto (default), map, nm or list"
+          },
+          "no_rebase": {
+            "type": "boolean",
+            "description": "Keep .map addresses even when its preferred base differs from the image base"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_annotations",
+      "description": "User names, comments, bookmarks, tags, function edits, defines and prototypes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "name, comment, bookmark, tag, function, define or prototype (default all)"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only entries whose text contains this (case-insensitive)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_classes",
+      "description": "C++ classes from RTTI (MSVC / Itanium) with their base classes (bytecode modules: their types)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only classes whose name contains this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_crypto",
+      "description": "Crypto tables (AES, DES, Blowfish, SHA / MD5, CRC, Base64, ...) and functions using crypto constants",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only hits whose label or algorithm contains this text (case-insensitive)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_dynamic_imports",
+      "description": "Run-time imports: LoadLibrary / GetModuleHandle / dlopen libraries, GetProcAddress / dlsym names, export-name hashes (lazy_importer, Metasploit, SysWhispers, HashDB schemes); --project resolves them across programs",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only lookups whose library / name contains this text"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Only this kind: module, proc, hash or table"
+          },
+          "all": {
+            "type": "boolean",
+            "description": "Also list export-hash candidates that were not cracked"
+          },
+          "project": {
+            "type": "boolean",
+            "description": "Resolve each lookup to the export of a program in the project (implicit: the libraries next to the binary)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_equates",
+      "description": "Named constants (enumerators, #defines) with a value, from the program's types and the bundled libraries",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value (decimal, 0x hex, negative)"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Operand width in bytes: 1, 2, 4 (default) or 8"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["value"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_exports",
+      "description": "Exported functions (and forwarders)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only items whose name contains this text (case-insensitive)"
+          },
+          "mangled": {
+            "type": "boolean",
+            "description": "Text output: also show the raw (mangled) name of demangled symbols (JSON always has it)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_functions",
+      "description": "Functions found by the analysis (with user names)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only functions whose name contains this text (case-insensitive)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_imports",
+      "description": "Imported functions with their IAT slots",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only items whose name contains this text (case-insensitive)"
+          },
+          "mangled": {
+            "type": "boolean",
+            "description": "Text output: also show the raw (mangled) name of demangled symbols (JSON always has it)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_members",
+      "description": "Members of an archive, fat Mach-O, zip, firmware container, installer or wrapped program (payloads in PE / ELF / Mach-O files too)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Archive (.a / .lib), fat Mach-O, zip, firmware file, installer or wrapped program"
+          },
+          "member": {
+            "type": "string",
+            "description": "List the members of this nested container ('!' between levels: a.xapk!base.apk)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_names",
+      "description": "Search every name (functions, imports, exports, labels, user names)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Ranked search: exact, prefix, word start, then substring (all names if empty)"
+          },
+          "mangled": {
+            "type": "boolean",
+            "description": "Text output: also show the raw (mangled) name of demangled symbols (JSON always has it)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_overlaps",
+      "description": "Instructions of overlapping streams (jumps into the middle of an instruction)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_patches",
+      "description": "Patched byte runs with their original bytes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_programs",
+      "description": "Programs of the project with their libraries and resolved imports (* = open)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project file (.pgproj); default: the open program's project"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_resources",
+      "description": "Embedded resources (PE resources, .NET manifest resources, Android arsc, jar resources)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only resources whose name or type contains this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_segments",
+      "description": "Segment (section) table",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_strings",
+      "description": "String literals with reference counts",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only strings containing this text (case-insensitive)"
+          },
+          "min": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Minimum length in characters"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_switches",
+      "description": "Recovered jump tables (switch statements)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only tables in functions whose name contains this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_syscalls",
+      "description": "System call sites with numbers and names (Linux x86-64 / i386 tables, Windows ntdll / win32u)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only syscalls whose name contains this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_types",
+      "description": "Named types (structs, unions, enums, typedefs) of the program's type table or a bundled library",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Substring of the type name"
+          },
+          "lib": {
+            "type": "string",
+            "description": "Table: program (default) or a bundled library (win32-x64, ucrt-x64, posix-x64, uefi-x64, ...)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "list_vtables",
+      "description": "Virtual function tables found through RTTI",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only vftables whose class name contains this text"
+          },
+          "slots": {
+            "type": "boolean",
+            "description": "List the virtual functions of each vftable"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "manifest",
+      "description": "The program's description of itself: module, entry, versions, dependencies, contained payloads",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "metadata",
+      "description": "Raw metadata tables of the format (.NET tables, constant pool, dex / wasm sections, MSI tables, installer entries, module tables, container members)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "Table name (without it: the list of tables)"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only rows with a cell containing this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "open_binary",
+      "description": "Open a binary (or .pgdb / .pgproj) for the following commands",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Binary, .pgdb database or .pgproj project to open"
+          },
+          "program": {
+            "type": "string",
+            "description": "Program of a project to open (name, path or index; default: the first)"
+          },
+          "no_db": {
+            "type": "boolean",
+            "description": "Don't load the database saved next to the binary"
+          },
+          "member": {
+            "type": "string",
+            "description": "Archive / container member or fat slice to open (name, path or #index)"
+          },
+          "format": {
+            "type": "string",
+            "description": "Force the format: pe, te, elf, macho, coff, raw"
+          },
+          "arch": {
+            "type": "string",
+            "description": "Architecture for raw files: x86-16, x86, x64"
+          },
+          "base": {
+            "type": "string",
+            "description": "Base address (hex) for raw files / objects"
+          },
+          "entry": {
+            "type": "string",
+            "description": "Entry point (hex VA) for raw files"
+          },
+          "no_debug_info": {
+            "type": "boolean",
+            "description": "Don't load PDB / DWARF / separate debug files"
+          },
+          "pdb": {
+            "type": "string",
+            "description": "PDB file to load instead of searching by the image's RSDS record"
+          },
+          "no_pdb": {
+            "type": "boolean",
+            "description": "Don't load a PDB"
+          },
+          "metadata": {
+            "type": "string",
+            "description": "Unity IL2CPP global-metadata.dat to use instead of searching next to the binary"
+          },
+          "project": {
+            "type": "string",
+            "description": "Project (.pgproj) the binary belongs to, for cross-program navigation (resolve_import, xrefs project=true)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "open_program",
+      "description": "Switch to another program of the project (saves the current database first)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "program": {
+            "type": "string",
+            "description": "Program of the project (name, path or id from list_programs)"
+          },
+          "address": {
+            "type": "string",
+            "description": "Address in it to report (e.g. from resolve_import), checked against the image"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["program"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "oplog",
+      "description": "Annotation op log: export this database's edits, import / merge another user's log (conflicts listed)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "export (this database's log to the file), import (merge the file's log in and apply it), merge (merge only, list conflicts; --out writes the merged log)"
+          },
+          "file": {
+            "type": "string",
+            "description": "Op-log file (JSON)"
+          },
+          "author": {
+            "type": "string",
+            "description": "Author recorded for this database's ops (default: the edit source: gui / cli / agent)"
+          },
+          "out": {
+            "type": "string",
+            "description": "merge: write the merged log here"
+          },
+          "keep_local": {
+            "type": "boolean",
+            "description": "import: conflicts keep this database's value (default: the later edit wins)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["action", "file"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "parse_header",
+      "description": "Add the types and prototypes of a C header to the program's types; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "C header file (its relative #includes are followed)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["file"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch",
+      "description": "Patch bytes (hex) or assembled code at an address; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "data": {
+            "type": "string",
+            "description": "Hex bytes (\"90 90\"), or assembly with --asm"
+          },
+          "asm": {
+            "type": "boolean",
+            "description": "data is Intel-syntax assembly (statements separated by ';')"
+          },
+          "no_pad": {
+            "type": "boolean",
+            "description": "--asm: don't fill the rest of the last overwritten instruction with NOPs"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "data"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch_always",
+      "description": "Make a conditional branch unconditional (jmp); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Conditional branch (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch_invert",
+      "description": "Invert a conditional branch (jz <-> jnz); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Conditional branch (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch_never",
+      "description": "Make a conditional branch never taken (NOPs); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Conditional branch (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch_nop",
+      "description": "Replace instructions (or bytes) with NOPs; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "First instruction (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of instructions (default 1)"
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of bytes instead of instructions"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "patch_revert",
+      "description": "Restore the original bytes of a patch; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Patched address (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Bytes to restore (default: the whole patched run at the address)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "pdb_info",
+      "description": "The program's PDB: path, GUID / age match, contents, warnings, timings",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "port_annotations",
+      "description": "Port user names, comments and prototypes from another version's database to this one",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "other": {
+            "type": "string",
+            "description": "The other version whose database (<file>.pgdb) holds the annotations"
+          },
+          "apply": {
+            "type": "boolean",
+            "description": "Write the ported annotations into this database (one undo step); default: only list them"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "With --apply: also replace different user values here (conflicts)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["other"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "program_info",
+      "description": "Headers, directories, analysis summary and timings",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "project_add",
+      "description": "Add binaries to a project (files, folders, wildcard patterns; any binaries, not only libraries)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project file (.pgproj)"
+          },
+          "binary": {
+            "type": "string",
+            "description": "Binaries to add: files, folders (their PE / ELF / Mach-O images) or wildcard patterns (databases: <binary>.pgdb)"
+          },
+          "member": {
+            "type": "string",
+            "description": "Container member to add (archive member, fat slice, UEFI module)"
+          },
+          "deps": {
+            "type": "boolean",
+            "description": "Also add the libraries they depend on found next to them (DLLs, DT_NEEDED, dylibs), recursively"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["project", "binary"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "project_create",
+      "description": "Create a project file, optionally with binaries (several unrelated exes / dlls, folders, patterns)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project file to create (.pgproj)"
+          },
+          "binary": {
+            "type": "string",
+            "description": "Binaries to put in it: files, folders (their PE / ELF / Mach-O images) or wildcard patterns; they need not import each other"
+          },
+          "deps": {
+            "type": "boolean",
+            "description": "Also add the libraries they depend on found next to them, recursively"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["project"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "project_list",
+      "description": "Programs of a project",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project file (.pgproj)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["project"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "project_remove",
+      "description": "Remove a program from a project",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string",
+            "description": "Project file (.pgproj)"
+          },
+          "program": {
+            "type": "string",
+            "description": "Program name, path or index"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["project", "program"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read_bytes",
+      "description": "Hex dump of the image bytes at an address",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Start address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of bytes (default 64, max 65536)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "redo",
+      "description": "Redo the last undone edit",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "rename",
+      "description": "Rename an address (function, label, data); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or current name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "name": {
+            "type": "string",
+            "description": "New name (empty: remove the user name, back to the automatic one)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "rename_variable",
+      "description": "Rename a decompiler variable (stored in the database)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function address or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "var": {
+            "type": "string",
+            "description": "Variable: its current name (a1, v3, var_18, ...) or key (p0, s-24, ...)"
+          },
+          "name": {
+            "type": "string",
+            "description": "New name; omit to restore the automatic name"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "var"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "resolve_import",
+      "description": "Where an import goes: the program, address, name and prototype of the export it binds to in the project",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "import": {
+            "type": "string",
+            "description": "Import name (name, lib!name, #ordinal) or address of its slot, a thunk or a call through it; all imports if omitted"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "rtti_types",
+      "description": "Synthesize C struct and vtable definitions in the type table from RTTI",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "filter": {
+            "type": "string",
+            "description": "Only synthesize classes whose name contains this text (and their bases)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "runtime_metadata",
+      "description": "NativeAOT / GraalVM native-image runtime metadata: module sections, types, string literals, methods",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "what": {
+            "type": "string",
+            "description": "sections | types | strings | methods (default: sections)"
+          },
+          "filter": {
+            "type": "string",
+            "description": "Only items whose name / text contains this (case-insensitive)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "save",
+      "description": "Save the database (.pgdb: user edits + undo log)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Database file (default: <binary>.pgdb, or the one that was opened)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_bytes",
+      "description": "Find a byte pattern (wildcards, nibbles, bit masks)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Hex bytes with wildcards: \"48 8B ?? 05\", nibbles 4?, masks 40&F0, bits b0100x1xx, quoted text"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["pattern"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_insn",
+      "description": "Find instructions (or sequences) by a text pattern",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Instruction text pattern: ? = one operand, * = anything, globs in words (j*), ';' between instructions; e.g. \"mov ?, [rip+?]\", \"call *\", \"push rbp; mov rbp, rsp\""
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["pattern"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_names",
+      "description": "Find names (user, symbols, functions, strings), ranked",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Name or part of it (ranked: exact, prefix, word start, substring)"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_regex",
+      "description": "Find a regular expression in the image bytes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "regex": {
+            "type": "string",
+            "description": "Regular expression over the image bytes: classes, . * + ? {m,n} | (...) ^ $ \\d \\w \\s \\b \\xHH"
+          },
+          "icase": {
+            "type": "boolean",
+            "description": "Ignore ASCII letter case"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["regex"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_scalar",
+      "description": "Find instructions whose immediates / displacements / addresses equal a value or fall in a range",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Value (0x hex or decimal, may be negative); the range start with --max"
+          },
+          "max": {
+            "type": "string",
+            "description": "Range end (inclusive)"
+          },
+          "signed": {
+            "type": "boolean",
+            "description": "Compare as signed numbers"
+          },
+          "what": {
+            "type": "string",
+            "description": "Comma list of imm, disp, addr (default imm,disp)"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["value"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_strings",
+      "description": "Find analysis strings by substring or regex (UTF-16 strings decoded)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Substring (or regex with --regex)"
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "The query is a regular expression"
+          },
+          "icase": {
+            "type": "boolean",
+            "description": "Ignore ASCII letter case"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_text",
+      "description": "Find text in the image bytes (ASCII / UTF-16LE)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to find (UTF-8)"
+          },
+          "encoding": {
+            "type": "string",
+            "description": "ascii, utf16 or both (default)"
+          },
+          "icase": {
+            "type": "boolean",
+            "description": "Ignore ASCII letter case"
+          },
+          "from": {
+            "type": "string",
+            "description": "Start address (VA or name; default: the image start). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "to": {
+            "type": "string",
+            "description": "End address, exclusive. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "scope": {
+            "type": "string",
+            "description": "all (default), code (executable segments) or data"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Resume point: next_cursor of the previous call"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of hits to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_comment",
+      "description": "Set or remove a comment (eol / pre / func / decomp); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "text": {
+            "type": "string",
+            "description": "Comment text (empty: remove)"
+          },
+          "kind": {
+            "type": "string",
+            "description": "eol (default), pre (line before), func (function header) or decomp (decompiler)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_equate",
+      "description": "Show an instruction operand with an enum's (or a constant's) name; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Instruction address. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "operand": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Operand index (0 = first)"
+          },
+          "name": {
+            "type": "string",
+            "description": "Enum (or constant) name; empty: remove"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "operand"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_function_end",
+      "description": "Extend a function over the following unowned code; re-runs the analysis; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (start, name or any address inside). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "end": {
+            "type": "string",
+            "description": "New end address (exclusive). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "end"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_function_type",
+      "description": "Set a function prototype (a C declaration or function type; names from the program's types and the bundled libraries); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (start, name or any address inside). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "prototype": {
+            "type": "string",
+            "description": "C prototype, e.g. \"int __fastcall f(char* s)\" (empty: remove)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_inline",
+      "description": "Decompiler inlining: inline this call / every call to this function, never inline it, or back to the default (undoable)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "A call instruction (this call) or a function start / name (every call to it). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "mode": {
+            "type": "string",
+            "description": "on (inline), off (never inline) or default (the --inline option decides)"
+          },
+          "site": {
+            "type": "boolean",
+            "description": "The address is a call instruction even though a function starts there"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "mode"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "set_stack_var",
+      "description": "Name and type a stack frame slot of a function (offsets as get_frame shows them; empty name and type: remove); undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Function (start, name or any address inside). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "offset": {
+            "type": "string",
+            "description": "Frame offset from the entry stack pointer (-0x28, 8, ...)"
+          },
+          "name": {
+            "type": "string",
+            "description": "Variable name (empty: none)"
+          },
+          "type": {
+            "type": "string",
+            "description": "C type text (int, char[16], struct _GUID *, ...)"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "offset"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "show_data",
+      "description": "Typed data at an address: fields with types and values (applied or debug-info types)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address inside a typed data item. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "signatures",
+      "description": "Library signature sets: make one from object files / libraries, or show one",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "make: build a set from objects / libraries; info: show a set"
+          },
+          "inputs": {
+            "type": "string",
+            "description": "make: .obj / .o / .lib / .a files or directories (space-separated); info: the .pgsig file"
+          },
+          "out": {
+            "type": "string",
+            "description": "make: output .pgsig file"
+          },
+          "name": {
+            "type": "string",
+            "description": "make: set (library) name stored in the file"
+          },
+          "list": {
+            "type": "boolean",
+            "description": "info: list the signatures"
+          },
+          "filter": {
+            "type": "string",
+            "description": "info --list: only names containing this text"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["action", "inputs"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "source_lines",
+      "description": "Source file:line of an address, or every line of a function",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address or function (VA or name). Hex VA (e.g. 0x140001000) or a name."
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "tag",
+      "description": "Add or remove a tag on an address; undoable",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Tag (no spaces), e.g. crypto, todo"
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove the tag instead"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address", "tag"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "typelib_export",
+      "description": "A type table (the program's or a bundled library) as a C header",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lib": {
+            "type": "string",
+            "description": "program (default) or a bundled library name"
+          },
+          "out": {
+            "type": "string",
+            "description": "Write the header to this file instead of the output"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "undo",
+      "description": "Undo the last edit (any source: GUI, CLI or agent)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "xrefs",
+      "description": "References to and from an address or function",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Address (VA) or name. Hex VA (e.g. 0x140001000) or a name."
+          },
+          "direction": {
+            "type": "string",
+            "description": "to, from or both (default both)"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Index of the first item to return (from next_cursor of a previous call)"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Maximum number of items to return"
+          },
+          "project": {
+            "type": "boolean",
+            "description": "Also across the project: where an import goes, and callers of an export in other programs"
+          },
+          "json": {
+            "type": "boolean",
+            "description": "Return the result as JSON instead of compact text"
+          }
+        },
+        "required": ["address"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

@@ -137,7 +137,7 @@ static bool insn_xrefs(Builder* b) {
         jobs[i].offset = total;
         total += jobs[i].count;
     }
-    const u32 reserve = total + b->cases.count + img->reloc_count + 256;
+    const u32 reserve = total + b->cases.count + b->vsa_xrefs.count + img->reloc_count + 256;
     if (!vec_reserve(&b->xrefs, reserve)) { free(kinds); return false; }
     for (u32 i = 0; i < parts; ++i) {
         jobs[i].out = b->xrefs.data;
@@ -209,6 +209,10 @@ bool build_xrefs(Builder* b) {
     if (!add_imm_xrefs(b)) return false;
     for (u32 i = 0; i < b->cases.count; ++i)
         if (!vec_push(&b->xrefs, Xref{ b->cases.data[i].jmp, b->cases.data[i].target, XREF_JUMP })) return false;
+    for (u32 i = 0; i < b->vsa_xrefs.count; ++i) {
+        const Xref& r = b->vsa_xrefs.data[i];
+        if (r.to < img->mem_size && !vec_push(&b->xrefs, r)) return false;
+    }
     for (u32 i = 0; i < img->reloc_count; ++i) {
         const Rva site = img->relocs[i];
         u64 va = 0;

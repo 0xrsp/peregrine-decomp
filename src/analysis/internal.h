@@ -50,6 +50,7 @@ struct Builder {
     Vec<Edge> edges;
     Vec<Func> funcs;
     Vec<Xref> xrefs;
+    Vec<Xref> vsa_xrefs;              // indirect call targets resolved by vsa_pass.cpp (merged into xrefs)
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
     Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
@@ -93,6 +94,7 @@ struct ExecRange {
 bool in_exec(const Image* img, ExecRange* cache, Rva rva);
 bool has_reloc(const Image* img, Rva site);
 bool after_padding(const Image* img, Rva t);
+bool has_frame_prologue(const Image* img, Rva rva);   // discover.cpp: x86 / x64 frame-building prologue
 bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0, 66 / 2E prefixed)
 void add_seed(Builder* b, Rva rva, u32 flags);
 void push_work(Builder* b, Rva rva, u32 cs = NO_CS);   // cs: x86-16 code segment base of the target (NO_CS = from the address)
@@ -110,6 +112,7 @@ bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function 
 void collect_fixed_seeds(Builder* b);         // discover.cpp: entry, exports, .pdata, TLS, CFG, SafeSEH
 bool discover(Builder* b);                    // discover.cpp: one recursive-descent round over all seeds
 bool build_cfg(Builder* b);                   // cfg.cpp: sorted insns -> blocks, edges, functions, noreturn
+bool resolve_vsa(Builder* b);                 // vsa_pass.cpp: PIR VSA feedback for unresolved indirect jumps/calls
 u32 insn_index_of(const Builder* b, Rva rva); // cfg.cpp: sorted instruction starting at rva (after build_cfg), or NONE
 void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers -> absolute operand targets
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted

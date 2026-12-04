@@ -138,6 +138,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->edges);
     vec_free(&b->funcs);
     vec_free(&b->xrefs);
+    vec_free(&b->vsa_xrefs);
     vec_free(&b->xrefs_from);
     vec_free(&b->strings);
     vec_free(&b->cases);
@@ -416,6 +417,29 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_cfg += (timer_now() - t2) * 1000.0;
         a->stats.rounds = round + 1;
         if (!ok) break;
+        // VSA feedback: resolve indirect jumps / calls missed by pattern switch matching (bounded to 2 rounds).
+        for (u32 vr = 0; ok && vr < 2 && !cancelled(&b); ++vr) {
+            ProfScope ps("an:vsa");
+            if (!resolve_vsa(&b)) break;
+            set_phase(&b, AP_DISCOVER);
+            const f64 tv1 = timer_now();
+            ok = run_worklist(&b);
+            if (ok) {
+                for (u32 si = 0; si < 16 && ok; ++si) {
+                    const f64 ts = timer_now();
+                    const u32 sn = resolve_switches(&b);
+                    pass_time(&b, PASS_SWITCHES, ts);
+                    if (!sn) break;
+                    ok = run_worklist(&b);
+                }
+            }
+            const f64 tv2 = timer_now();
+            set_phase(&b, AP_CFG);
+            ok = ok && build_cfg(&b);
+            a->stats.ms_discover += (tv2 - tv1) * 1000.0;
+            a->stats.ms_cfg += (timer_now() - tv2) * 1000.0;
+        }
+        if (!ok) break;
         const f64 t5 = timer_now();
         {
             ProfScope ps("an:sigs");
@@ -656,7 +680,7 @@ void an_build_dynimport_lookup(Analysis* a) {
     u32 valid = 0;
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
-        if (d.slot != RVA_NONE && (d.name || d.kind == DI_MODULE)) ++valid;
+        if (d.slot != RVA_NONE && (d.name || (d.flags & DIF_ORDINAL) || d.kind == DI_MODULE)) ++valid;
     }
     if (!valid) { L->dyn_slots = nullptr; L->dyn_slot_mask = 0; return; }
     u32 cap = 16;
@@ -667,7 +691,7 @@ void an_build_dynimport_lookup(Analysis* a) {
     const u32 mask = cap - 1;
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
-        if (d.slot == RVA_NONE || (!d.name && d.kind != DI_MODULE)) continue;
+        if (d.slot == RVA_NONE || (!d.name && !(d.flags & DIF_ORDINAL) && d.kind != DI_MODULE)) continue;
         u32 s = (d.slot * 2654435761u) & mask;
         while (tbl[s].slot != RVA_NONE && tbl[s].slot != d.slot) s = (s + 1) & mask;
         if (tbl[s].slot == RVA_NONE) tbl[s] = { d.slot, i };     // first match wins (matches linear scan)
@@ -938,15 +962,24 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
         if (const char* label = an_label_at(a, rva)) return label;
     if ((flags & BF_XREF_TO) && a->dynimport_count)
         if (const DynImport* d = an_dynimport_slot(a, rva)) {     // pointer global filled by GetProcAddress & co.
-            if (d->kind == DI_MODULE || !d->name) {
+            if (d->kind == DI_MODULE) {
                 const char* lib = d->lib ? d->lib : "lib";
                 const char* leaf = lib;
                 for (const char* p = lib; *p; ++p)
                     if (*p == '\\' || *p == '/') leaf = p + 1;
                 const char* dot = strrchr(leaf, '.');
                 snprintf(buf, cap, "hmod_%.*s", dot ? (int)(dot - leaf) : (int)strlen(leaf), leaf);
-            } else {
+            } else if (d->name) {
                 snprintf(buf, cap, "dyn_%s", d->name);
+            } else if (d->flags & DIF_ORDINAL) {
+                snprintf(buf, cap, "dyn_ord_%u", (unsigned)d->ordinal);
+            } else {
+                const char* lib = d->lib ? d->lib : "lib";
+                const char* leaf = lib;
+                for (const char* p = lib; *p; ++p)
+                    if (*p == '\\' || *p == '/') leaf = p + 1;
+                const char* dot = strrchr(leaf, '.');
+                snprintf(buf, cap, "hmod_%.*s", dot ? (int)(dot - leaf) : (int)strlen(leaf), leaf);
             }
             return buf;
         }

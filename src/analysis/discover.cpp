@@ -108,6 +108,34 @@ static inline bool after_padding_in_seg(const Image* img, Rva seg_lo, Rva t) {
     return !rt || rt->root == t;
 }
 
+// Frame-building prologue (x64 home-space save / push non-volatile / sub rsp / mov rax|r11, rsp; x86 push ebp;
+// mov ebp, esp / hot-patch mov edi, edi / __SEH_prolog4). Optionally skips IBT endbr64 / endbr32.
+bool has_frame_prologue(const Image* img, Rva p) {
+    if (p >= img->mem_size) return false;
+    u32 avail = img->mem_size - p;
+    const u8* c = img->mem + p;
+    if (avail >= 4 && c[0] == 0xF3 && c[1] == 0x0F && c[2] == 0x1E && (c[3] == 0xFA || c[3] == 0xFB)) {
+        c += 4;
+        avail -= 4;
+    }
+    if (img->arch == ARCH_X64) {
+        if (avail >= 4 && c[0] == 0x48 && c[1] == 0x89 &&
+            (c[2] == 0x5C || c[2] == 0x4C || c[2] == 0x54 || c[2] == 0x6C || c[2] == 0x74 || c[2] == 0x7C) && c[3] == 0x24)
+            return true;                                            // mov [rsp+X], rbx / rcx / rdx / rbp / rsi / rdi
+        if (avail >= 4 && c[0] == 0x4C && c[1] == 0x89 && c[3] == 0x24) return true;     // mov [rsp+X], r8 / r9
+        if (avail >= 3 && c[0] == 0x48 && (c[1] == 0x83 || c[1] == 0x81) && c[2] == 0xEC) return true;  // sub rsp, imm
+        if (avail >= 3 && c[0] == 0x48 && c[1] == 0x8B && c[2] == 0xC4) return true;     // mov rax, rsp
+        if (avail >= 3 && c[0] == 0x4C && c[1] == 0x8B && c[2] == 0xDC) return true;     // mov r11, rsp
+        if (avail >= 2 && c[0] == 0x40 && c[1] >= 0x53 && c[1] <= 0x57) return true;     // push rbx..rdi (REX form)
+        if (avail >= 2 && c[0] == 0x41 && c[1] >= 0x54 && c[1] <= 0x57) return true;     // push r12..r15
+        return avail >= 2 && (c[0] == 0x55 || c[0] == 0x53 || c[0] == 0x56 || c[0] == 0x57) &&
+               (c[1] == 0x48 || c[1] == 0x41 || (c[1] >= 0x53 && c[1] <= 0x57));
+    }
+    if (avail >= 2 && c[0] == 0x8B && c[1] == 0xFF) return true;
+    if (avail >= 3 && c[0] == 0x55 && ((c[1] == 0x8B && c[2] == 0xEC) || (c[1] == 0x89 && c[2] == 0xE5))) return true;
+    return avail >= 8 && c[0] == 0x6A && c[2] == 0x68 && c[7] == 0xE8;
+}
+
 bool after_padding(const Image* img, Rva t) {
     if (t & 15) return false;
     const Segment* s = image_segment_at(img, t);
@@ -128,16 +156,19 @@ bool has_reloc(const Image* img, Rva site) {
 // jmp [index*4 + table] (x86 switch). The case count comes from the guard right before the jump
 // (cmp reg, N / ja default); without one, the table runs while its entries are relocated pointers into code.
 // The table bytes are marked as data so they are never decoded.
-static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table, u32 cs) {
+static u32 recover_table(Builder* b, ExecRange* ex, u32 ii, Rva jmp, Rva table, u32 cs) {
     const Image* img = b->img;
+    if (table == RVA_NONE) {
+        ++b->indirect_jumps;
+        return 0;
+    }
     const bool rm = img->arch == ARCH_X86_16;
     const u32 ptr = image_ptr_size(img);
     u32 bound = 0;
-    const u32 n = b->insns.count;       // insns[n - 1] is the jmp itself
     // Guard: cmp reg, N / ja default right before the jump; 16-bit code scales the index in between (shl bx, 1).
-    for (u32 gap = 0; gap <= (rm ? 2u : 0u) && n >= 3 + gap && !bound; ++gap) {
-        const Insn& ja = b->insns.data[n - 2 - gap];
-        const Insn& cmp = b->insns.data[n - 3 - gap];
+    for (u32 gap = 0; gap <= (rm ? 2u : 0u) && ii >= 2 + gap && !bound; ++gap) {
+        const Insn& ja = b->insns.data[ii - 1 - gap];
+        const Insn& cmp = b->insns.data[ii - 2 - gap];
         u64 imm = 0;
         const u32 avail = img->mem_size - cmp.rva < 15 ? img->mem_size - cmp.rva : 15;
         if (cmp.rva + cmp.len == ja.rva && ja.flow == FLOW_JCC && x86_is_jump_above(ja.mnemonic) &&
@@ -168,6 +199,7 @@ static void recover_table(Builder* b, ExecRange* ex, Rva jmp, Rva table, u32 cs)
     } else {
         ++b->indirect_jumps;
     }
+    return added;
 }
 
 static bool run_worklist_impl(Builder* b);
@@ -901,7 +933,12 @@ static bool run_worklist_impl(Builder* b) {
                     break;
                 case FLOW_JMP_TABLE:
                     if (!vec_push(&b->insns, in)) return false;     // before the table walk: it looks at the guard
-                    if (!resolve_table_now(b, b->insns.count - 1)) recover_table(b, &ex, rva, t, cs);
+                    if (rm) {
+                        if (!resolve_table_now(b, b->insns.count - 1)) recover_table(b, &ex, b->insns.count - 1, rva, t, cs);
+                    } else if (!resolve_table_now(b, b->insns.count - 1)) {
+                        ++b->indirect_jumps;
+                        vec_push(&b->d.ind_jumps, b->insns.count - 1);
+                    }
                     goto next_work;
                 case FLOW_JMP_IND:
                     if (t == RVA_NONE) {        // jmp reg / [reg+...]: switch (switch.cpp) or computed
@@ -1077,7 +1114,27 @@ static bool drain_switches(Builder* b) {
         const f64 t = timer_now();
         const u32 n = resolve_switches(b);
         pass_time(b, PASS_SWITCHES, t);
-        if (!n) return true;
+        if (n) {
+            if (!run_worklist(b)) return false;
+            continue;
+        }
+        // Fall back to recover_table for any FLOW_JMP_TABLE still pending after resolve_switches returned RES_NONE.
+        Vec<u32>* pending = &b->d.ind_jumps;
+        u32 keep = 0;
+        u32 fallback_added = 0;
+        ExecRange ex = {};
+        for (u32 k = 0; k < pending->count; ++k) {
+            const u32 ii = pending->data[k];
+            if (ii < b->insns.count && b->insns.data[ii].flow == FLOW_JMP_TABLE) {
+                if (b->indirect_jumps) --b->indirect_jumps;
+                const Insn& ji = b->insns.data[ii];
+                fallback_added += recover_table(b, &ex, ii, ji.rva, ji.target, NO_CS);
+            } else {
+                pending->data[keep++] = ii;
+            }
+        }
+        pending->count = keep;
+        if (!fallback_added) return true;
         if (!run_worklist(b)) return false;
     }
     return true;
@@ -1140,6 +1197,7 @@ bool discover(Builder* b) {
     b->indirect_jumps = 0;
     b->switches = 0;
     b->cases.count = 0;
+    b->vsa_xrefs.count = 0;
     b->d.ind_jumps.count = 0;
     b->d.switches.count = 0;
     b->d.computed_jumps = 0;

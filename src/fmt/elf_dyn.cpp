@@ -568,9 +568,10 @@ static bool is_start_main(const ElfCtx* c, Rva target, bool slot) {
     if (target == RVA_NONE) return false;
     if (slot) {
         const Import* im = import_at(c, target);
-        return im && im->name && !strcmp(im->name, "__libc_start_main");
+        return im && im->name && (!strcmp(im->name, "__libc_start_main") || !strcmp(im->name, "__uClibc_main"));
     }
-    return sym_named_at(c, target, "__libc_start_main@plt") || sym_named_at(c, target, "__libc_start_main");
+    return sym_named_at(c, target, "__libc_start_main@plt") || sym_named_at(c, target, "__libc_start_main") ||
+           sym_named_at(c, target, "__uClibc_main@plt") || sym_named_at(c, target, "__uClibc_main");
 }
 
 static bool exec_va(const Image* img, u64 va) {
@@ -578,8 +579,49 @@ static bool exec_va(const Image* img, u64 va) {
     return va && r != RVA_NONE && image_is_exec(img, r);
 }
 
+// Register loaded by an x86 get_pc_thunk (`mov reg, [esp]; ret`), or 0xFF.
+static u8 elf_get_pc_thunk_reg(const Image* img, Rva t) {
+    if (t == RVA_NONE || t >= img->mem_size || img->mem_size - t < 4) return 0xFF;
+    const u8* p = img->mem + t;
+    if (p[0] != 0x8B || (p[1] & 0xC7) != 0x04 || p[2] != 0x24 || p[3] != 0xC3) return 0xFF;
+    const u8 reg = (p[1] >> 3) & 7;
+    return reg == 4 ? 0xFF : reg;
+}
+
+// Reads a 32-bit x86 GOT slot at `slot_rva`: accepts a full VA, an unrelocated RVA in executable memory, or a
+// dynamic reloc / symbol at `slot_rva` matching a defined function.
+static Rva elf_read_got_code(const ElfCtx* c, Rva slot_rva) {
+    const Image* img = c->img;
+    if (slot_rva == RVA_NONE || (u64)slot_rva + 4 > img->mem_size) return RVA_NONE;
+    u32 p = 0;
+    memcpy(&p, img->mem + slot_rva, 4);
+    const Rva r = image_rva(img, (u64)p);
+    if (r != RVA_NONE && image_is_exec(img, r)) return r;
+    if (p > 0 && p < img->mem_size && image_is_exec(img, (Rva)p)) return (Rva)p;
+    if (const Import* im = import_at(c, slot_rva)) {
+        if (im->name) {
+            for (u32 i = 0; i < c->syms.count; ++i) {
+                const ImgSym& s = c->syms.data[i];
+                if (s.kind == ISYM_FUNC && s.name && !strcmp(s.name, im->name) && image_is_exec(img, s.rva)) return s.rva;
+            }
+        }
+    }
+    for (u32 i = 0; i < c->syms.count; ++i) {
+        const ImgSym& s = c->syms.data[i];
+        if (s.rva == slot_rva && s.name) {
+            for (u32 k = 0; k < c->syms.count; ++k) {
+                const ImgSym& t = c->syms.data[k];
+                if (t.kind == ISYM_FUNC && t.rva != slot_rva && t.name && !strcmp(t.name, s.name) && image_is_exec(img, t.rva))
+                    return t.rva;
+            }
+        }
+    }
+    return RVA_NONE;
+}
+
 // glibc / musl _start passes main (and on old glibc __libc_csu_init / fini) to __libc_start_main: x86-64 in
-// rdi / rcx / r8 (lea reg, [rip+X] or mov reg, imm32), i386 as the last push before the call.
+// rdi / rcx / r8 (lea reg, [rip+X] or mov reg, imm32), i386 as the last push before the call (including PIE
+// PIC-base GOT / GOTOFF sequences with `call $+5; pop r; add r, imm` or `call __x86.get_pc_thunk.*`).
 void elf_find_main(ElfCtx* c) {
     Image* img = c->img;
     if (img->entry == RVA_NONE) return;
@@ -591,11 +633,19 @@ void elf_find_main(ElfCtx* c) {
     const u8* m = img->mem + img->entry;
     const u64 va0 = img->base + img->entry;
     u64 rdi = 0, rcx = 0, r8 = 0, last_push = 0;
+    u32 reg_val[8] = {};
+    bool reg_valid[8] = {};
+    if (img->arch == ARCH_X86 && c->info->got != RVA_NONE) {
+        reg_val[3] = (u32)(img->base + c->info->got);
+        reg_valid[3] = true;
+    }
+    bool pending_call5 = false;
+    u32 call5_va = 0;
     Insn in;
     for (u64 i = 0, len = 0; i < avail; i += len) {
-        len = x86_decode(img->arch, m + i, (u32)(avail - i), img->base, (Rva)(img->entry + i), &in);
+        const u32 rem = (u32)(avail - i);
+        len = x86_decode(img->arch, m + i, rem, img->base, (Rva)(img->entry + i), &in);
         if (!len || in.flow == FLOW_RET || in.flow == FLOW_TRAP || in.flow == FLOW_JMP_IND) return;
-        if (i + 5 > avail) return;
         i32 d = 0;
         if (i + 7 <= avail) memcpy(&d, m + i + 3, 4);
         const u64 next7 = va0 + i + 7;
@@ -609,25 +659,92 @@ void elf_find_main(ElfCtx* c) {
             else if (i + 7 <= avail && m[i] == 0x48 && m[i + 1] == 0xC7 && m[i + 2] == 0xC1) rcx = (u64)(i64)d;
             else if (i + 7 <= avail && m[i] == 0x4C && m[i + 1] == 0x8D && m[i + 2] == 0x05) r8 = next7 + (u64)(i64)d;
             else if (i + 7 <= avail && m[i] == 0x49 && m[i + 1] == 0xC7 && m[i + 2] == 0xC0) r8 = (u64)(i64)d;
-            else if (m[i] == 0xBF) { u32 v; memcpy(&v, m + i + 1, 4); rdi = v; }
+            else if (i + 5 <= avail && m[i] == 0xBF) { u32 v; memcpy(&v, m + i + 1, 4); rdi = v; }
         } else {
-            u32 v = 0;
-            if (i + 6 <= avail) memcpy(&v, m + i + 2, 4);
-            if (m[i] == 0x68) { u32 imm; memcpy(&imm, m + i + 1, 4); last_push = imm; }
-            else if (i + 6 <= avail && m[i] == 0xFF && m[i + 1] == 0xB3 && c->info->got != RVA_NONE) {   // push [ebx+X]
-                u64 val = 0;
-                image_read_ptr(img, (Rva)(c->info->got + v), &val);
-                last_push = val;
-            } else if (i + 6 <= avail && m[i] == 0xFF && m[i + 1] == 0x93 && c->info->got != RVA_NONE) {  // call [ebx+X]
-                call = true; slot = true; target = (Rva)(c->info->got + v);
+            if (len == 5 && m[i] == 0xE8 && !m[i + 1] && !m[i + 2] && !m[i + 3] && !m[i + 4]) {
+                pending_call5 = true;
+                call5_va = (u32)(va0 + i + 5);
+                continue;
+            }
+            X86RegUse u;
+            X86RegOps ops;
+            const bool has_u = x86_reg_use(ARCH_X86, m + i, rem, &u);
+            const bool has_o = x86_reg_ops(ARCH_X86, m + i, rem, &ops);
+            if (pending_call5) {
+                pending_call5 = false;
+                if (has_u && u.pop_reg < 8 && u.pop_reg != 4) {
+                    reg_val[u.pop_reg] = call5_va;
+                    reg_valid[u.pop_reg] = true;
+                    continue;
+                }
+            }
+            if (len == 5 && m[i] == 0xE8) {
+                i32 disp;
+                memcpy(&disp, m + i + 1, 4);
+                const Rva ct = image_rva(img, va0 + i + 5 + (u64)(i64)disp);
+                const u8 tr = elf_get_pc_thunk_reg(img, ct);
+                if (tr < 8) {
+                    reg_val[tr] = (u32)(va0 + i + 5);
+                    reg_valid[tr] = true;
+                    continue;
+                }
+            }
+            if (has_u && u.add_reg < 8 && reg_valid[u.add_reg]) {
+                reg_val[u.add_reg] = (u32)(reg_val[u.add_reg] + (u32)u.add_imm);
+            } else if (has_u && has_o && u.mem_access == MEM_OFFSET && ops.dst < 8 && u.mem_base < 8 && reg_valid[u.mem_base]) {
+                reg_val[ops.dst] = (u32)(reg_val[u.mem_base] + (u32)u.mem_disp);
+                reg_valid[ops.dst] = true;
+            } else if (has_u && has_o && u.mem_access == MEM_READ && ops.dst < 8 && u.mem_base < 8 && reg_valid[u.mem_base]) {
+                const Rva slot_rva = image_rva(img, (u64)(u32)(reg_val[u.mem_base] + (u32)u.mem_disp));
+                const Rva code = elf_read_got_code(c, slot_rva);
+                if (code != RVA_NONE) {
+                    reg_val[ops.dst] = (u32)(img->base + code);
+                    reg_valid[ops.dst] = true;
+                } else {
+                    reg_valid[ops.dst] = false;
+                }
+            } else if (has_o && ops.dst < 8 && ops.src < 8) {
+                reg_val[ops.dst] = reg_val[ops.src];
+                reg_valid[ops.dst] = reg_valid[ops.src];
+            } else if (has_o && ops.dst < 8) {
+                u64 imm = 0;
+                if (x86_imm_operand(ARCH_X86, m + i, rem, &imm)) {
+                    reg_val[ops.dst] = (u32)imm;
+                    reg_valid[ops.dst] = true;
+                } else {
+                    reg_valid[ops.dst] = false;
+                }
+            } else if (has_o && ops.push) {
+                if (ops.push == 3) {
+                    u64 imm = 0;
+                    last_push = x86_imm_operand(ARCH_X86, m + i, rem, &imm) ? (u32)imm : 0;
+                } else if (ops.push == 1) {
+                    last_push = (ops.src < 8 && reg_valid[ops.src]) ? (u64)reg_val[ops.src] : 0;
+                } else {
+                    Rva slot_rva = RVA_NONE;
+                    if (has_u && u.mem_base < 8 && reg_valid[u.mem_base])
+                        slot_rva = image_rva(img, (u64)(u32)(reg_val[u.mem_base] + (u32)u.mem_disp));
+                    else if (in.target != RVA_NONE)
+                        slot_rva = in.target;
+                    const Rva code = elf_read_got_code(c, slot_rva);
+                    last_push = code != RVA_NONE ? img->base + code : 0;
+                }
+            } else if (has_u) {
+                for (u8 r = 0; r < 8; ++r)
+                    if (u.written & (1u << r)) reg_valid[r] = false;
+            }
+            if (in.flow == FLOW_CALL_IND && has_u && u.mem_base < 8 && reg_valid[u.mem_base]) {
+                call = true;
+                slot = true;
+                target = image_rva(img, (u64)(u32)(reg_val[u.mem_base] + (u32)u.mem_disp));
             }
         }
-        if (i + 6 <= avail && m[i] == 0xFF && m[i + 1] == 0x15) {                 // call [rip+X] / call [X]
+        if (!call && i + 6 <= avail && m[i] == 0xFF && m[i + 1] == 0x15) {         // call [rip+X] / call [X]
             i32 disp;
             memcpy(&disp, m + i + 2, 4);
             const u64 va = img->arch == ARCH_X64 ? va0 + i + 6 + (u64)(i64)disp : (u64)(u32)disp;
             call = true; slot = true; target = image_rva(img, va);
-        } else if (m[i] == 0xE8 || m[i] == 0xE9) {
+        } else if (!call && i + 5 <= avail && (m[i] == 0xE8 || m[i] == 0xE9)) {
             i32 disp;
             memcpy(&disp, m + i + 1, 4);
             call = true; target = image_rva(img, va0 + i + 5 + (u64)(i64)disp);
@@ -642,7 +759,8 @@ void elf_find_main(ElfCtx* c) {
         if (in.flow == FLOW_JMP && !confirmed) return;
         if (confirmed) {
             const u64 main_va = img->arch == ARCH_X64 ? rdi : last_push;
-            const Rva r = image_rva(img, main_va);
+            Rva r = image_rva(img, main_va);
+            if (r == RVA_NONE && img->arch == ARCH_X86 && main_va > 0 && main_va < img->mem_size) r = (Rva)main_va;
             if (r != RVA_NONE && image_is_exec(img, r)) {
                 elf_add_sym(c, r, 0, "main", ISYM_FUNC, true);
                 const Rva init = image_rva(img, rcx), fini = image_rva(img, r8);

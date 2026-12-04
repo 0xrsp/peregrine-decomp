@@ -12,11 +12,16 @@
 #include "core/sort.h"
 #include "core/vec.h"
 #include <windows.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace {
+
+#include "analysis/syscalls_win_builds.inc"
+
+std::atomic<u32> g_ord_slot_seen{ 0 };
 
 constexpr u32 MAX_BACK_BLOCKS = 6;
 constexpr u32 MAX_DEPTH = 6;            // register copies followed backwards
@@ -45,6 +50,10 @@ enum ResolverKind : u8 {
     RK_GETTER1,                         // the same, the name is the only argument (wglGetProcAddress)
     RK_MODEX_A, RK_MODEX_W,             // GetModuleHandleEx(flags, name, &handle)
     RK_TABLE,                           // fills a table: (library, count, names, size, table, ...)
+    RK_LDR_LOADDLL,                     // LdrLoadDll(path, flags, &UNICODE_STRING, &hMod)
+    RK_LDR_GETPROC,                     // LdrGetProcedureAddress[Ex](hMod, &ANSI_STRING, ord, &pfn[, flags])
+    RK_MM_GETPROC,                      // MmGetSystemRoutineAddress(&UNICODE_STRING)
+    RK_RTL_INIT_A, RK_RTL_INIT_W,       // RtlInitAnsiString / RtlInitString / RtlInitUnicodeString
 };
 enum ModMode : u8 {
     MOD_NONE, MOD_ARG /* handle argument */, MOD_LIB_A, MOD_LIB_W /* library-name argument */,
@@ -128,6 +137,10 @@ struct Scan {
     Vec<ModWrapper> mod_wrappers;       // library-loader wrappers (sorted linearly, few entries)
     Vec<Resolver> resolvers;
     Vec<Rva> null_handle_sites;         // GetProcAddress(NULL, ...) probes
+    Vec<DynEmuHashProbe> emu_hash_probes;
+    Vec<DynEmuStrProbe> emu_str_probes;
+    bool has_walker;
+    bool promoted_walkers;
     Vec<DynImport> out;
 };
 
@@ -276,6 +289,126 @@ bool is_x64_chkstk_call(const Scan* S, u32 j) {
            d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[1].reg.value) == 0;
 }
 
+const char* import_dll_at(const Image* img, Rva rva);
+void plain_name(const char* n, char* out, u32 cap);
+
+bool is_cdecl_crt_call(const Scan* S, Rva iat_rva) {
+    if (iat_rva == RVA_NONE) return false;
+    if (const char* dll = import_dll_at(S->img, iat_rva)) {
+        if (!_strnicmp(dll, "msvcrt", 6) || !_strnicmp(dll, "ucrtbase", 8) || !_strnicmp(dll, "msvcr", 5) ||
+            !_strnicmp(dll, "vcruntime", 9) || !_strnicmp(dll, "api-ms-win-crt-", 15))
+            return true;
+    }
+    const Symbol* sym = program_symbol_at(S->a->prog, iat_rva);
+    if (!sym || sym->kind != SYM_IMPORT || !sym->name) return false;
+    char n[64];
+    plain_name(sym->name, n, sizeof(n));
+    static const char* const cdecls[] = {
+        "sprintf", "sprintf_s", "swprintf", "swprintf_s", "snprintf", "_snprintf", "_snprintf_s",
+        "_snwprintf", "_snwprintf_s", "vsnprintf", "vswprintf_s", "_vsnprintf", "_vsnwprintf",
+        "strcpy", "strcpy_s", "strncpy", "wcscpy", "wcscpy_s", "wcsncpy",
+        "strcat", "strcat_s", "wcscat", "wcscat_s", "strlen", "wcslen",
+        "memcpy", "memcpy_s", "memmove", "memset", "malloc", "calloc", "realloc", "free",
+        "strcmp", "strncmp", "wcsncmp", "_stricmp", "_wcsicmp", "strchr", "strrchr", "strstr", "wcsrchr",
+        "printf", "fprintf", "sscanf", "swscanf",
+    };
+    for (const char* c : cdecls)
+        if (!strcmp(n, c)) return true;
+    return false;
+}
+
+// x86 callee stack-pop amount in bytes for call instruction `j`. Returns false when unknown.
+bool x86_callee_pop(const Scan* S, u32 j, i32* pop_out) {
+    const Analysis* a = S->a;
+    const Insn& in = a->insns[j];
+    const Block& b = a->blocks[in.block];
+    // 1. Immediate `add esp, imm` right after the call -> caller pops (cdecl).
+    if (j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len && a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD) {
+        Dec d;
+        if (decode(S, a->insns[j + 1].rva, &d) && d.in.operand_count_visible >= 2 &&
+            d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
+            d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            *pop_out = 0;
+            return true;
+        }
+    }
+    // 2. Known stdcall resolver target.
+    if (in.target != RVA_NONE) {
+        if (const u8 args = target_args(S, in.target)) {
+            *pop_out = 4 * (i32)args;
+            return true;
+        }
+        Rva imp_rva = in.target;
+        // 3. Internal callee's `ret imm16` (`C2 iw`) / `ret` (`C3`), or unwrap 1-insn import thunk.
+        const u32 cf = in.flow == FLOW_CALL ? an_func_at(a, in.target) : NONE;
+        if (cf != NONE && a->funcs[cf].block_count > 0) {
+            const Func& fn = a->funcs[cf];
+            if (fn.insn_count == 1) {
+                const Insn& t = a->insns[a->blocks[fn.first_block].first_insn];
+                if (t.flow == FLOW_JMP_IND && t.target != RVA_NONE) imp_rva = t.target;
+            } else if (fn.block_count <= 32) {
+                i32 ret_pop = -1;
+                bool ok = true;
+                for (u32 bk = fn.first_block; bk < fn.first_block + fn.block_count && ok; ++bk) {
+                    const Block& kb = a->blocks[bk];
+                    if (!kb.insn_count) continue;
+                    const Insn& last = a->insns[kb.first_insn + kb.insn_count - 1];
+                    if (last.flow != FLOW_RET || last.rva >= S->img->mem_size) continue;
+                    const u8 op = S->img->mem[last.rva];
+                    i32 p = -1;
+                    if (op == 0xC3) p = 0;
+                    else if (op == 0xC2 && last.rva + 3 <= S->img->mem_size) {
+                        u16 iw = 0;
+                        memcpy(&iw, S->img->mem + last.rva + 1, 2);
+                        if (iw <= 64 && (iw & 3) == 0) p = (i32)iw;
+                    }
+                    if (p < 0) { ok = false; break; }
+                    if (ret_pop < 0) ret_pop = p;
+                    else if (ret_pop != p) ok = false;
+                }
+                if (ok && ret_pop >= 0) {
+                    *pop_out = ret_pop;
+                    return true;
+                }
+            }
+        }
+        // 4. Import `@N` stdcall decoration (`_Foo@12`).
+        if (const Symbol* sym = program_symbol_at(a->prog, imp_rva); sym && sym->kind == SYM_IMPORT && sym->name) {
+            if (const char* at = strrchr(sym->name, '@')) {
+                char* end = nullptr;
+                const unsigned long n = strtoul(at + 1, &end, 10);
+                if (end && end != at + 1 && !*end && n <= 64 && (n & 3) == 0) {
+                    *pop_out = (i32)n;
+                    return true;
+                }
+            }
+        }
+        // 5. Known cdecl CRT DLL / function list.
+        if (is_cdecl_crt_call(S, imp_rva)) {
+            *pop_out = 0;
+            return true;
+        }
+    }
+    // 6. Intra-block later `add esp, imm` reconciliation (MSVC /O2 merged cdecl pops after `swprintf_s` etc.).
+    for (u32 k = j + 1; k < b.first_insn + b.insn_count; ++k) {
+        const Insn& nx = a->insns[k];
+        if (is_call(nx.flow)) continue;
+        X86RegOps nops;
+        if (!reg_ops(S, nx, &nops)) break;
+        if (nops.push) continue;
+        if (!(nops.written & 0x10)) continue;
+        Dec d;
+        if (decode(S, nx.rva, &d) && d.in.mnemonic == ZYDIS_MNEMONIC_ADD && d.in.operand_count_visible >= 2 &&
+            d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, d.op[0].reg.value) == 4 &&
+            d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && d.op[1].imm.value.s > 0 && (d.op[1].imm.value.s & 3) == 0) {
+            *pop_out = 0;
+            return true;
+        }
+        break;
+    }
+    return false;
+}
+
 i32 sp_step(const Scan* S, u32 j, i32 sp) {
     if (sp == SP_UNKNOWN) return SP_UNKNOWN;
     const Analysis* a = S->a;
@@ -286,14 +419,16 @@ i32 sp_step(const Scan* S, u32 j, i32 sp) {
     const i32 ps = S->x64 ? 8 : 4;
     if (is_call(in.flow)) {
         if (S->x64) return sp;
-        const bool caller_pops = j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len &&
-                                 a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD;
-        const u8 args = in.target != RVA_NONE ? target_args(S, in.target) : 0;
-        if (!caller_pops && !args && j > b.first_insn && b.func < a->func_count && b.start == a->funcs[b.func].start) {
+        const bool imm_pop = j + 1 < a->insn_count && a->insns[j + 1].rva == in.rva + in.len &&
+                             a->insns[j + 1].mnemonic == ZYDIS_MNEMONIC_ADD;
+        const u8 rargs = in.target != RVA_NONE ? target_args(S, in.target) : 0;
+        if (!imm_pop && !rargs && j > b.first_insn && b.func < a->func_count && b.start == a->funcs[b.func].start) {
             const i32 imm = chkstk_imm(S, j - 1);       // x86 _chkstk / _alloca_probe move esp down by eax
             if (imm && !(imm & 3)) return sp - imm;
         }
-        return caller_pops ? sp : args ? sp + 4 * args : SP_UNKNOWN;
+        i32 pop_bytes = 0;
+        if (x86_callee_pop(S, j, &pop_bytes)) return sp + pop_bytes;
+        return SP_UNKNOWN;
     }
     if (ops.push) return sp - ps;
     if (!(ops.written & 0x10)) return sp;
@@ -644,8 +779,8 @@ bool direct_flow(const Analysis* a, const Insn& in);
 u8 slot_call_write(const Scan* S, u32 j, u8 base, i64 disp, Val* out_val, u32* setter_arg) {
     const Insn& in = S->a->insns[j];
     const u8 k = target_kind(S, in.target);
-    if (k == RK_MODEX_A || k == RK_MODEX_W) {
-        const Val out = call_arg(S, j, 2, MAX_DEPTH - 1);
+    if (k == RK_MODEX_A || k == RK_MODEX_W || k == RK_LDR_LOADDLL) {
+        const Val out = call_arg(S, j, k == RK_LDR_LOADDLL ? 3 : 2, MAX_DEPTH - 1);
         if (out.kind == V_FRAME && out.x == base && (i64)out.c == disp) { *out_val = Val{ V_OUT, j, 0 }; return 1; }
         return 0;
     }
@@ -856,7 +991,7 @@ void plain_name(const char* n, char* out, u32 cap) {
 u8 resolver_of_name(const char* raw) {
     if (!raw) return RK_NONE;
     const char c = raw[0] == '_' ? raw[1] : raw[0];
-    if (c != 'G' && c != 'L' && c != 'd') return RK_NONE;      // GetProcAddress, GetModuleHandle*, LoadLibrary*, dl*
+    if (c != 'G' && c != 'L' && c != 'd' && c != 'M' && c != 'R') return RK_NONE;
     char n[64];
     plain_name(raw, n, sizeof(n));
     if (!strcmp(n, "GetProcAddress")) return RK_GETPROC;
@@ -869,7 +1004,27 @@ u8 resolver_of_name(const char* raw) {
     if (!strcmp(n, "LoadLibraryA") || !strcmp(n, "LoadLibraryExA")) return RK_LOADLIB_A;
     if (!strcmp(n, "LoadLibraryW") || !strcmp(n, "LoadLibraryExW") || !strcmp(n, "LoadPackagedLibrary"))
         return RK_LOADLIB_W;
+    if (!strcmp(n, "LdrGetProcedureAddress") || !strcmp(n, "LdrGetProcedureAddressEx")) return RK_LDR_GETPROC;
+    if (!strcmp(n, "LdrLoadDll")) return RK_LDR_LOADDLL;
+    if (!strcmp(n, "MmGetSystemRoutineAddress")) return RK_MM_GETPROC;
+    if (!strcmp(n, "RtlInitAnsiString") || !strcmp(n, "RtlInitString") || !strcmp(n, "RtlInitAnsiStringEx"))
+        return RK_RTL_INIT_A;
+    if (!strcmp(n, "RtlInitUnicodeString") || !strcmp(n, "RtlInitUnicodeStringEx")) return RK_RTL_INIT_W;
     return RK_NONE;
+}
+
+// Library-loading functions of other libraries by name: Plat_LoadModule, Plat_FindModuleByName, Sys_LoadLibrary, ...
+// Excludes Unload* / Free* / Release* / Close* / Destroy*. Only for imports and looked-up pointers.
+u8 lib_loader_of_name(const char* raw) {
+    if (!raw) return RK_NONE;
+    if (!strstr(raw, "LoadModule") && !strstr(raw, "FindModule") && !strstr(raw, "LoadLibrary")) return RK_NONE;
+    if (strstr(raw, "Unload") || strstr(raw, "Free") || strstr(raw, "Release") || strstr(raw, "Close") || strstr(raw, "Destroy"))
+        return RK_NONE;
+    char n[64];
+    plain_name(raw, n, sizeof(n));
+    const size_t len = strlen(n);
+    if ((len > 0 && n[len - 1] == 'W') || strstr(n, "Wide") || strstr(n, "Unicode")) return RK_LOADLIB_W;
+    return RK_LOADLIB_A;
 }
 
 // Lookup functions of other libraries by name: Plat_GetModuleProcAddress, vkGetInstanceProcAddr, SDL_LoadFunction, ...
@@ -895,13 +1050,18 @@ bool getter_owns_lib(const char* raw) {
 // What a function of this name does, by its name alone (imports and looked-up pointers).
 u8 kind_of_name(const char* n) {
     if (const u8 k = resolver_of_name(n)) return k;
-    return dynimport_table_loader(n) ? (u8)RK_TABLE : getter_of_name(n);
+    if (dynimport_table_loader(n)) return RK_TABLE;
+    if (const u8 k = getter_of_name(n)) return k;
+    return lib_loader_of_name(n);
 }
 
-bool is_proc_kind(u8 k) { return k == RK_GETPROC || k == RK_DLSYM || k == RK_GETTER || k == RK_GETTER1; }
+bool is_proc_kind(u8 k) {
+    return k == RK_GETPROC || k == RK_DLSYM || k == RK_GETTER || k == RK_GETTER1 || k == RK_LDR_GETPROC || k == RK_MM_GETPROC;
+}
 bool is_lib_kind(u8 k) { return k == RK_LOADLIB_A || k == RK_LOADLIB_W || k == RK_MOD_A || k == RK_MOD_W || k == RK_DLOPEN; }
 bool is_modex_kind(u8 k) { return k == RK_MODEX_A || k == RK_MODEX_W; }
-bool is_wide_lib(u8 k) { return k == RK_LOADLIB_W || k == RK_MOD_W || k == RK_MODEX_W; }
+bool is_ldr_load_kind(u8 k) { return k == RK_LDR_LOADDLL; }
+bool is_wide_lib(u8 k) { return k == RK_LOADLIB_W || k == RK_MOD_W || k == RK_MODEX_W || k == RK_LDR_LOADDLL; }
 bool is_null_self_kind(u8 k) { return k == RK_MOD_A || k == RK_MOD_W || k == RK_MODEX_A || k == RK_MODEX_W || k == RK_DLOPEN; }
 
 // Text a library lookup function can be asked for (its other string arguments are messages, paths, ...).
@@ -950,6 +1110,10 @@ u8 stdcall_args(const char* raw) {
         { "GetProcAddress", 2 }, { "GetModuleHandleA", 1 }, { "GetModuleHandleW", 1 }, { "LoadLibraryA", 1 },
         { "LoadLibraryW", 1 }, { "LoadLibraryExA", 3 }, { "LoadLibraryExW", 3 }, { "GetModuleHandleExA", 3 },
         { "GetModuleHandleExW", 3 }, { "LoadPackagedLibrary", 2 },
+        { "LdrGetProcedureAddress", 4 }, { "LdrGetProcedureAddressEx", 5 }, { "LdrLoadDll", 4 },
+        { "MmGetSystemRoutineAddress", 1 },
+        { "RtlInitAnsiString", 2 }, { "RtlInitString", 2 }, { "RtlInitAnsiStringEx", 2 },
+        { "RtlInitUnicodeString", 2 }, { "RtlInitUnicodeStringEx", 2 },
     };
     if (!raw) return 0;
     char n[64];
@@ -1437,6 +1601,99 @@ const char* mod_wrapper_lib(Scan* S, u32 ci, const ModWrapper* mw, u32* arg = nu
     return nullptr;
 }
 
+// Static ANSI_STRING / UNICODE_STRING `{ u16 Length; u16 MaximumLength; [u32 pad on x64]; ptr Buffer; }` in image memory.
+bool read_nt_string_static(const Scan* S, Rva rva, bool wide, char* out, u32 cap) {
+    const Image* img = S->img;
+    const u32 ptr_off = S->x64 ? 8 : 4;
+    const u32 ps = S->x64 ? 8 : 4;
+    if (rva == RVA_NONE || rva >= img->mem_size || img->mem_size - rva < ptr_off + ps) return false;
+    u16 len = 0, max_len = 0;
+    memcpy(&len, img->mem + rva, 2);
+    memcpy(&max_len, img->mem + rva + 2, 2);
+    const u32 step = wide ? 2 : 1;
+    if (!len || (len % step) != 0 || (max_len && len > max_len)) return false;
+    const u32 chars = len / step;
+    if (chars >= cap || chars >= MAX_NAME) return false;
+    u64 buf_va = 0;
+    memcpy(&buf_va, img->mem + rva + ptr_off, ps);
+    const Rva br = image_rva(img, buf_va);
+    if (br == RVA_NONE || br >= img->mem_size || img->mem_size - br < len) return false;
+    for (u32 k = 0; k < chars; ++k) {
+        const u32 c = wide ? (u32)img->mem[br + k * 2] | ((u32)img->mem[br + k * 2 + 1] << 8) : img->mem[br + k];
+        if (!c) { out[k] = 0; return k > 0; }
+        if (c < 0x20 || c > 0x7E) return false;
+        out[k] = (char)c;
+    }
+    out[chars] = 0;
+    return chars > 0;
+}
+
+// Resolves an ANSI_STRING (`!wide`) or UNICODE_STRING (`wide`) argument: static struct in image memory, stack/global
+// struct initialized by `RtlInitAnsiString` / `RtlInitString` / `RtlInitUnicodeString`, or direct `.Buffer` store.
+const char* nt_string_arg(Scan* S, u32 ci, const Val& v, bool wide) {
+    char buf[MAX_NAME];
+    const Rva vr = val_ptr(S, v, false);
+    if (vr != RVA_NONE && read_nt_string_static(S, vr, wide, buf, sizeof(buf))) return keep(S, buf);
+    if (v.kind == V_FRAME) {
+        const i64 ptr_off = S->x64 ? 8 : 4;
+        const Val bv = slot_load(S, ci, (u8)v.x, (i64)v.c + ptr_off, 0, false);
+        if (const char* s = str_arg(S, bv, wide)) return s;
+    }
+    if (v.kind != V_FRAME && vr == RVA_NONE) return nullptr;
+    const Analysis* a = S->a;
+    const u32 f = a->blocks[a->insns[ci].block].func;
+    if (f >= a->func_count) return nullptr;
+    const Func& fn = a->funcs[f];
+    const u8 want_k = wide ? (u8)RK_RTL_INIT_W : (u8)RK_RTL_INIT_A;
+    struct Item { u32 blk, end; };
+    Item work[32];
+    u32 seen[32];
+    u32 head = 0, tail = 0, nseen = 0, insns = 0;
+    work[tail++] = Item{ a->insns[ci].block, ci };
+    seen[nseen++] = a->insns[ci].block;
+    while (head < tail) {
+        const Item it = work[head++];
+        const Block& b = a->blocks[it.blk];
+        for (u32 j = it.end; j > b.first_insn;) {
+            --j;
+            if (++insns > MAX_STACK_INSNS) return nullptr;
+            const Insn& in = a->insns[j];
+            if (!is_call(in.flow)) continue;
+            const u8 k = target_kind(S, in.target);
+            if (k != want_k) continue;
+            const Val dst = call_arg_joined(S, j, 0);
+            const bool match = v.kind == V_FRAME ? (dst.kind == V_FRAME && dst.x == v.x && dst.c == v.c)
+                                                 : (val_ptr(S, dst, false) == vr);
+            if (!match) continue;
+            const Val src = call_arg_joined(S, j, 1);
+            if (const char* s = str_arg(S, src, wide)) return s;
+            if (any_str(S, src, buf, sizeof(buf))) return keep(S, buf);
+            return nullptr;
+        }
+        if (b.start == fn.start) continue;
+        if (S->preds && S->preds[it.blk] < a->block_count) {
+            const u32 p = S->preds[it.blk];
+            bool dup = false;
+            for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+            if (!dup && nseen < ARRAY_COUNT(seen) && tail < ARRAY_COUNT(work)) {
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+            continue;
+        }
+        for (u32 p = fn.first_block; p < fn.first_block + fn.block_count; ++p)
+            for (u32 e = 0; e < a->blocks[p].edge_count; ++e) {
+                if (a->edges[a->blocks[p].first_edge + e].to != it.blk) continue;
+                bool dup = false;
+                for (u32 k = 0; k < nseen; ++k) dup |= seen[k] == p;
+                if (dup || nseen == ARRAY_COUNT(seen) || tail == ARRAY_COUNT(work)) continue;
+                seen[nseen++] = p;
+                work[tail++] = Item{ p, a->blocks[p].first_insn + a->blocks[p].insn_count };
+            }
+    }
+    return nullptr;
+}
+
 // Library behind a module handle value; *arg = the function argument it comes from (wrappers), else NONE.
 const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
     *arg = NONE;
@@ -1451,6 +1708,7 @@ const char* module_lib(Scan* S, const Val& v, u32* arg, u8* lib_mode) {
         const Insn& in = S->a->insns[v.x];
         const u8 k = target_kind(S, in.target);
         if (is_modex_kind(k)) return modex_lib(S, v.x, k, arg, lib_mode);
+        if (is_ldr_load_kind(k)) return nt_string_arg(S, v.x, call_arg_joined(S, v.x, 2), true);
         if (in.target != RVA_NONE && direct_flow(S->a, in))
             if (const ModWrapper* mw = mod_wrapper_at(S, in.target)) return mod_wrapper_lib(S, v.x, mw, arg, lib_mode);
         return nullptr;
@@ -1570,16 +1828,381 @@ bool take_site(Scan* S, u32 i) {
     return first;
 }
 
+// Forward-follow a function pointer written via out-parameter `&slot` (LdrGetProcedureAddress arg3).
+void follow_out_slot(const Scan* S, u32 ci, const Val& out_ptr, Rva* use, Rva* slot) {
+    *use = *slot = RVA_NONE;
+    if (out_ptr.kind == V_ADDR || (out_ptr.kind == V_CONST && out_ptr.c)) {
+        *slot = val_ptr(S, out_ptr, false);
+        return;
+    }
+    if (out_ptr.kind != V_FRAME) return;
+    const Analysis* a = S->a;
+    struct Item { u32 insn; u16 mask; };
+    Item work[MAX_FWD_BLOCKS * 2];
+    u32 seen[MAX_FWD_BLOCKS * 2];
+    u32 nwork = 0, nseen = 0, insns = 0, blocks = 0;
+    work[nwork++] = Item{ ci + 1, 0 };
+    const u16 clobber = caller_saved(S);
+    while (nwork && insns < MAX_FWD_INSNS) {
+        const Item it = work[--nwork];
+        if (it.insn >= a->insn_count) continue;
+        const Block& b = a->blocks[a->insns[it.insn].block];
+        u16 mask = it.mask;
+        u32 j = it.insn;
+        for (; j < b.first_insn + b.insn_count && insns < MAX_FWD_INSNS; ++j, ++insns) {
+            const Insn& in = a->insns[j];
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) break;
+            if (ops.call_reg != 0xFF && (mask & (1u << ops.call_reg)) && *use == RVA_NONE) *use = in.rva;
+            if (guard_dispatch(S, in) && (mask & 1) && *use == RVA_NONE) *use = in.rva;
+            bool slot_match = false;
+            if (ops.mem_index == 0xFF && ops.mem_base != 0xFF) {
+                if (out_ptr.x == BASE_ENTRY_SP && ops.mem_base == 4) {
+                    const i32 sp = sp_at(S, j);
+                    slot_match = sp != SP_UNKNOWN && (i64)sp + ops.mem_disp == (i64)out_ptr.c;
+                } else if (ops.mem_base == out_ptr.x && ops.mem_disp == (i64)out_ptr.c) {
+                    slot_match = true;
+                }
+            }
+            if (slot_match) {
+                if ((in.flow == FLOW_CALL_IND || in.flow == FLOW_JMP_IND) && *use == RVA_NONE) { *use = in.rva; return; }
+                if (ops.store_src == 0xFF && ops.dst != 0xFF) {
+                    mask = (u16)((mask & ~ops.written) | (1u << ops.dst));
+                    continue;
+                }
+                if (ops.store_src != 0xFF) break;   // slot overwritten
+            }
+            if (is_call(in.flow)) { mask &= (u16)~(clobber | ops.written); continue; }
+            if (ops.store_src != 0xFF && (mask & (1u << ops.store_src)) && *slot == RVA_NONE)
+                *slot = abs_target(S, in, ops);
+            const bool copy = ops.src != 0xFF && ops.dst != 0xFF && !ops.push && (mask & (1u << ops.src));
+            mask &= (u16)~ops.written;
+            if (copy) mask |= (u16)(1u << ops.dst);
+            if (*slot != RVA_NONE && *use != RVA_NONE) return;
+        }
+        if (j < b.first_insn + b.insn_count) continue;
+        for (u32 e = 0; e < b.edge_count; ++e) {
+            const u32 to = a->edges[b.first_edge + e].to;
+            bool dup = false;
+            for (u32 s = 0; s < nseen; ++s) dup |= seen[s] == to;
+            if (dup || nseen >= ARRAY_COUNT(seen) || nwork >= ARRAY_COUNT(work) || ++blocks > MAX_FWD_BLOCKS) continue;
+            seen[nseen++] = to;
+            work[nwork++] = Item{ a->blocks[to].first_insn, mask };
+        }
+    }
+}
+
+// Pre-filter for emulator-assisted stack-string / xorstr decryption: true when the function containing `ci` builds
+// or decrypts a string in memory (multiple immediate stores to stack/memory, SIMD writes, or an XOR/decrypt loop).
+bool func_may_build_stack_str(const Scan* S, u32 f, u32 ci) {
+    const Analysis* a = S->a;
+    if (!S->x64 || f >= a->func_count || a->funcs[f].insn_count > 2048) return false;
+    const Func& fn = a->funcs[f];
+    const Rva call_rva = a->insns[ci].rva;
+    u32 imm_stores = 0;
+    bool simd_write = false;
+    bool xor_loop = false;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        if (blk.start > call_rva) continue;
+        // Back-edge inside function before the call: check if loop body contains XOR / SUB / ADD / ROR / ROL.
+        for (u32 e = 0; e < blk.edge_count && !xor_loop; ++e) {
+            const u32 to = a->edges[blk.first_edge + e].to;
+            if (to >= a->block_count || a->blocks[to].func != f || a->blocks[to].start > blk.start) continue;
+            const Rva lo = a->blocks[to].start, hi = blk.start + blk.size;
+            for (u32 bb = fn.first_block; bb < fn.first_block + fn.block_count && !xor_loop; ++bb) {
+                const Block& x = a->blocks[bb];
+                if (x.start < lo || x.start >= hi) continue;
+                for (u32 k = x.first_insn; k < x.first_insn + x.insn_count && !xor_loop; ++k) {
+                    const u16 m = a->insns[k].mnemonic;
+                    if (m == ZYDIS_MNEMONIC_XOR || m == ZYDIS_MNEMONIC_PXOR || m == ZYDIS_MNEMONIC_VPXOR ||
+                        m == ZYDIS_MNEMONIC_XORPS || m == ZYDIS_MNEMONIC_ROL || m == ZYDIS_MNEMONIC_ROR) {
+                        Dec d;
+                        if (decode(S, a->insns[k].rva, &d) && d.in.operand_count_visible >= 2 &&
+                            !(d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+                              d.op[0].reg.value == d.op[1].reg.value))
+                            xor_loop = true;
+                    }
+                }
+            }
+        }
+        for (u32 k = blk.first_insn; k < blk.first_insn + blk.insn_count; ++k) {
+            const Insn& in = a->insns[k];
+            if (in.rva >= call_rva) break;
+            const u16 m = in.mnemonic;
+            if (is_xmm_move(m) || m == ZYDIS_MNEMONIC_PXOR || m == ZYDIS_MNEMONIC_VPXOR) {
+                Dec d;
+                if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 2 && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY)
+                    simd_write = true;
+            } else if (m == ZYDIS_MNEMONIC_MOV) {
+                Dec d;
+                if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 2 &&
+                    d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                    d.op[1].imm.value.u != 0)
+                    ++imm_stores;
+            }
+        }
+    }
+    return imm_stores >= 2 || simd_write || xor_loop;
+}
+
+// Helper: find static base address loaded into register `reg` in `fn` before or in a predecessor block (for loop tables).
+Rva find_loop_base_rva(const Scan* S, u32 f, u32 at_insn, u8 reg) {
+    const Val v = reg_value(S, at_insn, reg, 0);
+    if (const Rva r = val_ptr(S, v, false); r != RVA_NONE) return r;
+    const Val jv = joined_val(S, at_insn, reg, nullptr, MAX_SOURCES / 4);
+    if (const Rva r = val_ptr(S, jv, false); r != RVA_NONE) return r;
+    const Analysis* a = S->a;
+    if (f >= a->func_count || reg >= 16) return RVA_NONE;
+    const Func& fn = a->funcs[f];
+    const Rva before = a->insns[at_insn].rva;
+    Rva found = RVA_NONE;
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        if (blk.start > before) continue;
+        for (u32 k = blk.first_insn; k < blk.first_insn + blk.insn_count; ++k) {
+            const Insn& in = a->insns[k];
+            if (in.rva >= before) break;
+            if (in.mnemonic != ZYDIS_MNEMONIC_LEA && in.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+            Dec d;
+            if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) continue;
+            if (d.op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || gpr_of(S, d.op[0].reg.value) != reg) continue;
+            Rva r = RVA_NONE;
+            if (in.mnemonic == ZYDIS_MNEMONIC_LEA && in.target != RVA_NONE) r = in.target;
+            else if (in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                r = image_rva(S->img, d.op[1].imm.value.u);
+            if (r != RVA_NONE) found = r;
+        }
+    }
+    return found;
+}
+
+// Loop-walked name table (`[table + idx*stride + disp]` in read-only image memory) for GetProcAddress / LoadLibrary* /
+// GetModuleHandle* / dlsym. Also detects parallel writable pointer / handle table `[dst + idx*dst_stride]`.
+// Returns true when >= 2 table entries were emitted.
+bool scan_name_table_at(Scan* S, u32 ci, u8 kind, u32 name_arg, const char* fixed_lib, bool wide, bool is_mod) {
+    const Analysis* a = S->a;
+    const u32 f = func_of(a, ci);
+    if (f >= a->func_count) return false;
+    const u32 ps = S->x64 ? 8 : 4;
+    u8 reg = 0xFF;
+    u32 scan_from = ci;
+    if (S->x64) {
+        reg = arg_reg(S, name_arg);
+    } else {
+        ArgReg from;
+        call_arg(S, ci, name_arg, 0, &from);
+        if (from.at != NONE && !from.mem) { reg = from.reg; scan_from = from.at; }
+    }
+    if (reg >= 16) return false;
+
+    // Walk back in the block (and up to 2 single-predecessor blocks across null-check guards) to find the load/lea populating `reg`.
+    u32 cur_blk = a->insns[scan_from].block;
+    u32 j = scan_from;
+    Rva table_rva = RVA_NONE;
+    u32 stride = 0;
+    bool is_inline = false;
+    u8 idx_reg = 0xFF;
+    u8 cur_reg = reg;
+    for (u32 steps = 0, hops = 0; steps < 24; ++steps) {
+        while (j == a->blocks[cur_blk].first_insn) {
+            if (hops >= 2) { j = NONE; break; }
+            const u32 pr = fwd_pred(S, cur_blk);
+            if (pr == NONE || pr >= a->block_count || a->blocks[pr].func != f) { j = NONE; break; }
+            cur_blk = pr;
+            j = a->blocks[cur_blk].first_insn + a->blocks[cur_blk].insn_count;
+            ++hops;
+        }
+        if (j == NONE) break;
+        const Block& b = a->blocks[cur_blk];
+        --j;
+        const Insn& in = a->insns[j];
+        if (is_call(in.flow)) break;
+        X86RegOps ops;
+        if (!reg_ops(S, in, &ops) || !(ops.written & (1u << cur_reg))) continue;
+        Dec d;
+        if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) break;
+        if (d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            cur_reg = gpr_of(S, d.op[1].reg.value);
+            if (cur_reg >= 16) break;
+            continue;
+        }
+        if ((d.in.mnemonic == ZYDIS_MNEMONIC_MOV || d.in.mnemonic == ZYDIS_MNEMONIC_LEA) &&
+            d.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+            const auto& mem = d.op[1].mem;
+            const u8 mb = gpr_of(S, mem.base), mx = gpr_of(S, mem.index);
+            is_inline = d.in.mnemonic == ZYDIS_MNEMONIC_LEA;
+            if (mx != 0xFF) {
+                idx_reg = mx;
+                stride = mem.scale ? mem.scale : 1;
+                Rva base_rva = RVA_NONE;
+                if (mb == 0xFF) base_rva = S->x64 ? RVA_NONE : image_rva(S->img, (u64)(u32)mem.disp.value);
+                else base_rva = find_loop_base_rva(S, f, j, mb);
+                if (base_rva != RVA_NONE) {
+                    const i64 disp = mb == 0xFF ? 0 : mem.disp.value;
+                    if (disp >= 0 && (u64)base_rva + (u64)disp < S->img->mem_size) table_rva = base_rva + (Rva)disp;
+                }
+                // Check if `mx` was itself scaled via `imul mx, const` / `shl mx, const` right before.
+                if (stride == 1 && j > b.first_insn) {
+                    for (u32 k = j, s2 = 0; k > b.first_insn && s2 < 6; ++s2) {
+                        --k;
+                        Dec dk;
+                        if (!decode(S, a->insns[k].rva, &dk) || dk.in.operand_count_visible < 2) continue;
+                        if (dk.op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || gpr_of(S, dk.op[0].reg.value) != mx) continue;
+                        if (dk.in.mnemonic == ZYDIS_MNEMONIC_SHL && dk.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
+                            dk.op[1].imm.value.u <= 8)
+                            stride = 1u << dk.op[1].imm.value.u;
+                        else if (dk.in.mnemonic == ZYDIS_MNEMONIC_IMUL && dk.in.operand_count_visible >= 3 &&
+                                 dk.op[2].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dk.op[2].imm.value.u >= ps &&
+                                 dk.op[2].imm.value.u <= 256)
+                            stride = (u32)dk.op[2].imm.value.u;
+                        break;
+                    }
+                }
+            } else if (mb != 0xFF && mb != 4 && mb != 5) {
+                // Pointer-incrementing loop: `mov reg, [rbase + disp]` with `add rbase, stride` in loop.
+                Rva base_rva = find_loop_base_rva(S, f, j, mb);
+                u32 inc = 0;
+                const Func& fn = a->funcs[f];
+                for (u32 bk = fn.first_block; bk < fn.first_block + fn.block_count && !inc; ++bk) {
+                    const Block& kb = a->blocks[bk];
+                    for (u32 k = kb.first_insn; k < kb.first_insn + kb.insn_count && !inc; ++k) {
+                        if (a->insns[k].mnemonic != ZYDIS_MNEMONIC_ADD) continue;
+                        Dec dk;
+                        if (decode(S, a->insns[k].rva, &dk) && dk.in.operand_count_visible >= 2 &&
+                            dk.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, dk.op[0].reg.value) == mb &&
+                            dk.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dk.op[1].imm.value.u >= ps &&
+                            dk.op[1].imm.value.u <= 256)
+                            inc = (u32)dk.op[1].imm.value.u;
+                    }
+                }
+                if (base_rva != RVA_NONE && inc && mem.disp.value >= 0 && (u64)base_rva + (u64)mem.disp.value < S->img->mem_size) {
+                    table_rva = base_rva + (Rva)mem.disp.value;
+                    stride = inc;
+                }
+            }
+        }
+        break;
+    }
+    if (table_rva == RVA_NONE || stride < (is_inline ? 4u : ps) || stride > 256) return false;
+    const Segment* sg = image_segment_at(S->img, table_rva);
+    if (!sg || (sg->flags & SEG_WRITE)) return false;
+
+    // Look forward for a parallel writable table store: `mov [dst + idx*dst_stride], rax`.
+    Rva dst_table = RVA_NONE;
+    u32 dst_stride = ps;
+    {
+        const Block& cb = a->blocks[a->insns[ci].block];
+        u16 rmask = 1;
+        for (u32 j = ci + 1, steps = 0; j < cb.first_insn + cb.insn_count && steps < 24 && rmask; ++j, ++steps) {
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) break;
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) break;
+            if (ops.store_src != 0xFF && (rmask & (1u << ops.store_src))) {
+                Dec d;
+                if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 1 && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                    const auto& mem = d.op[0].mem;
+                    const u8 db = gpr_of(S, mem.base), dx = gpr_of(S, mem.index);
+                    Rva dr = RVA_NONE;
+                    u32 ds = ps;
+                    if (dx != 0xFF && (idx_reg == 0xFF || dx == idx_reg || mem.scale == ps)) {
+                        ds = mem.scale >= ps ? mem.scale : ps;
+                        if (db == 0xFF) dr = S->x64 ? RVA_NONE : image_rva(S->img, (u64)(u32)mem.disp.value);
+                        else {
+                            dr = find_loop_base_rva(S, f, j, db);
+                            if (dr != RVA_NONE && mem.disp.value >= 0) dr += (Rva)mem.disp.value;
+                        }
+                    } else if (db != 0xFF && db != 4 && db != 5 && dx == 0xFF) {
+                        dr = find_loop_base_rva(S, f, j, db);
+                        if (dr != RVA_NONE && mem.disp.value >= 0) dr += (Rva)mem.disp.value;
+                    }
+                    if (dr != RVA_NONE) {
+                        const Segment* dsg = image_segment_at(S->img, dr);
+                        if (dsg && (dsg->flags & SEG_WRITE)) { dst_table = dr; dst_stride = ds; break; }
+                    }
+                }
+            }
+            const bool copy = ops.src != 0xFF && ops.dst != 0xFF && !ops.push && (rmask & (1u << ops.src));
+            rmask &= (u16)~ops.written;
+            if (copy) rmask |= (u16)(1u << ops.dst);
+        }
+    }
+
+    // Walk consecutive entries in read-only memory.
+    char names_buf[256][MAX_NAME];
+    u32 count = 0;
+    for (u32 e = 0; e < 256; ++e) {
+        const u64 erva = (u64)table_rva + (u64)e * stride;
+        if (erva >= S->img->mem_size) break;
+        Rva srva = RVA_NONE;
+        if (is_inline) {
+            srva = (Rva)erva;
+        } else {
+            u64 p = 0;
+            if (!image_read_ptr(S->img, (Rva)erva, &p) || !p) break;
+            srva = image_rva(S->img, p);
+        }
+        if (!read_str(S, srva, wide, names_buf[count], MAX_NAME)) {
+            if (!is_mod || !read_str(S, srva, !wide, names_buf[count], MAX_NAME)) break;
+        }
+        if (!is_mod && !symbol_like(names_buf[count])) break;
+        if (is_mod && !symbol_like(names_buf[count]) && !has_lib_ext(base_name(names_buf[count]))) break;
+        ++count;
+    }
+    if (count < 2 || S->table_entries + count > MAX_TABLE_ALL) return false;
+    S->table_entries += count;
+    const Rva site_rva = a->insns[ci].rva;
+    for (u32 e = 0; e < count; ++e) {
+        const char* s = keep(S, names_buf[e]);
+        Rva slot = RVA_NONE;
+        if (dst_table != RVA_NONE && (u64)dst_table + (u64)e * dst_stride + ps <= S->img->mem_size) {
+            slot = dst_table + e * dst_stride;
+            S->a->bytes[slot] |= BF_XREF_TO;
+        }
+        DynImport d = {};
+        d.site = site_rva;
+        d.slot = slot;
+        d.use = RVA_NONE;
+        d.func = f;
+        d.flags = DIF_TABLE;
+        if (is_mod) {
+            d.kind = DI_MODULE;
+            d.lib = s;
+            if (slot != RVA_NONE) vec_push(&S->mods, ModGlobal{ slot, s });
+        } else {
+            d.kind = DI_PROC;
+            d.name = s;
+            d.lib = fixed_lib == SELF_MOD ? nullptr : fixed_lib;
+            if (fixed_lib == SELF_MOD) d.flags |= DIF_PROCESS;
+        }
+        vec_push(&S->out, d);
+    }
+    (void)kind;
+    return true;
+}
+
 void add_module_site(Scan* S, u32 i, u8 kind) {
     if (!take_site(S, i)) return;
     const bool modex = is_modex_kind(kind);
-    const char* lib = modex ? modex_lib(S, i, kind) : lib_name(S, i, call_arg_joined(S, i, 0), kind);
-    if (!lib) return;
+    const bool ldr = is_ldr_load_kind(kind);
+    const u32 name_arg = ldr ? 2u : modex ? 1u : 0u;
+    const Val nv = call_arg_joined(S, i, name_arg);
+    const char* lib = ldr ? nt_string_arg(S, i, nv, true)
+                    : modex ? modex_lib(S, i, kind)
+                    : lib_name(S, i, nv, kind);
     const u32 f = func_of(S->a, i);
+    if (!lib) {
+        if (!ldr && scan_name_table_at(S, i, kind, name_arg, nullptr, is_wide_lib(kind), true)) return;
+        if (!ldr && S->x64 && (nv.kind == V_FRAME || nv.kind == V_UNK) && S->emu_str_probes.count < 64 &&
+            func_may_build_stack_str(S, f, i))
+            vec_push(&S->emu_str_probes, DynEmuStrProbe{ S->a->insns[i].rva, f, i, nullptr, 1, (u8)name_arg, is_wide_lib(kind) });
+        return;
+    }
     Rva slot = RVA_NONE, use = RVA_NONE;
     u32 out_arg = NONE;
-    if (modex) {                                // the handle goes to &global
-        const Val out = call_arg(S, i, 2);
+    if (modex || ldr) {                         // the handle goes to &global
+        const Val out = call_arg(S, i, ldr ? 3 : 2);
         if (out.kind == V_ADDR || (out.kind == V_CONST && out.c)) slot = val_ptr(S, out, false);
     } else {
         track_result(S, i, &slot, &use, &out_arg);
@@ -1631,8 +2254,11 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     const Insn& in = a->insns[i];
     if (!take_site(S, i)) return;
     const bool getter = kind == RK_GETTER || kind == RK_GETTER1;
+    const bool ldr_gp = kind == RK_LDR_GETPROC;
+    const bool mm_gp = kind == RK_MM_GETPROC;
+    const u32 name_arg_idx = w ? w->name_arg : (kind == RK_GETTER1 || mm_gp) ? 0u : 1u;
     ArgReg name_from;
-    Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, w ? w->name_arg : kind == RK_GETTER1 ? 0 : 1, 0, &name_from);
+    Val name = w && w->name_mode != NAME_ARG ? UNK : call_arg(S, i, name_arg_idx, 0, &name_from);
     bool name_joined = false, strip_colons = false;
     if (name.kind == V_UNK && (!w || w->name_mode == NAME_ARG) && name_from.at != NONE) {
         const Val jn = joined_arg_val(S, name_from, &strip_colons);
@@ -1643,7 +2269,9 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     u8 mmode = MOD_NONE;
     const char* lib = nullptr;
     bool null_mod = false;
-    if (w) {
+    if (mm_gp) {
+        lib = keep(S, "ntoskrnl.exe");
+    } else if (w) {
         if (w->mod_mode == MOD_FIXED) lib = w->lib;
         else if (w->mod_mode == MOD_ARG) {
             ArgReg mfrom;
@@ -1671,7 +2299,10 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
             Val fv = m.kind == V_ARG_FIELD ? m : from.at != NONE ? joined_arg_val(S, from) : UNK;
             if (fv.kind == V_ARG_FIELD) lib = caller_field_lib(S, f, fv.x, (i64)fv.c);
         }
-        if (!lib && kind == RK_GETTER && m.kind == V_ADDR) lib = str_arg(S, m, false);       // get("tier0.dll", "X")
+        if (!lib && kind == RK_GETTER && (m.kind == V_ADDR || m.kind == V_CONST)) {
+            char mbuf[MAX_NAME];
+            if (any_str(S, m, mbuf, sizeof(mbuf))) lib = keep(S, mbuf); // get("tier0.dll" / L"kernel32.dll", "X")
+        }
         if (lib && kind == RK_GETTER && !symbol_like(lib)) lib = nullptr;
     }
     if (getter && !lib && glib) lib = glib;
@@ -1688,7 +2319,7 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
         r.round = round + 1;
     }
     // Only promote joined-name wrappers when the library is also known (avoids fanning out unknown-lib wrappers).
-    if (name.kind == V_ARG && small && (!name_joined || lib || mmode != MOD_NONE)) {
+    if (!ldr_gp && !mm_gp && name.kind == V_ARG && small && (!name_joined || lib || mmode != MOD_NONE)) {
         r.name_mode = NAME_ARG;
         r.name_arg = (u8)name.x;
         vec_push(&S->resolvers, r);
@@ -1701,22 +2332,53 @@ void add_proc_site(Scan* S, u32 i, u8 kind, const Resolver* w, u32 round, const 
     d.kind = DI_PROC;
     d.lib = lib == SELF_MOD ? nullptr : lib;
     d.flags = (u8)((w ? DIF_WRAPPER : 0) | (lib == SELF_MOD ? DIF_PROCESS : 0));
-    if (w && w->name_mode == NAME_FIXED) d.name = w->name;
+    if (ldr_gp) {
+        d.name = nt_string_arg(S, i, name, false);
+        if (!d.name) {
+            const Val ordv = call_arg(S, i, 2);
+            if (ordv.kind == V_CONST && ordv.c && ordv.c < 0x10000) {
+                d.ordinal = (u16)ordv.c;
+                d.flags |= DIF_ORDINAL;
+            }
+        }
+    } else if (mm_gp) {
+        d.name = nt_string_arg(S, i, name, true);
+    } else if (w && w->name_mode == NAME_FIXED) d.name = w->name;
     else if (w && w->name_mode == ORD_FIXED) { d.ordinal = w->ordinal; d.flags |= DIF_ORDINAL; }
     else if (const char* s = str_arg(S, name, false)) d.name = w && w->strip_colons && s[0] == ':' && s[1] == ':' ? s + 2 : s;
     else if (name.kind == V_CONST && name.c && name.c < 0x10000 && kind == RK_GETPROC) {
         d.ordinal = (u16)name.c;
         d.flags |= DIF_ORDINAL;
     }
+    if (!d.name && !(d.flags & DIF_ORDINAL)) {
+        if (!w && !ldr_gp && !mm_gp && scan_name_table_at(S, i, kind, name_arg_idx, lib, false, false)) return;
+        if (!w && (kind == RK_GETPROC || kind == RK_DLSYM) && S->x64 && (name.kind == V_FRAME || name.kind == V_UNK) &&
+            S->emu_str_probes.count < 64 && func_may_build_stack_str(S, f, i)) {
+            vec_push(&S->emu_str_probes, DynEmuStrProbe{ in.rva, f, i, d.lib, 0, (u8)name_arg_idx, false });
+            return;
+        }
+    }
     if (getter && (!d.name || !symbol_like(d.name))) return;       // known by its name only: no guesses
+    if ((ldr_gp || mm_gp) && !d.name && !(d.flags & DIF_ORDINAL)) return;
+    // Plain-string Nt* / Zw* syscall walkers (FreshyCalls CallSyscall("NtX"), BananaPhone GetSysID("NtX")).
+    if (kind == RK_GETTER1 && d.name && !d.lib &&
+        ((d.name[0] == 'N' && d.name[1] == 't') || (d.name[0] == 'Z' && d.name[1] == 'w'))) {
+        d.lib = keep(S, "ntdll.dll");
+        d.flags |= DIF_SYSCALL;
+    }
     const bool tail = in.flow == FLOW_JMP || in.flow == FLOW_JMP_IND;
     d.slot = d.use = RVA_NONE;
     u32 out_arg = NONE;
-    const bool returned = tail || track_result(S, i, &d.slot, &d.use, &out_arg);
-    if (!returned && d.slot == RVA_NONE && d.use == RVA_NONE) dyn_follow_result(a, i, &d.use, &d.slot);   // through stack slots
-    if (d.slot == RVA_NONE && out_arg != NONE) d.slot = out_arg_global(S, f, out_arg);
+    bool returned = false;
+    if (ldr_gp) {
+        follow_out_slot(S, i, call_arg(S, i, 3), &d.use, &d.slot);
+    } else {
+        returned = tail || track_result(S, i, &d.slot, &d.use, &out_arg);
+        if (!returned && d.slot == RVA_NONE && d.use == RVA_NONE) dyn_follow_result(a, i, &d.use, &d.slot);
+        if (d.slot == RVA_NONE && out_arg != NONE) d.slot = out_arg_global(S, f, out_arg);
+    }
     // `return GetProcAddress(h, "X")`: the callers get the pointer (and keep it / call it themselves).
-    if (returned && small && d.slot == RVA_NONE && d.use == RVA_NONE && (d.name || (d.flags & DIF_ORDINAL))) {
+    if (!ldr_gp && !mm_gp && returned && small && d.slot == RVA_NONE && d.use == RVA_NONE && (d.name || (d.flags & DIF_ORDINAL))) {
         r.name_mode = d.name ? NAME_FIXED : ORD_FIXED;
         r.name = d.name;
         r.ordinal = d.ordinal;
@@ -3058,6 +3720,61 @@ bool mem_disp_read(const Scan* S, const Insn& in, i64 d1, i64 d2) {
     return false;
 }
 
+// True when function `f` accesses at least one IMAGE_EXPORT_DIRECTORY field (+0x18 NumberOfNames, +0x1C
+// AddressOfFunctions, +0x20 AddressOfNames, +0x24 AddressOfNameOrdinals) or reads the PEB (gs:[60h] / fs:[30h]).
+bool func_reads_export_or_peb(const Scan* S, u32 f) {
+    const Analysis* a = S->a;
+    if (f >= a->func_count) return false;
+    const Func& fn = a->funcs[f];
+    for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (in.mnemonic == ZYDIS_MNEMONIC_MOV && peb_read(S, in)) return true;
+            if (mem_disp_read(S, in, 0x18, 0x1C) || mem_disp_read(S, in, 0x20, 0x24)) return true;
+        }
+    }
+    return false;
+}
+
+bool walker_confirmed(const Scan* S, u32 f) {
+    if (func_reads_export_or_peb(S, f)) return true;
+    // Unoptimised (/Od) builds read IMAGE_EXPORT_DIRECTORY fields in small accessor callees (export_dir::name()),
+    // or `f` itself is a tiny accessor (`export_dir::export_dir()`) whose callers invoke sibling export accessors.
+    const Analysis* a = S->a;
+    if (f >= a->func_count) return false;
+    auto check_callees = [&](u32 g0) -> bool {
+        const Func& fn = a->funcs[g0];
+        for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                if (in.flow != FLOW_CALL || in.target == RVA_NONE) continue;
+                const u32 g = an_func_at(a, in.target);
+                if (g < a->func_count && g != g0 && a->funcs[g].insn_count <= 64 && func_reads_export_or_peb(S, g))
+                    return true;
+            }
+        }
+        return false;
+    };
+    if (check_callees(f)) return true;
+    if (a->funcs[f].insn_count <= 96) {
+        u32 first;
+        const u32 nx = an_xrefs_to(a, a->funcs[f].start, &first);
+        u32 checked = 0;
+        for (u32 k = 0; k < nx && checked < 16; ++k) {
+            if (a->xrefs[first + k].kind != XREF_CALL) continue;
+            const u32 ci = an_insn_at(a, a->xrefs[first + k].from);
+            if (ci == NONE) continue;
+            const u32 caller = func_of(a, ci);
+            if (caller >= a->func_count || caller == f) continue;
+            ++checked;
+            if (func_reads_export_or_peb(S, caller) || check_callees(caller)) return true;
+        }
+    }
+    return false;
+}
+
 // The e_lfanew-derived registers `mask` followed from insn `start` (up to 16 instructions) to the export entry read;
 // the function reading it is marked HR_WALKER in `role`. When the function returns the value (`return base +
 // e_lfanew`: an unoptimised nt_headers() accessor), the callers' code after each call continues the walk (`depth`
@@ -3088,7 +3805,11 @@ bool lfanew_reaches_exports(const Scan* S, u32 start, u16 mask, u32 depth, u8* r
             if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
                 const u8 b = gpr_of(S, o.mem.base), x = gpr_of(S, o.mem.index);
                 const bool via = (b != 0xFF && (mask >> b & 1)) || (x != 0xFF && (mask >> x & 1));
-                if (via && (o.mem.disp.value == 0x78 || o.mem.disp.value == 0x88) && k > 0) { role[f] |= HR_WALKER; return true; }
+                if (via && (o.mem.disp.value == 0x78 || o.mem.disp.value == 0x88) && k > 0) {
+                    if (!walker_confirmed(S, f)) return false;
+                    role[f] |= HR_WALKER;
+                    return true;
+                }
                 from |= via && in.mnemonic == ZYDIS_MNEMONIC_LEA;
             } else if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && k > 0) {
                 const u8 g = gpr_of(S, o.reg.value);
@@ -3211,6 +3932,7 @@ struct HashCand {
     u32 call;               // the call it is an argument of (track its result / use), NONE
     bool call_is_use;       // the call itself calls the API (`push hash; call ebp`)
     bool walked;            // strong because the walker saw the moved constant compared (or a basis: see below)
+    Rva table_slot = RVA_NONE; // parallel writable pointer-table slot for loop-walked hash arrays
 };
 
 struct CallSite {
@@ -3345,16 +4067,333 @@ struct CandBlock {
     Vec<ApiHashSeed> seeds;
 };
 
+// Donut instance (data-only Maru-SPECK64/128 hashes): detects a Maru-like function or a plausible 64-bit `iv`
+// followed by >= 4 consecutive 64-bit `maru(api, iv) ^ maru(dll, iv)` hashes in .rdata / .data / shellcode.
+void scan_donut_data(Scan* S, bool any_walker) {
+    const Analysis* a = S->a;
+    const Image* img = S->img;
+    const u8 d0nut_id = apihash_algo_find("d0nut");
+    if (!d0nut_id || !img->mem || img->mem_size < 40) return;
+
+    // Detect if any function contains Maru-like code (ror 8 + rol 3 / ror 29 + 27 or 0x80).
+    bool has_maru_func = false;
+    if (img->mem_size <= 16 * MiB) {
+        for (u32 f = 0; f < a->func_count && !has_maru_func; ++f) {
+            const Func& fn = a->funcs[f];
+            if (fn.insn_count > 512) continue;
+            bool r8 = false, r29 = false, c27 = false;
+            for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+                const Block& blk = a->blocks[b];
+                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                    const Insn& in = a->insns[i];
+                    const u16 m = in.mnemonic;
+                    if (m != ZYDIS_MNEMONIC_ROR && m != ZYDIS_MNEMONIC_ROL && m != ZYDIS_MNEMONIC_CMP && m != ZYDIS_MNEMONIC_MOV)
+                        continue;
+                    Dec d;
+                    if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2) continue;
+                    if ((m == ZYDIS_MNEMONIC_ROR || m == ZYDIS_MNEMONIC_ROL) && d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                        const u32 r = (u32)d.op[1].imm.value.u & 31;
+                        const u32 rr = m == ZYDIS_MNEMONIC_ROR ? r : (32 - r) & 31;
+                        if (rr == 8) r8 = true;
+                        if (rr == 29) r29 = true;
+                    } else if (d.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                        const u64 iv = d.op[1].imm.value.u;
+                        if (iv == 27 || iv == 0x80) c27 = true;
+                    }
+                }
+            }
+            if (r8 && r29 && c27) has_maru_func = true;
+        }
+    }
+    if (!has_maru_func && img->format != FMT_RAW && img->mem_size > 512 * KiB && !(any_walker && img->mem_size <= 4 * MiB))
+        return;
+
+    auto looks_maru_qword = [&](u64 v) {
+        if (!hash_value(S, v, true)) return false;
+        const u32 lo = (u32)v, hi = (u32)(v >> 32);
+        if (lo == 0 || hi == 0 || lo == hi || lo == 0xFFFFFFFFu || hi == 0xFFFFFFFFu) return false;
+        if (v >= img->base && v < img->base + img->mem_size) return false;
+        return true;
+    };
+
+    static const struct { const char* api; const char* dll; } PROBES[] = {
+        { "LoadLibraryA", "kernel32.dll" }, { "GetProcAddress", "kernel32.dll" },
+        { "GetModuleHandleA", "kernel32.dll" }, { "VirtualAlloc", "kernel32.dll" },
+        { "VirtualFree", "kernel32.dll" }, { "VirtualProtect", "kernel32.dll" },
+        { "ExitProcess", "kernel32.dll" }, { "CreateThread", "kernel32.dll" },
+        { "RtlExitUserProcess", "ntdll.dll" }, { "NtAllocateVirtualMemory", "ntdll.dll" },
+        { "NtProtectVirtualMemory", "ntdll.dll" }, { "LdrLoadDll", "ntdll.dll" },
+        { "NtContinue", "ntdll.dll" }, { "NtClose", "ntdll.dll" },
+        { "WSAStartup", "ws2_32.dll" }, { "InternetOpenA", "wininet.dll" },
+    };
+
+    u32 iv_probes = 0;
+    constexpr u32 MAX_IV_PROBES = 128;
+    for (u32 si = 0; si < img->seg_count && iv_probes < MAX_IV_PROBES; ++si) {
+        const Segment& sg = img->segs[si];
+        if ((sg.flags & SEG_EXEC) && img->format != FMT_RAW) continue;
+        const u32 seg_end = sg.rva + (sg.file_size < sg.vsize ? sg.file_size : sg.vsize);
+        if (seg_end > img->mem_size || seg_end <= sg.rva + 40) continue;
+        if (!has_maru_func && seg_end - sg.rva > 256 * KiB) continue;
+
+        for (u32 off = (sg.rva + 7u) & ~7u; off + 40 <= seg_end && iv_probes < MAX_IV_PROBES; off += 8) {
+            u64 iv = 0;
+            memcpy(&iv, img->mem + off, 8);
+            if (!looks_maru_qword(iv)) continue;
+            // Require >= 4 consecutive 64-bit hashes starting within +8..+64 bytes of `iv`.
+            u32 tbl_start = 0, tbl_count = 0;
+            for (u32 delta = 8; delta <= 64 && off + delta + 32 <= seg_end; delta += 8) {
+                u32 run = 0;
+                while (run < 256 && off + delta + (run + 1) * 8 <= seg_end) {
+                    u64 qv = 0;
+                    memcpy(&qv, img->mem + off + delta + run * 8, 8);
+                    if (!looks_maru_qword(qv)) break;
+                    ++run;
+                }
+                if (run >= 4) { tbl_start = off + delta; tbl_count = run; break; }
+            }
+            if (!tbl_count) continue;
+            ++iv_probes;
+
+            u64 probe_h[ARRAY_COUNT(PROBES)];
+            for (u32 p = 0; p < ARRAY_COUNT(PROBES); ++p)
+                probe_h[p] = apihash_donut(PROBES[p].api, PROBES[p].dll, iv);
+            u32 matched_probes = 0;
+            for (u32 k = 0; k < tbl_count; ++k) {
+                u64 qv = 0;
+                memcpy(&qv, img->mem + tbl_start + k * 8, 8);
+                for (u32 p = 0; p < ARRAY_COUNT(PROBES); ++p) {
+                    if (qv == probe_h[p]) { ++matched_probes; break; }
+                }
+            }
+            if (matched_probes < 2) continue;
+
+            // Confirmed Donut instance! Crack all `tbl_count` hashes against the full dictionary.
+            const ApiDict* D = apihash_dict();
+            struct DonutHit { const char* name; const char* lib; };
+            DonutHit hits[256] = {};
+            u64 vals[256] = {};
+            for (u32 k = 0; k < tbl_count; ++k) memcpy(&vals[k], img->mem + tbl_start + k * 8, 8);
+            // Precompute maru(dll, iv) per distinct DLL in the dictionary.
+            struct ModHash { const char* lib; u64 mh; };
+            ModHash mcache[64] = {};
+            u32 nmc = 0;
+            auto get_mh = [&](const char* lib) -> u64 {
+                for (u32 m = 0; m < nmc; ++m)
+                    if (mcache[m].lib == lib) return mcache[m].mh;
+                u8 mb[160];
+                const u32 nm = apihash_form(lib, AHN_LOWER, mb, sizeof(mb));
+                const u64 mh = nm ? apihash_bytes(d0nut_id, mb, nm, iv) : 0;
+                if (nmc < ARRAY_COUNT(mcache)) mcache[nmc++] = ModHash{ lib, mh };
+                return mh;
+            };
+            for (u32 di = 0; di < D->name_count; ++di) {
+                const char* an = D->names[di].name;
+                const char* dl = D->names[di].lib;
+                const u64 h = apihash_bytes(d0nut_id, (const u8*)an, (u32)strlen(an), iv) ^ get_mh(dl);
+                for (u32 k = 0; k < tbl_count; ++k)
+                    if (!hits[k].name && vals[k] == h) { hits[k] = DonutHit{ an, dl }; break; }
+            }
+            const bool writable = (sg.flags & SEG_WRITE) != 0;
+            for (u32 k = 0; k < tbl_count; ++k) {
+                if (!hits[k].name) continue;
+                const Rva r = tbl_start + k * 8;
+                DynImport d = {};
+                d.site = r;
+                d.slot = writable ? r : RVA_NONE;
+                d.use = RVA_NONE;
+                d.func = NONE;
+                d.name = keep(S, hits[k].name);
+                d.lib = keep(S, hits[k].lib);
+                d.hash = vals[k];
+                d.seed = iv;
+                d.algo = d0nut_id;
+                d.kind = DI_HASH;
+                d.flags = DIF_WIDE;
+                if (d.slot != RVA_NONE) a->bytes[d.slot] |= BF_XREF_TO;
+                name_syscall_stub(S, &d, false);
+                vec_push(&S->out, d);
+            }
+            // Advance past this confirmed table.
+            off = tbl_start + tbl_count * 8;
+            if (off >= 8) off -= 8;
+        }
+    }
+}
+
+// Loop-walked hash arrays & table pointers passed to hash resolvers: emits consecutive 32/64-bit hashes from
+// .rdata / .data (up to 256, stopping at 0 / non-hash) and records parallel writable pointer-table slots if present.
+void scan_hash_tables(const Scan* S, const u8* role, const u32* group, const Vec<CallSite>& calls, Vec<HashCand>* cands) {
+    const Analysis* a = S->a;
+    const Image* img = S->img;
+    const u32 ps = S->x64 ? 8 : 4;
+    Vec<Rva> seen_tables = {};
+
+    auto emit_table = [&](Rva tbl_rva, u32 elem_sz, u32 grp, u32 fn_idx, Rva dst_rva, u32 dst_stride) {
+        if (tbl_rva == RVA_NONE || (elem_sz != 4 && elem_sz != 8) || cands->count >= MAX_CANDS) return;
+        for (u32 k = 0; k < seen_tables.count; ++k)
+            if (seen_tables.data[k] == tbl_rva) return;
+        const Segment* sg = image_segment_at(img, tbl_rva);
+        if (!sg || (sg->flags & SEG_EXEC)) return;
+        const bool wide = elem_sz == 8;
+        u64 vals[256];
+        u32 count = 0;
+        for (u32 e = 0; e < 256; ++e) {
+            const u64 pos = (u64)tbl_rva + (u64)e * elem_sz;
+            if (pos + elem_sz > img->mem_size) break;
+            u64 v = 0;
+            memcpy(&v, img->mem + pos, elem_sz);
+            if (!v || !hash_value(S, v, wide)) break;
+            vals[count++] = v;
+        }
+        if (count < 2) return;
+        vec_push(&seen_tables, tbl_rva);
+        for (u32 e = 0; e < count && cands->count < MAX_CANDS; ++e) {
+            Rva slot = RVA_NONE;
+            if (dst_rva != RVA_NONE && (u64)dst_rva + (u64)e * dst_stride + ps <= img->mem_size)
+                slot = dst_rva + e * dst_stride;
+            HashCand hc = {};
+            hc.c = ApiHashCand{ vals[e], grp, false, wide };
+            hc.site = tbl_rva + e * elem_sz;
+            hc.func = fn_idx;
+            hc.call = NONE;
+            hc.table_slot = slot;
+            vec_push(cands, hc);
+        }
+    };
+
+    // 1. Calls to HR_WALKER / HR_HASH functions passing a pointer to .rdata/.data, or loading [table + idx*4/8] in a loop.
+    for (u32 c = 0; c < calls.count && cands->count < MAX_CANDS; ++c) {
+        const u32 callee = calls.data[c].callee;
+        if (callee >= a->func_count || !(role[callee] & (HR_WALKER | HR_HASH))) continue;
+        const u32 ci = calls.data[c].insn;
+        const u32 caller = func_of(a, ci);
+        if (caller >= a->func_count) continue;
+        const u32 grp = group[callee];
+        // Check static pointer args pointing to data tables (e.g. resolve_table(hashes, dst_ptrs, count)).
+        Rva ptrs[4] = { RVA_NONE, RVA_NONE, RVA_NONE, RVA_NONE };
+        Rva dst_cand = RVA_NONE;
+        for (u32 k = 0; k < 4; ++k) {
+            const Rva pr = val_ptr(S, call_arg(S, ci, k), false);
+            if (pr == RVA_NONE) continue;
+            ptrs[k] = pr;
+            const Segment* dsg = image_segment_at(img, pr);
+            if (dsg && (dsg->flags & SEG_WRITE) && dst_cand == RVA_NONE) dst_cand = pr;
+        }
+        for (u32 k = 0; k < 4; ++k) {
+            if (ptrs[k] == RVA_NONE || ptrs[k] == dst_cand) continue;
+            emit_table(ptrs[k], 4, grp, caller, dst_cand, ps);
+            emit_table(ptrs[k], 8, grp, caller, dst_cand, ps);
+        }
+        // Check indexed load `[table + idx*4/8]` feeding an argument of `ci` inside a loop.
+        const Block& b = a->blocks[a->insns[ci].block];
+        Rva dst_table = RVA_NONE;
+        u32 dst_stride = ps;
+        u16 rmask = 1;
+        for (u32 j = ci + 1, steps = 0; j < b.first_insn + b.insn_count && steps < 16 && rmask; ++j, ++steps) {
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) break;
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops)) break;
+            if (ops.store_src != 0xFF && (rmask & (1u << ops.store_src))) {
+                Dec d;
+                if (decode(S, in.rva, &d) && d.in.operand_count_visible >= 1 && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                    const auto& mem = d.op[0].mem;
+                    const u8 db = gpr_of(S, mem.base), dx = gpr_of(S, mem.index);
+                    if (dx != 0xFF) {
+                        Rva dr = db == 0xFF ? (S->x64 ? RVA_NONE : image_rva(img, (u64)(u32)mem.disp.value))
+                                            : find_loop_base_rva(S, caller, j, db);
+                        if (dr != RVA_NONE && db != 0xFF && mem.disp.value >= 0) dr += (Rva)mem.disp.value;
+                        const Segment* dsg = dr != RVA_NONE ? image_segment_at(img, dr) : nullptr;
+                        if (dsg && (dsg->flags & SEG_WRITE)) { dst_table = dr; dst_stride = mem.scale >= ps ? mem.scale : ps; break; }
+                    }
+                }
+            }
+            const bool copy = ops.src != 0xFF && ops.dst != 0xFF && !ops.push && (rmask & (1u << ops.src));
+            rmask &= (u16)~ops.written;
+            if (copy) rmask |= (u16)(1u << ops.dst);
+        }
+        for (u32 j = ci, steps = 0; j > b.first_insn && steps < 12; ++steps) {
+            --j;
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) break;
+            if (in.mnemonic != ZYDIS_MNEMONIC_MOV && in.mnemonic != ZYDIS_MNEMONIC_MOVZX) continue;
+            Dec d;
+            if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2 || d.op[1].type != ZYDIS_OPERAND_TYPE_MEMORY) continue;
+            const auto& mem = d.op[1].mem;
+            const u8 mb = gpr_of(S, mem.base), mx = gpr_of(S, mem.index);
+            if (mx == 0xFF || (mem.scale != 4 && mem.scale != 8)) continue;
+            Rva tr = mb == 0xFF ? (S->x64 ? RVA_NONE : image_rva(img, (u64)(u32)mem.disp.value))
+                                : find_loop_base_rva(S, caller, j, mb);
+            if (tr != RVA_NONE && mb != 0xFF && mem.disp.value >= 0) tr += (Rva)mem.disp.value;
+            emit_table(tr, mem.scale, grp, caller, dst_table, dst_stride);
+        }
+    }
+    vec_free(&seen_tables);
+}
+
+// Plain-string PEB walkers (peb_lookup, FreshyCalls CallSyscall("NtX"), BananaPhone GetSysID("NtX")):
+// promote HR_WALKER functions (and small wrappers calling them) receiving constant symbol-like string arguments.
+void promote_plain_walkers(Scan* S, const u8* role, const Vec<CallSite>& calls) {
+    const Analysis* a = S->a;
+    auto first_call = [&](u32 callee) {
+        u32 lo = 0, hi = calls.count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (calls.data[mid].callee < callee) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    Vec<u32> cands = {};
+    for (u32 f = 0; f < a->func_count; ++f) {
+        if (!(role[f] & HR_WALKER)) continue;
+        vec_push(&cands, f);
+        // Include small direct callers (wrappers around the walker, up to 1 hop).
+        for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) {
+            const u32 caller = func_of(a, calls.data[c].insn);
+            if (caller < a->func_count && caller != f && a->funcs[caller].insn_count <= WRAPPER_MAX_INSNS) {
+                bool dup = false;
+                for (u32 k = 0; k < cands.count && !dup; ++k) dup = cands.data[k] == caller;
+                if (!dup) vec_push(&cands, caller);
+            }
+        }
+    }
+    auto good_sym_str = [](const char* s) {
+        if (!s || strlen(s) < 3 || !symbol_like(s)) return false;
+        const char c = s[0];
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+    };
+    for (u32 ci = 0; ci < cands.count; ++ci) {
+        const u32 f = cands.data[ci];
+        if (target_kind(S, a->funcs[f].start)) continue;
+        u32 arg0_sym = 0, arg1_sym = 0;
+        for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) {
+            const u32 insn = calls.data[c].insn;
+            char b0[MAX_NAME], b1[MAX_NAME];
+            if (any_str(S, call_arg_joined(S, insn, 1), b1, sizeof(b1)) && good_sym_str(b1) && !has_lib_ext(b1)) ++arg1_sym;
+            if (any_str(S, call_arg_joined(S, insn, 0), b0, sizeof(b0)) && good_sym_str(b0) && !has_lib_ext(b0)) ++arg0_sym;
+        }
+        if (arg1_sym > 0) {
+            vec_push(&S->targets, Target{ a->funcs[f].start, RK_GETTER, 0, nullptr });
+            S->promoted_walkers = true;
+        } else if (arg0_sym > 0) {
+            vec_push(&S->targets, Target{ a->funcs[f].start, RK_GETTER1, 0, nullptr });
+            S->promoted_walkers = true;
+        }
+    }
+    vec_free(&cands);
+}
+
 // The API-hash records: hash functions (a loop mixing name bytes, near an export walker) and export walkers, their
 // constants and the constants passed to them (through small functions in between), cracked with the catalog's schemes.
 // The per-instruction / per-function tests run on jobs; their results are applied in order, as one pass would.
 void scan_hashes(Scan* S) {
     Analysis* a = S->a;
-    if (!a->func_count) return;
+    if (!a->func_count) { scan_donut_data(S, false); return; }
     u8* role = (u8*)calloc(a->func_count, 1);
     if (!role) return;
-    // 1. Walkers: one sweep, decoding only loads whose bytes hold a 3Ch (and the e_lfanew read on jobs). No walker,
-    //    no API hashing.
+    // 1. Walkers: one sweep, decoding only loads whose bytes hold a 3Ch (and the e_lfanew read on jobs).
     bool any_walker = false;
     Vec<u32> hits = par_filter(a->insn_count, [&](u32 i) {
         const Insn& in = a->insns[i];
@@ -3372,8 +4411,7 @@ void scan_hashes(Scan* S) {
     vec_free(&hits);
     //    Module walkers too (LI_MODULE, the module part of lazy_importer's forwarded()): the PEB read, the
     //    BaseDllName of a loader entry (x64 +58h Length / +60h Buffer, x86 +2Ch / +30h) and a hash loop over it in
-    //    one function, in a program that walks exports somewhere. ntdll's loader does all three for its module
-    //    hash table, but parses no export directory by hand.
+    //    one function, in a program that walks exports somewhere.
     if (any_walker)
         hits = par_filter(a->insn_count, [&](u32 i) {
             const Insn& in = a->insns[i];
@@ -3383,11 +4421,12 @@ void scan_hashes(Scan* S) {
         const u32 f = func_of(a, hits.data[k]);
         if (role[f] & HR_WALKER) continue;
         u32 mixer = NONE;
-        if (!module_name_read(S, f) || !hash_loop(S, f, &mixer)) continue;     // the loader reads them too: the hash
-                                                                               // loop over the name in the same function
+        if (!module_name_read(S, f) || !hash_loop(S, f, &mixer)) continue;
         role[f] |= HR_WALKER;
     }
     vec_free(&hits);
+    S->has_walker = any_walker;
+    scan_donut_data(S, any_walker);
     if (!any_walker) { free(role); return; }
     // Direct calls by callee.
     Vec<CallSite> calls = {};
@@ -3414,8 +4453,14 @@ void scan_hashes(Scan* S) {
         }
         return lo;
     };
-    // 2. Hash loops within two calls (either way) of a walker: a back edge whose loop holds a mixing step and a
-    //    character load. String hashing elsewhere (hash tables, the CRT) is not an export lookup.
+    auto caller_count = [&](u32 g) {
+        const u32 lo = first_call(g);
+        u32 hi = lo;
+        while (hi < calls.count && calls.data[hi].callee == g && hi - lo <= 65) ++hi;
+        return hi - lo;
+    };
+    // 2. Hash loops near a walker: walk callees (up to 2 hops) to find hash helpers; do NOT blindly walk upward
+    //    through huge callers (insn_count > 1024) or high-fanout utility functions (caller_count > 64).
     u32 hashers = 0;
     u8* wdist = (u8*)calloc(a->func_count, 1);
     Vec<u32> q = {};
@@ -3428,14 +4473,24 @@ void scan_hashes(Scan* S) {
             auto visit = [&](u32 g) {
                 if (g < a->func_count && !wdist[g]) { wdist[g] = (u8)(wdist[f] + 1); vec_push(&q, g); }
             };
-            for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) visit(func_of(a, calls.data[c].insn));
+            // Upward (callers): skip high-fanout utility functions and huge callers.
+            if (caller_count(f) <= 64) {
+                for (u32 c = first_call(f); c < calls.count && calls.data[c].callee == f; ++c) {
+                    const u32 caller = func_of(a, calls.data[c].insn);
+                    if (caller < a->func_count && a->funcs[caller].insn_count <= 1024 && caller_count(caller) <= 64)
+                        visit(caller);
+                }
+            }
+            // Downward (callees): find hash helpers called by the walker.
             const Func& fn = a->funcs[f];
             for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
                 const Block& blk = a->blocks[b];
                 for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
                     const Insn& in = a->insns[i];
-                    if ((in.flow == FLOW_CALL || in.flow == FLOW_JMP) && in.target != RVA_NONE && direct_flow(a, in))
-                        visit(an_func_at(a, in.target));
+                    if ((in.flow == FLOW_CALL || in.flow == FLOW_JMP) && in.target != RVA_NONE && direct_flow(a, in)) {
+                        const u32 callee = an_func_at(a, in.target);
+                        if (callee < a->func_count && caller_count(callee) <= 64) visit(callee);
+                    }
                 }
             }
         }
@@ -3471,7 +4526,13 @@ void scan_hashes(Scan* S) {
     }
     vec_free(&q);
     free(wdist);
-    if (!hashers) { vec_free(&calls); free(role); return; }
+    // Plain-string PEB walkers (peb_lookup, FreshyCalls, BananaPhone): only when no hash loops exist.
+    if (!hashers) {
+        promote_plain_walkers(S, role, calls);
+        vec_free(&calls);
+        free(role);
+        return;
+    }
     // 3. Features (union of the hash functions'; each seed keeps its own function's rows), seeds and XOR keys
     //    (group = the function's id).
     ApiHashFeatures feat = {};
@@ -3575,6 +4636,8 @@ void scan_hashes(Scan* S) {
                 if (depth[f] == 0 && (role[f] & HR_HASH) && n <= CALLER_MAX_INSNS) role[caller] |= HR_CALLER;
             }
         }
+        // 4b. Loop-walked hash arrays & table pointers passed to hash resolvers.
+        scan_hash_tables(S, role, group, calls, &cands);
         // 5. Constants inside hash functions / walkers (cmp: strong) and direct callers (mov / push).
         bool fnv32 = false;                 // a 32-bit FNV hash in the program: 64-bit pairs may be offset:hash
         for (u32 k = 0; k < feat.imm_count && !fnv32; ++k) fnv32 = feat.imms[k] == FNV1A_PRIME;
@@ -3628,7 +4691,10 @@ void scan_hashes(Scan* S) {
             }
         }
     }
+    u8* grp_has_walker = (u8*)calloc(a->func_count, 1);
     if (parent) {
+        for (u32 f = 0; grp_has_walker && f < a->func_count; ++f)
+            if ((role[f] & HR_WALKER) && group[f] != NONE) grp_has_walker[find(group[f])] = 1;
         for (u32 i = 0; i < cands.count; ++i) cands.data[i].c.group = find(cands.data[i].c.group);
         for (u32 i = 0; i < seeds.count; ++i) seeds.data[i].group = find(seeds.data[i].group);
     }
@@ -3656,26 +4722,27 @@ void scan_hashes(Scan* S) {
         cands.count = n;
     }
     // 8. Crack, then records: cracked ones, and strong candidates left over (`dynimports --all`).
-    //    gcc compares an FNV hash before its last multiply (`x == H * prime^-1`): when the hash loops multiply by the
-    //    FNV prime, every 32-bit candidate H is also tried as H * prime (second half of cv).
     bool fnv_prime = false;
     for (u32 k = 0; k < feat.imm_count && !fnv_prime; ++k) fnv_prime = (u32)feat.imms[k] == FNV1A_PRIME;
     const u32 nc = cands.count, ncv = fnv_prime ? 2 * nc : nc;
     ApiHashCand* cv = (ApiHashCand*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashCand));
     ApiHashResult* res = (ApiHashResult*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashResult));
+    u8* grp_cracked = (u8*)calloc(a->func_count, 1);
     if (cv && res && cands.count) {
         for (u32 i = 0; i < nc; ++i) cv[i] = cands.data[i].c;
         for (u32 i = nc; i < ncv; ++i) {
             cv[i] = cands.data[i - nc].c;
             if (!cv[i].wide) cv[i].value = (u32)((u32)cv[i].value * FNV1A_PRIME);
         }
-        apihash_crack(&feat, seeds.data, seeds.count, cv, ncv, res);
-        // a site with both readings of one 64-bit immediate: the 64-bit one when it cracks (djb2's low half cracks too,
-        // as 32-bit djb2 with the seed's low half), else the cracked 32-bit one, else the 64-bit one
+        const u32 total_cracked = apihash_crack(&feat, seeds.data, seeds.count, cv, ncv, res);
         auto cracked = [&](u32 k) {
             return res[k].name || res[k].lib || (ncv > nc && !cands.data[k].c.wide && (res[nc + k].name || res[nc + k].lib));
         };
+        if (grp_cracked)
+            for (u32 i = 0; i < nc; ++i)
+                if (cracked(i) && cands.data[i].c.group < a->func_count) grp_cracked[cands.data[i].c.group] = 1;
         u32 skip = NONE;
+        u32 zero_crack_strong = 0;
         for (u32 i = 0; i < cands.count; ++i) {
             if (i == skip) continue;
             if (i + 1 < cands.count && cands.data[i + 1].site == cands.data[i].site) {
@@ -3687,10 +4754,50 @@ void scan_hashes(Scan* S) {
             const HashCand& hc = cands.data[i];
             const bool inv = ncv > nc && !res[i].name && !res[i].lib && (res[nc + i].name || res[nc + i].lib) && !hc.c.wide;
             const ApiHashResult& r = inv ? res[nc + i] : res[i];
-            if (!r.name && !r.lib && !hc.c.strong) continue;
+            const bool is_cracked = r.name != nullptr || r.lib != nullptr;
+            if (!is_cracked) {
+                // Queue uncracked HR_WALKER / HR_HASH resolver call / strong inline sites for x64 emulation,
+                // only when this group didn't already crack hashes statically (avoid re-emulating known-scheme bases/masks).
+                const bool gc_pre = hc.c.group < a->func_count && grp_cracked && grp_cracked[hc.c.group];
+                if (S->x64 && !gc_pre && S->emu_hash_probes.count < 64) {
+                    const bool backed_walker = (hc.func < a->func_count && (role[hc.func] & HR_WALKER)) ||
+                                               (hc.c.group < a->func_count && grp_has_walker && grp_has_walker[hc.c.group]);
+                    if (backed_walker && (hc.call != NONE || hc.c.strong)) {
+                        DynEmuHashProbe ep = {};
+                        ep.site = hc.site;
+                        ep.use = hc.call_is_use && hc.call != NONE ? a->insns[hc.call].rva : RVA_NONE;
+                        ep.slot = hc.table_slot;
+                        ep.value = hc.c.value;
+                        ep.func = hc.func;
+                        ep.call_insn = hc.call;
+                        ep.callee = RVA_NONE;
+                        ep.wide = hc.c.wide;
+                        ep.call_is_use = hc.call_is_use;
+                        if (hc.call != NONE && !hc.call_is_use) {
+                            const Insn& cin = a->insns[hc.call];
+                            if (direct_flow(a, cin) && cin.target != RVA_NONE) ep.callee = cin.target;
+                            for (u32 ak = 0; ak < 4; ++ak) {
+                                const Val av = call_arg(S, hc.call, ak);
+                                if (av.kind == V_CONST) { ep.args[ak] = av.c; ep.argc = (u8)(ak + 1); }
+                            }
+                            if (ep.slot == RVA_NONE && ep.use == RVA_NONE) track_result(S, hc.call, &ep.slot, &ep.use);
+                        } else if (hc.c.strong) {
+                            dyn_hash_use(a, hc.site, &ep.use, &ep.slot);
+                        }
+                        if (ep.callee != RVA_NONE || hc.c.strong) vec_push(&S->emu_hash_probes, ep);
+                    }
+                }
+                if (!hc.c.strong) continue;
+                // Suppress floods of uncracked DIF_STRONG records for groups with 0 cracks unless backed by a real walker.
+                const bool gc = hc.c.group < a->func_count && grp_cracked && grp_cracked[hc.c.group];
+                const bool gw = (hc.func < a->func_count && (role[hc.func] & HR_WALKER)) ||
+                                (hc.c.group < a->func_count && grp_has_walker && grp_has_walker[hc.c.group]);
+                if (!gc && (!gw || (!total_cracked && zero_crack_strong >= 64))) continue;
+                if (!gc) ++zero_crack_strong;
+            }
             // an uncracked walked constant that is the seed of a cracked lookup of its group: that lookup's basis (an
             // empty name compares the basis itself), not a hash
-            if (!r.name && !r.lib && hc.walked) {
+            if (!is_cracked && hc.walked) {
                 bool basis = false;
                 for (u32 k = 0; k < nc && !basis; ++k)
                     basis = k != i && cands.data[k].c.group == hc.c.group && (res[k].name || res[k].lib) &&
@@ -3709,14 +4816,16 @@ void scan_hashes(Scan* S) {
             d.seed = r.scheme.seed;
             d.key = r.scheme.key;
             d.flags = (u8)((hc.c.strong ? DIF_STRONG : 0) | (hc.c.wide ? DIF_WIDE : 0) | (r.module ? DIF_MODULE_HASH : 0));
-            d.slot = d.use = RVA_NONE;
+            d.slot = hc.table_slot;
+            d.use = RVA_NONE;
+            if (d.slot != RVA_NONE && d.slot < S->img->mem_size) a->bytes[d.slot] |= BF_XREF_TO;
             if (hc.call_is_use) {
                 d.use = a->insns[hc.call].rva;
             } else if (hc.call != NONE) {
-                track_result(S, hc.call, &d.slot, &d.use);
+                Rva tslot = RVA_NONE;
+                track_result(S, hc.call, &tslot, &d.use);
+                if (d.slot == RVA_NONE) d.slot = tslot;
             } else if (hc.c.strong) {
-                // The resolved address: followed from the path where the hash matched (dynhash.cpp), else the first
-                // indirect call / global store on the forward path.
                 if (!(d.flags & DIF_MODULE_HASH)) dyn_hash_use(a, hc.site, &d.use, &d.slot);
                 const u32 i0 = d.use == RVA_NONE && d.slot == RVA_NONE ? an_insn_at(a, hc.site) : NONE;
                 u32 nb = 0;
@@ -3739,11 +4848,338 @@ void scan_hashes(Scan* S) {
             vec_push(&S->out, d);
         }
     }
+    free(grp_cracked);
+    free(grp_has_walker);
     free(cv);
     free(res);
     free(role);
     vec_free(&seeds);
     vec_free(&cands);
+}
+
+// SysWhispers 1 per-build SSN chains: small x64 stubs reading PEB->OSBuildNumber (+0x120) and comparing
+// `cmp reg, build -> mov eax, ssn; ... syscall`. Intersects >= 3 builds against WIN_BUILD_SYSCALLS[].
+void scan_syswhispers1(Scan* S) {
+    Analysis* a = S->a;
+    if (!S->x64 || (S->img->format != FMT_PE && S->img->format != FMT_TE)) return;
+    auto build_index = [](u64 b) -> i32 {
+        for (u32 i = 0; i < WIN_SYSCALL_BUILD_COUNT; ++i)
+            if (WIN_SYSCALL_BUILDS[i] == b) return (i32)i;
+        return -1;
+    };
+    for (u32 f = 0; f < a->func_count; ++f) {
+        Func& fn = a->funcs[f];
+        if (fn.insn_count < 6 || fn.insn_count > 256 || fn.name || program_symbol_at(a->prog, fn.start)) continue;
+        bool has_peb = false, has_osbuild = false, has_sys = false;
+        for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                if (in.mnemonic == ZYDIS_MNEMONIC_MOV && peb_read(S, in)) has_peb = true;
+                if (mem_disp_read(S, in, 0x120, 0x120)) has_osbuild = true;
+                if (in.rva + 2 <= S->img->mem_size && S->img->mem[in.rva] == 0x0F && S->img->mem[in.rva + 1] == 0x05)
+                    has_sys = true;
+            }
+        }
+        if (!has_peb || !has_osbuild || !has_sys) continue;
+
+        u16 seen_ssn[WIN_SYSCALL_BUILD_COUNT];
+        for (u32 i = 0; i < WIN_SYSCALL_BUILD_COUNT; ++i) seen_ssn[i] = SSN_UNK;
+        u32 nmatched = 0;
+
+        auto block_eax_ssn = [&](u32 blk_idx) -> u16 {
+            if (blk_idx >= a->block_count) return SSN_UNK;
+            const Block& tb = a->blocks[blk_idx];
+            for (u32 k = tb.first_insn; k < tb.first_insn + tb.insn_count; ++k) {
+                const Insn& ki = a->insns[k];
+                if (ki.mnemonic == ZYDIS_MNEMONIC_XOR) {
+                    Dec dk;
+                    if (decode(S, ki.rva, &dk) && dk.in.operand_count_visible >= 2 &&
+                        dk.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, dk.op[0].reg.value) == 0 &&
+                        dk.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && dk.op[0].reg.value == dk.op[1].reg.value)
+                        return 0;
+                }
+                if (ki.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+                Dec dk;
+                if (decode(S, ki.rva, &dk) && dk.in.operand_count_visible >= 2 &&
+                    dk.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, dk.op[0].reg.value) == 0 &&
+                    dk.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && dk.op[1].imm.value.u < 0x400)
+                    return (u16)dk.op[1].imm.value.u;
+            }
+            return SSN_UNK;
+        };
+
+        for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                if (a->insns[i].mnemonic != ZYDIS_MNEMONIC_CMP) continue;
+                Dec d;
+                u64 bv = 0;
+                bool wide = false;
+                if (!decode(S, a->insns[i].rva, &d) || !insn_imm(d, &bv, &wide) || wide) continue;
+                const i32 bi = build_index(bv);
+                if (bi < 0) continue;
+                // Look for jz / jnz right after the cmp.
+                if (i + 1 >= blk.first_insn + blk.insn_count) continue;
+                const Insn& jcc = a->insns[i + 1];
+                u32 target_blk = NONE;
+                if (jcc.mnemonic == ZYDIS_MNEMONIC_JZ && jcc.target != RVA_NONE) {
+                    const u32 ti = an_insn_at(a, jcc.target);
+                    if (ti != NONE) target_blk = a->insns[ti].block;
+                } else if (jcc.mnemonic == ZYDIS_MNEMONIC_JNZ) {
+                    for (u32 e = 0; e < blk.edge_count; ++e)
+                        if (a->edges[blk.first_edge + e].kind == EDGE_COND_FALL) target_blk = a->edges[blk.first_edge + e].to;
+                }
+                if (target_blk == NONE) continue;
+                const u16 ssn = block_eax_ssn(target_blk);
+                if (ssn != SSN_UNK && seen_ssn[bi] == SSN_UNK) {
+                    seen_ssn[bi] = ssn;
+                    ++nmatched;
+                }
+            }
+        }
+        if (nmatched < 3) continue;
+
+        const WinBuildSyscall* match = nullptr;
+        u32 match_count = 0;
+        for (const WinBuildSyscall& row : WIN_BUILD_SYSCALLS) {
+            u32 ok_builds = 0;
+            bool clash = false;
+            for (u32 bi = 0; bi < WIN_SYSCALL_BUILD_COUNT; ++bi) {
+                if (seen_ssn[bi] == SSN_UNK || row.ssn[bi] == SSN_UNK) continue;
+                if (row.ssn[bi] != seen_ssn[bi]) { clash = true; break; }
+                ++ok_builds;
+            }
+            if (!clash && ok_builds >= 3) {
+                match = &row;
+                ++match_count;
+            }
+        }
+        if (match_count != 1 || !match) continue;
+        const char* kname = keep(S, match->name);
+        fn.name = kname;
+        DynImport d = {};
+        d.site = fn.start;
+        d.use = d.slot = RVA_NONE;
+        d.func = f;
+        d.name = kname;
+        d.lib = keep(S, "ntdll.dll");
+        d.kind = DI_HASH;
+        d.flags = DIF_SYSCALL;
+        vec_push(&S->out, d);
+    }
+}
+
+// Hell's Gate: detect `HellDescent` (`mov r10, rcx; mov eax, [g_ssn]; syscall; ret`) and `HellsGate`
+// (`mov [g_ssn], cx/ecx; ret`), map each cracked VX_TABLE entry's hash store to its `wSystemCall` field,
+// and propagate the Nt* name to the following `HellDescent(...)` call (`d.use`, `DIF_SYSCALL`).
+void scan_hellsgate(Scan* S) {
+    Analysis* a = S->a;
+    if (!S->x64 || (S->img->format != FMT_PE && S->img->format != FMT_TE) || !S->out.count) return;
+
+    // 1. Find HellDescent (`mov eax, [g_ssn]; syscall; ret`) and HellsGate (`mov [g_ssn], cx/ecx; ret`).
+    Rva hd_rva = RVA_NONE, hg_rva = RVA_NONE, g_ssn = RVA_NONE;
+    for (u32 f = 0; f < a->func_count && hd_rva == RVA_NONE; ++f) {
+        const Func& fn = a->funcs[f];
+        if (fn.insn_count < 3 || fn.insn_count > 12) continue;
+        bool has_sys = false;
+        Rva ssn_load = RVA_NONE;
+        for (u32 b = fn.first_block; b < fn.first_block + fn.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                if (in.rva + 2 <= S->img->mem_size && S->img->mem[in.rva] == 0x0F && S->img->mem[in.rva + 1] == 0x05)
+                    has_sys = true;
+                if (in.mnemonic == ZYDIS_MNEMONIC_MOV || in.mnemonic == ZYDIS_MNEMONIC_MOVZX) {
+                    X86RegOps ops;
+                    if (reg_ops(S, in, &ops) && ops.dst == 0 && ops.store_src == 0xFF) {
+                        const Rva t = abs_target(S, in, ops);
+                        if (t != RVA_NONE) ssn_load = t;
+                    }
+                }
+            }
+        }
+        if (!has_sys || ssn_load == RVA_NONE) continue;
+        // Find HellsGate storing arg0 (ecx / cx) into `ssn_load`.
+        for (u32 g = 0; g < a->func_count; ++g) {
+            const Func& gf = a->funcs[g];
+            if (g == f || gf.insn_count < 2 || gf.insn_count > 8) continue;
+            bool stores = false;
+            for (u32 b = gf.first_block; b < gf.first_block + gf.block_count && !stores; ++b) {
+                const Block& blk = a->blocks[b];
+                for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count && !stores; ++i) {
+                    const Insn& in = a->insns[i];
+                    if (in.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+                    X86RegOps ops;
+                    if (reg_ops(S, in, &ops) && ops.store_src == 1 && abs_target(S, in, ops) == ssn_load)
+                        stores = true;
+                }
+            }
+            if (stores) { hd_rva = fn.start; hg_rva = gf.start; g_ssn = ssn_load; break; }
+        }
+    }
+    if (hd_rva == RVA_NONE || hg_rva == RVA_NONE) return;
+    (void)g_ssn;
+
+    // 2. Map cracked Nt* / Zw* DI_HASH sites to their VX_TABLE_ENTRY storage location (global RVA or stack frame slot).
+    struct VxEntry {
+        u32 out_idx;
+        u32 func;
+        bool is_global;
+        Rva global_rva;
+        u8 fbase;
+        i64 fdisp;
+    };
+    Vec<VxEntry> entries = {};
+    for (u32 oi = 0; oi < S->out.count; ++oi) {
+        const DynImport& d = S->out.data[oi];
+        const bool is_nt = d.name && ((d.name[0] == 'N' && d.name[1] == 't') || (d.name[0] == 'Z' && d.name[1] == 'w')) &&
+                           d.name[2] >= 'A' && d.name[2] <= 'Z';
+        if (d.kind != DI_HASH || !is_nt) continue;
+        const u32 ii = an_insn_at(a, d.site);
+        if (ii == NONE) continue;
+        const Insn& in = a->insns[ii];
+        const Block& b = a->blocks[in.block];
+        Dec dec_site;
+        if (!decode(S, in.rva, &dec_site) || dec_site.in.operand_count_visible < 2) continue;
+        u8 reg = 0xFF;
+        // Case A: direct store `mov [mem], imm` at `d.site`.
+        auto record_mem_store = [&](u32 st_idx, const Insn& sin, const ZydisDecodedOperand& mo) {
+            if (mo.type != ZYDIS_OPERAND_TYPE_MEMORY) return false;
+            const u8 mb = gpr_of(S, mo.mem.base), mx = gpr_of(S, mo.mem.index);
+            if (mx != 0xFF) return false;
+            if (mo.mem.base == ZYDIS_REGISTER_RIP || mb == 0xFF) {
+                Rva t = sin.target;
+                if (t == RVA_NONE && mo.mem.base == ZYDIS_REGISTER_RIP) {
+                    const i64 rv = (i64)sin.rva + sin.len + mo.mem.disp.value;
+                    if (rv >= 0 && (u64)rv < S->img->mem_size) t = (Rva)rv;
+                }
+                if (t != RVA_NONE) { vec_push(&entries, VxEntry{ oi, d.func, true, t, 0, 0 }); return true; }
+            } else if (mb == 4) {
+                const i32 sp = sp_at(S, st_idx);
+                if (sp != SP_UNKNOWN) { vec_push(&entries, VxEntry{ oi, d.func, false, RVA_NONE, BASE_ENTRY_SP, sp + mo.mem.disp.value }); return true; }
+            } else if (mb == 5) {
+                vec_push(&entries, VxEntry{ oi, d.func, false, RVA_NONE, 5, mo.mem.disp.value });
+                return true;
+            } else if (mb < 16) {
+                const Val bv = reg_value(S, st_idx, mb, 0);
+                if (bv.kind == V_ADDR) { vec_push(&entries, VxEntry{ oi, d.func, true, bv.x + (Rva)mo.mem.disp.value, 0, 0 }); return true; }
+                if (bv.kind == V_FRAME) { vec_push(&entries, VxEntry{ oi, d.func, false, RVA_NONE, (u8)bv.x, (i64)bv.c + mo.mem.disp.value }); return true; }
+            }
+            return false;
+        };
+        if (dec_site.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+            record_mem_store(ii, in, dec_site.op[0]);
+        } else if (dec_site.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            reg = gpr_of(S, dec_site.op[0].reg.value);
+            for (u32 j = ii + 1; j < b.first_insn + b.insn_count && j <= ii + 6 && reg < 16; ++j) {
+                const Insn& sj = a->insns[j];
+                if (is_call(sj.flow)) break;
+                Dec dj;
+                if (!decode(S, sj.rva, &dj) || dj.in.operand_count_visible < 2) continue;
+                if (dj.in.mnemonic == ZYDIS_MNEMONIC_MOV && dj.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    dj.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER && gpr_of(S, dj.op[1].reg.value) == reg) {
+                    if (record_mem_store(j, sj, dj.op[0])) break;
+                }
+            }
+        }
+    }
+    if (!entries.count) { vec_free(&entries); return; }
+
+    // 3. For every `call HellsGate`, trace ecx back to the loaded VX_TABLE_ENTRY.wSystemCall field,
+    //    match against `entries` (within +8 or +16 bytes of dwHash), and propagate to the following `call HellDescent`.
+    u32 first;
+    const u32 nx = an_xrefs_to(a, hg_rva, &first);
+    for (u32 x = 0; x < nx; ++x) {
+        if (a->xrefs[first + x].kind != XREF_CALL) continue;
+        const u32 hg_ci = an_insn_at(a, a->xrefs[first + x].from);
+        if (hg_ci == NONE) continue;
+        const u32 f = func_of(a, hg_ci);
+        const Block& b = a->blocks[a->insns[hg_ci].block];
+        // Find the load into ecx right before `call HellsGate`.
+        bool is_glob = false;
+        Rva load_glob = RVA_NONE;
+        u8 load_fb = 0;
+        i64 load_fd = 0;
+        bool got_loc = false;
+        for (u32 j = hg_ci, steps = 0; j > b.first_insn && steps < 10 && !got_loc; ++steps) {
+            --j;
+            const Insn& in = a->insns[j];
+            if (is_call(in.flow)) break;
+            X86RegOps ops;
+            if (!reg_ops(S, in, &ops) || !(ops.written & 2)) continue;     // rcx = bit 1
+            Dec d;
+            if (!decode(S, in.rva, &d) || d.in.operand_count_visible < 2 || d.op[1].type != ZYDIS_OPERAND_TYPE_MEMORY) break;
+            const auto& mo = d.op[1].mem;
+            const u8 mb = gpr_of(S, mo.base), mx = gpr_of(S, mo.index);
+            if (mx != 0xFF) break;
+            if (mo.base == ZYDIS_REGISTER_RIP || mb == 0xFF) {
+                Rva t = in.target;
+                if (t == RVA_NONE && mo.base == ZYDIS_REGISTER_RIP) {
+                    const i64 rv = (i64)in.rva + in.len + mo.disp.value;
+                    if (rv >= 0 && (u64)rv < S->img->mem_size) t = (Rva)rv;
+                }
+                if (t != RVA_NONE) { is_glob = true; load_glob = t; got_loc = true; }
+            } else if (mb == 4) {
+                const i32 sp = sp_at(S, j);
+                if (sp != SP_UNKNOWN) { load_fb = BASE_ENTRY_SP; load_fd = sp + mo.disp.value; got_loc = true; }
+            } else if (mb == 5) {
+                load_fb = 5; load_fd = mo.disp.value; got_loc = true;
+            } else if (mb < 16) {
+                const Val bv = reg_value(S, j, mb, 0);
+                if (bv.kind == V_ADDR) { is_glob = true; load_glob = bv.x + (Rva)mo.disp.value; got_loc = true; }
+                else if (bv.kind == V_FRAME) { load_fb = (u8)bv.x; load_fd = (i64)bv.c + mo.disp.value; got_loc = true; }
+            }
+            break;
+        }
+        if (!got_loc) continue;
+        // Match against recorded VX_TABLE entries (wSystemCall is +4, +8 or +16 from dwHash).
+        u32 matched_out = NONE;
+        for (u32 e = 0; e < entries.count && matched_out == NONE; ++e) {
+            const VxEntry& ve = entries.data[e];
+            if (ve.is_global != is_glob) continue;
+            i64 diff = 0;
+            if (is_glob) diff = (i64)load_glob - (i64)ve.global_rva;
+            else {
+                if (ve.func != f || ve.fbase != load_fb) continue;
+                diff = load_fd - ve.fdisp;
+            }
+            if (diff == 4 || diff == 8 || diff == 16) matched_out = ve.out_idx;
+        }
+        if (matched_out == NONE) continue;
+        // Find the following `call HellDescent` in the same function (within 32 instructions).
+        Rva hd_call = RVA_NONE;
+        u32 cur_blk = a->insns[hg_ci].block;
+        u32 j = hg_ci + 1;
+        for (u32 steps = 0; steps < 32 && cur_blk < a->block_count; ++steps, ++j) {
+            const Block& cb = a->blocks[cur_blk];
+            if (j >= cb.first_insn + cb.insn_count) {
+                if (cb.edge_count != 1) break;
+                cur_blk = a->edges[cb.first_edge].to;
+                if (cur_blk >= a->block_count || a->blocks[cur_blk].func != f) break;
+                j = a->blocks[cur_blk].first_insn;
+            }
+            const Insn& in = a->insns[j];
+            if (in.flow == FLOW_RET) break;
+            if (in.flow == FLOW_CALL && in.target == hg_rva) break;
+            if ((in.flow == FLOW_CALL || in.flow == FLOW_JMP) && in.target == hd_rva) { hd_call = in.rva; break; }
+        }
+        if (hd_call == RVA_NONE) continue;
+        DynImport& orig = S->out.data[matched_out];
+        orig.flags |= DIF_SYSCALL;
+        if (orig.use == RVA_NONE) {
+            orig.use = hd_call;
+        } else if (orig.use != hd_call) {
+            DynImport extra = orig;
+            extra.site = a->insns[hg_ci].rva;
+            extra.use = hd_call;
+            extra.slot = RVA_NONE;
+            extra.func = f;
+            extra.flags |= DIF_SYSCALL;
+            vec_push(&S->out, extra);
+        }
+    }
+    vec_free(&entries);
 }
 
 u32* single_preds(const Analysis* a) {
@@ -3845,7 +5281,7 @@ void process_sites(Scan* S, const Vec<DynSite>& sites, const Vec<u32>& direct) {
         const u8 k = sites.data[s].kind;
         const u8 fl = a->insns[sites.data[s].insn].flow;
         const bool tail = fl == FLOW_JMP || fl == FLOW_JMP_IND;
-        if ((is_lib_kind(k) && (is_call(fl) || tail)) || (is_modex_kind(k) && is_call(fl))) {
+        if ((is_lib_kind(k) && (is_call(fl) || tail)) || ((is_modex_kind(k) || is_ldr_load_kind(k)) && is_call(fl))) {
             if (!tail) add_module_site(S, sites.data[s].insn, k);
             add_mod_cand(func_of(a, sites.data[s].insn));
         }
@@ -3943,6 +5379,27 @@ bool dynimport_scan(Analysis* a) {
         process_sites(&S, sites, direct);
     }
     scan_hashes(&S);
+    // Plain-string PEB walkers (peb_lookup, FreshyCalls, BananaPhone) promoted inside scan_hashes().
+    if (S.promoted_walkers) {
+        if (!S.seen) mark_seen(&S);
+        sites.count = direct.count = 0;
+        S.resolvers.count = 0;
+        sweep_calls(&S, &sites, &direct);
+        process_sites(&S, sites, direct);
+    }
+    scan_syswhispers1(&S);
+    scan_hellsgate(&S);
+    {
+        DynEmuCtx ectx = {};
+        ectx.a = a;
+        ectx.hash_probes = S.emu_hash_probes.data;
+        ectx.hash_probe_count = S.emu_hash_probes.count;
+        ectx.str_probes = S.emu_str_probes.data;
+        ectx.str_probe_count = S.emu_str_probes.count;
+        ectx.has_walker = S.has_walker;
+        ectx.out = &S.out;
+        dyn_emu_resolve(&ectx);
+    }
     // Looked-up pointers that are resolvers themselves (GetProcAddress found by hash, Plat_GetModuleProcAddress, ...):
     // sweep again for the calls through them.
     u32 from = 0;
@@ -3965,6 +5422,8 @@ bool dynimport_scan(Analysis* a) {
     vec_free(&S.mod_wrappers);
     vec_free(&S.resolvers);
     vec_free(&S.targets);
+    vec_free(&S.emu_hash_probes);
+    vec_free(&S.emu_str_probes);
     if (S.out.count > 1) {
         // site order, one record per site (a lookup is a call, a hash site a cmp: they don't share sites), except a
         // table's entries behind it
@@ -3973,7 +5432,11 @@ bool dynimport_scan(Analysis* a) {
             if (p.site != q.site) return p.site < q.site ? -1 : 1;
             const int tp = (p.flags & DIF_TABLE) != 0, tq = (q.flags & DIF_TABLE) != 0;
             if (tp != tq) return tp - tq;
-            return p.slot < q.slot ? -1 : p.slot > q.slot;
+            if (p.slot != q.slot) return p.slot < q.slot ? -1 : 1;
+            if (p.name && q.name) { const int c = strcmp(p.name, q.name); if (c) return c; }
+            else if (p.name != q.name) return p.name ? -1 : 1;
+            if (p.lib && q.lib) return strcmp(p.lib, q.lib);
+            return p.lib != q.lib ? (p.lib ? -1 : 1) : 0;
         });
         u32 n = 0;
         for (u32 i = 0; i < S.out.count; ++i)
@@ -4019,6 +5482,11 @@ bool dynimport_scan(Analysis* a) {
         if (!a->dynimports) { vec_free(&S.out); return false; }
         memcpy(a->dynimports, S.out.data, (size_t)S.out.count * sizeof(DynImport));
         a->dynimport_count = S.out.count;
+        for (u32 i = 0; i < S.out.count; ++i)
+            if ((S.out.data[i].flags & DIF_ORDINAL) && S.out.data[i].slot != RVA_NONE) {
+                g_ord_slot_seen.store(1, std::memory_order_relaxed);
+                break;
+            }
         an_build_dynimport_lookup(a);
     }
     vec_free(&S.out);
@@ -4039,9 +5507,17 @@ const DynImport* an_dynimport_at(const Analysis* a, Rva site) {
 
 const DynImport* an_dynimport_slot(const Analysis* a, Rva slot) {
     if (slot == RVA_NONE || !a->dynimport_count) return nullptr;
-    if (a->lookup) return an_lookup_dynimport_slot(a, slot);
-    for (u32 i = 0; i < a->dynimport_count; ++i)
-        if (a->dynimports[i].slot == slot && (a->dynimports[i].name || a->dynimports[i].kind == DI_MODULE)) return &a->dynimports[i];
+    if (a->lookup) {
+        const DynImport* hit = an_lookup_dynimport_slot(a, slot);
+        if (hit || !g_ord_slot_seen.load(std::memory_order_relaxed)) return hit;
+        for (u32 i = 0; i < a->dynimport_count; ++i)
+            if (a->dynimports[i].slot == slot && (a->dynimports[i].flags & DIF_ORDINAL)) return &a->dynimports[i];
+        return nullptr;
+    }
+    for (u32 i = 0; i < a->dynimport_count; ++i) {
+        const DynImport& d = a->dynimports[i];
+        if (d.slot == slot && (d.name || d.kind == DI_MODULE || (d.flags & DIF_ORDINAL))) return &d;
+    }
     return nullptr;
 }
 
@@ -4050,11 +5526,40 @@ const DynImport* an_dynimport_use(const Analysis* a, Rva use) {
     const DynImport* best = nullptr;
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
-        if (d.use != use || !d.name) continue;
+        if (d.use != use || (!d.name && !(d.flags & DIF_ORDINAL))) continue;
         if (d.lib || (d.flags & DIF_PROCESS)) return &d;
         if (!best) best = &d;
     }
     return best;
+}
+
+const char* an_dynimport_call_name(const DynImport* d, char* buf, u32 cap) {
+    if (!d || !buf || !cap) return nullptr;
+    if (d->name && d->name[0]) return d->name;
+    if (!(d->flags & DIF_ORDINAL)) return nullptr;
+    char stem[64];
+    u32 slen = 0;
+    if (d->lib && d->lib[0]) {
+        const char* p = d->lib;
+        const char* stop = strstr(p, " | ");
+        const char* leaf = p;
+        for (const char* q = p; *q && (!stop || q < stop); ++q)
+            if (*q == '\\' || *q == '/') leaf = q + 1;
+        for (const char* q = leaf; *q && (!stop || q < stop) && *q != '.' && slen + 1 < sizeof(stem); ++q) {
+            const unsigned char c = (unsigned char)*q;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                if (!slen && c >= '0' && c <= '9' && slen + 2 < sizeof(stem)) stem[slen++] = '_';
+                stem[slen++] = (char)c;
+            } else if (slen && stem[slen - 1] != '_') {
+                stem[slen++] = '_';
+            }
+        }
+        while (slen && stem[slen - 1] == '_') --slen;
+    }
+    stem[slen] = '\0';
+    if (slen) snprintf(buf, cap, "%s_ord_%u", stem, (u32)d->ordinal);
+    else snprintf(buf, cap, "ord_%u", (u32)d->ordinal);
+    return buf;
 }
 
 const DynImport* an_table_member(const Analysis* a, Rva func, u32 off) {

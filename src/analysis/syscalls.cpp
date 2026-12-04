@@ -5,6 +5,7 @@
 #include "analysis/lowlevel.h"
 #include "analysis/apihash.h"
 #include "analysis/dynimport.h"
+#include "analysis/dynimport_internal.h"
 #include "core/arena.h"
 #include "core/file.h"
 #include "core/sort.h"
@@ -197,6 +198,11 @@ const char* syscall_name(u8 abi, u32 number) {
     return nt_lookup(number);
 }
 
+const char* an_nt_syscall_name(u32 ssn) {
+    if (ssn == NONE) return nullptr;
+    return nt_lookup(ssn);
+}
+
 void syscall_collect(SyscallScan* sc) {
     const Analysis* a = sc->a;
     Vec<SyscallSite>& out = sc->sites;
@@ -320,6 +326,7 @@ const char* an_auto_comment(const Analysis* a, Rva rva, char* buf, u32 cap) {
             return buf;
         }
         if (const DynImport* d = an_dynimport_use(a, rva)) {
+            if (!d->name && !(d->flags & DIF_ORDINAL)) return nullptr;
             snprintf(buf, cap, "calls %s (resolved at run time)", dynimport_text(d, t, sizeof(t)));
             return buf;
         }

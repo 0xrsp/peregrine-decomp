@@ -51,6 +51,8 @@ const char* apihash_scheme_text(const ApiHashScheme* s, char* buf, u32 cap);
 // 3 salt multiplier).
 u32 apihash_obf2_salt(u32 time_sum);
 u32 apihash_obf2_mul(u32 salt, u32 k);
+// Donut (d0nut): Maru-SPECK64/128 combined API + module hash `maru(name, iv) ^ maru(mod, iv)`.
+u64 apihash_donut(const char* name, const char* mod, u64 iv);
 
 // ---- what a hash function's code shows -------------------------------------------------------------------
 

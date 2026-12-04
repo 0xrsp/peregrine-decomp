@@ -45,3 +45,5 @@
 #include <wincred.h>
 #include <processsnapshot.h>
 #include <pathcch.h>
+
+BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved);

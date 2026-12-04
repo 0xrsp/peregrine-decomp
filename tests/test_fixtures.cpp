@@ -145,9 +145,20 @@ static void check_dll(Fx* fx) {
     CHECK(names_match(&idx, "", top, 8) == 0);
     char sub[32];
     const Rva main_fn = map_find(&fx->map, "DllMain");
-    snprintf(sub, sizeof(sub), "0x%llX", (unsigned long long)program_va(&fx->p, main_fn));
-    n = names_match(&idx, sub, top, 8);
-    CHECKF(n >= 1 && idx.entries.data[top[0]].rva == main_fn, "%s: address text should find sub_<va>", fx->name);
+    const u32 main_fi = an_func_at(&fx->a, main_fn);
+    CHECKF(main_fi != NONE && fx->a.funcs[main_fi].name && !strcmp(fx->a.funcs[main_fi].name, "DllMain"),
+           "%s: DllMain should be auto-named", fx->name);
+    Rva unnamed_fn = RVA_NONE;
+    for (u32 i = 0; i < fx->a.func_count; ++i) {
+        const Func& fn = fx->a.funcs[i];
+        if (!fn.name && !program_symbol_at(&fx->p, fn.start)) { unnamed_fn = fn.start; break; }
+    }
+    CHECKF(unnamed_fn != RVA_NONE, "%s: expected at least one unnamed function", fx->name);
+    if (unnamed_fn != RVA_NONE) {
+        snprintf(sub, sizeof(sub), "0x%llX", (unsigned long long)program_va(&fx->p, unnamed_fn));
+        n = names_match(&idx, sub, top, 8);
+        CHECKF(n >= 1 && idx.entries.data[top[0]].rva == unnamed_fn, "%s: address text should find sub_<va>", fx->name);
+    }
     names_free(&idx);
 }
 

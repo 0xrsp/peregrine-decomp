@@ -61,9 +61,11 @@ void dynimport_scheme(const DynImport& d, ApiHashScheme* out);
 bool dynimport_scan(Analysis* a);
 const DynImport* an_dynimport_at(const Analysis* a, Rva site);
 // The record whose slot / use is `rva` (an import-like pointer global, or an indirect call through a resolved
-// pointer), else null. DI_PROC / DI_HASH with a name only.
+// pointer), else null. DI_PROC / DI_HASH with a name or ordinal (and DI_MODULE for slots).
 const DynImport* an_dynimport_slot(const Analysis* a, Rva slot);
 const DynImport* an_dynimport_use(const Analysis* a, Rva use);
+// Valid C identifier for calling a resolved dynamic import: d->name, or "<lib_stem>_ord_<N>" / "ord_<N>" for ordinals.
+const char* an_dynimport_call_name(const DynImport* d, char* buf, u32 cap);
 // A function the program imports this way (not a library load, not an unknown name): what import lists show, at the
 // pointer's global, else the call through it, else the lookup.
 inline bool dynimport_is_function(const DynImport& d) {

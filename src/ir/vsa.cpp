@@ -178,12 +178,14 @@ void pir_vsa(PirFunc* f) {
             vec_push(&f->ind_targets, rva);
             continue;
         }
-        if (op.kind == P_CALL && op.addr != RVA_NONE && pir_is_int(f, op.src[0])) {
+        if (op.kind == P_CALL && op.addr != RVA_NONE && op.nsrc >= 1) {
+            const u32 tgt = pir_srcs(f, &op)[0];
+            if (!pir_is_int(f, tgt)) continue;
             // an indirect call instruction whose target is now a known constant
             const u32 ii = an_insn_at(f->an, op.addr);
             if (ii == NONE || f->an->insns[ii].flow != FLOW_CALL_IND) continue;
             if (f->an->insns[ii].target != RVA_NONE) continue;          // call [slot]: the analysis knows the slot
-            const Rva rva = image_rva(&f->prog->img, f->vals.data[op.src[0]].c);
+            const Rva rva = image_rva(&f->prog->img, f->vals.data[tgt].c);
             if (rva == RVA_NONE || !image_is_exec(&f->prog->img, rva)) continue;
             PirIndirect* r = vec_push(&f->indirect);
             if (!r) return;

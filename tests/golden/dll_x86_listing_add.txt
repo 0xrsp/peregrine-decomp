@@ -1,7 +1,7 @@
 # dll_x86_o2.dll: export-listing --function fx_exported_add
 ; <fixtures>/dll_x86_o2.dll
 ; PE x86, base 0x10000000, entry 0x10001480
-; 476 functions, 17398 instructions, 719 strings
+; 474 functions, 17398 instructions, 719 strings
 
 
 ; ---- segment .text  10001000 - 1000D9AD  r-x ----

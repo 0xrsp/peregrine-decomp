@@ -746,6 +746,7 @@ int* __errno_location(void);
 int __libc_start_main(int (*main)(int, char**, char**), int argc, char** argv, void (*init)(void), void (*fini)(void),
                       void (*rtld_fini)(void), void* stack_end);
 #endif
+int main(int argc, char** argv, char** envp);
 int __cxa_atexit(void (*func)(void*), void* arg, void* dso_handle);
 #ifndef __APPLE__
 void __cxa_finalize(void* d);

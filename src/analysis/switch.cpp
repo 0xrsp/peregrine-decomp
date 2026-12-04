@@ -25,12 +25,9 @@ enum VKind : u8 {
     VK_SUM,                 // entry + constant base
     VK_PTR,                 // value loaded from a fixed address (function pointer variable): c = its VA
 };
-}  // namespace
-
 // Where an opaque value came from: jumps through values that never touched a table are dispatch / tail calls.
 enum VOrigin : u8 { ORG_OTHER, ORG_INIT, ORG_MEM, ORG_CALL };
 
-namespace {
 struct Val {
     u8 kind;
     u8 origin;              // VK_SYM: VOrigin
@@ -38,21 +35,23 @@ struct Val {
                             // entry before materializing __ImageBase in some functions)
     u8 size;                // VK_LOAD / VK_SUM: entry size
     u8 sext;                // entries are sign-extended
+    u8 shift;               // VK_SYM: left-shift factor (0..3) from shl / add reg,reg / lea [reg*k]
     u32 id;                 // VK_SYM: identity; VK_LOAD / VK_SUM: identity of the index
     u32 base_id;            // VK_LOAD / VK_SUM that was rel: identity of the base register assumed to be __ImageBase
+    i64 bias;               // VK_SYM / VK_LOAD / VK_SUM: additive offset from sym(id)
     u64 c;                  // VK_CONST: value; VK_SUM: what the entry is added to
     u64 table;              // VK_LOAD / VK_SUM: VA of entry 0
 };
 
-struct IndexBound {         // what is known about an index identity
+struct IndexBound {         // what is known about an index identity: lo <= sym(id) < hi
     u32 id;
-    u32 count;              // valid values are [0, count)
+    bool has_lo, has_hi;
+    i64 lo, hi;
     u64 index_table;        // two-level: the byte / word table this index was read from (VA), 0 if none
     u32 index_count;
     u8 index_size;
     u32 rel_base_id;        // the index table was read assuming this unknown base register holds __ImageBase
 };
-}  // namespace
 
 struct StackSlot {          // [rsp+X] / [rbp+X] spill slots (unoptimized code keeps the index there)
     u8 base;
@@ -60,7 +59,6 @@ struct StackSlot {          // [rsp+X] / [rbp+X] spill slots (unoptimized code k
     Val v;
 };
 
-namespace {
 struct Slice {
     const Builder* b;
     Val regs[GPR_COUNT];
@@ -71,9 +69,22 @@ struct Slice {
     u32 next_id;
     bool cmp_valid;
     u32 cmp_id;
+    i64 cmp_bias;
     u64 cmp_imm;
+    Rva prev_call_next;
 };
 }  // namespace
+
+static inline u64 disp_va(bool x64, i64 disp) { return x64 ? (u64)disp : (u64)(u32)disp; }
+static inline u64 addr_add(bool x64, u64 a, u64 b) { return x64 ? (a + b) : ((a + b) & 0xFFFFFFFFull); }
+
+static u8 x86_pic_thunk_reg(const Image* img, Rva t) {
+    if (t == RVA_NONE || t >= img->mem_size || img->mem_size - t < 4) return GPR_NONE;
+    const u8* p = img->mem + t;
+    if (p[0] != 0x8B || (p[1] & 0xC7) != 0x04 || p[2] != 0x24 || p[3] != 0xC3) return GPR_NONE;
+    const u8 reg = (p[1] >> 3) & 7;
+    return reg == GPR_SP ? GPR_NONE : reg;
+}
 
 static Val fresh(Slice* s, u8 origin = ORG_OTHER) {
     Val v = {};
@@ -96,18 +107,34 @@ static IndexBound* bound_of(Slice* s, u32 id) {
     return nullptr;
 }
 
-static IndexBound* set_bound(Slice* s, u32 id, u32 count) {
+static IndexBound* set_bound_range(Slice* s, u32 id, bool has_lo, i64 lo, bool has_hi, i64 hi) {
     IndexBound* ib = bound_of(s, id);
     if (!ib) {
         if (s->bound_count == ARRAY_COUNT(s->bounds)) return nullptr;
         ib = &s->bounds[s->bound_count++];
         *ib = {};
         ib->id = id;
-        ib->count = count;
-    } else if (count < ib->count || !ib->count) {
-        ib->count = count;
+    }
+    if (has_lo && (!ib->has_lo || lo > ib->lo)) {
+        ib->lo = lo;
+        ib->has_lo = true;
+    }
+    if (has_hi && (!ib->has_hi || hi < ib->hi)) {
+        ib->hi = hi;
+        ib->has_hi = true;
     }
     return ib;
+}
+
+static bool eval_bound(const IndexBound* ib, i64 bias, i64* out_lo, u32* out_count) {
+    if (!ib || !ib->has_hi) return false;
+    i64 eff_lo = (ib->has_lo ? ib->lo : 0) + bias;
+    const i64 eff_hi = ib->hi + bias;
+    if (eff_lo < 0 && eff_hi > 0) eff_lo = 0;
+    if (eff_hi <= eff_lo || (eff_hi - eff_lo) > (i64)MAX_BOUND) return false;
+    *out_lo = eff_lo;
+    *out_count = (u32)(eff_hi - eff_lo);
+    return true;
 }
 
 static bool read_entry(const Image* img, u64 va, u32 size, u64* out) {
@@ -140,61 +167,69 @@ static StackSlot* slot_of(Slice* s, const X86Op& m, bool create) {
 static Val load(Slice* s, const X86Op& m, u32 size, bool sext) {
     if (StackSlot* sl = slot_of(s, m, true)) return sl->v;
     if (m.seg != XSEG_NONE) return fresh(s, ORG_MEM);
+    const bool x64 = s->b->img->arch == ARCH_X64;
+    const u64 disp_u = disp_va(x64, m.disp);
     if (m.index == GPR_NONE && (m.base == GPR_IP || m.base == GPR_NONE)) {     // [rip+X] / [abs]: pointer variable
         Val v = {};
         v.kind = VK_PTR;
-        v.c = (u64)m.disp;
+        v.c = disp_u;
         return v;
     }
-    if (m.index == GPR_NONE && m.base < GPR_COUNT && s->regs[m.base].kind == VK_CONST && size == (s->b->img->arch == ARCH_X64 ? 8u : 4u)) {
+    if (m.index == GPR_NONE && m.base < GPR_COUNT && s->regs[m.base].kind == VK_CONST && size == (x64 ? 8u : 4u)) {
         Val v = {};
         v.kind = VK_PTR;
-        v.c = s->regs[m.base].c + (u64)m.disp;
+        v.c = addr_add(x64, s->regs[m.base].c, disp_u);
         return v;
     }
-    // x86 byte index table: movzx eax, byte [eax + table] (the index is the base register, the table the disp).
-    const bool byte_table = m.index == GPR_NONE && size == 1 && m.base < GPR_COUNT && s->regs[m.base].kind == VK_SYM &&
-                            m.disp > 0 && s->b->img->arch != ARCH_X64;
-    if (!byte_table && (m.index == GPR_NONE || m.index >= GPR_COUNT)) return fresh(s, ORG_MEM);
-    Val base = byte_table ? constant(0) : m.base == GPR_NONE ? constant(0) : m.base < GPR_COUNT ? s->regs[m.base] : fresh(s);
-    Val index = s->regs[byte_table ? m.base : m.index];
-    const u32 scale = byte_table ? 1 : m.scale;
-    if (scale == 1 && base.kind == VK_SYM && index.kind == VK_CONST) {     // [idx + imagebase + X]
+    // x86 index-in-base table: movzx eax, byte [eax + table] (or pre-shifted word/dword [eax + table]).
+    const bool index_in_base = m.index == GPR_NONE && (size == 1 || size == 2 || size == 4) && m.base < GPR_COUNT &&
+                               s->regs[m.base].kind == VK_SYM && disp_u != 0 && !x64;
+    if (!index_in_base && (m.index == GPR_NONE || m.index >= GPR_COUNT)) return fresh(s, ORG_MEM);
+    Val base = index_in_base ? constant(0) : m.base == GPR_NONE ? constant(0) : m.base < GPR_COUNT ? s->regs[m.base] : fresh(s);
+    Val index = s->regs[index_in_base ? m.base : m.index];
+    const u32 raw_scale = index_in_base ? 1u : (m.scale ? (u32)m.scale : 1u);
+    if (raw_scale == 1 && base.kind == VK_SYM && index.kind == VK_CONST) {     // [idx + imagebase + X]
         const Val t = base; base = index; index = t;
     }
     if (base.kind == VK_SYM && !m.disp) return fresh(s, ORG_MEM);       // [reg + reg]: no table constant anywhere
-    if (index.kind != VK_SYM || scale != size) return fresh(s);
+    if (index.kind != VK_SYM) return fresh(s);
+    const u32 eff_scale = raw_scale << index.shift;
+    if (eff_scale != size) return fresh(s);
     bool rel = false;
     if (base.kind != VK_CONST) {
         // MSVC x64 may load the entry through a register that receives __ImageBase on another path; the disp is then
         // the table's RVA. Resolved when the entry is added to the image base (add()).
         const Image* img = s->b->img;
-        if (img->arch != ARCH_X64 || (size != 4 && size != 1 && size != 2) || m.disp <= 0 || (u64)m.disp >= img->mem_size ||
+        if (!x64 || (size != 4 && size != 1 && size != 2) || m.disp <= 0 || (u64)m.disp >= img->mem_size ||
             base.kind != VK_SYM)
             return fresh(s);
         rel = true;
     }
     // A rel byte / word index table is read right away assuming __ImageBase; the final table must use the same base.
-    const u64 table = (rel ? (size == 4 ? 0 : s->b->img->base) : base.c) + (u64)m.disp;
+    const u64 table = x64 ? ((rel ? (size == 4 ? 0 : s->b->img->base) : base.c) + (u64)m.disp) : addr_add(false, base.c, disp_u);
     if (size == 1 || size == 2) {
         // Two-level switch: the loaded byte / word is the index into the real table. Its bound is the largest entry.
         IndexBound* ib = bound_of(s, index.id);
-        if (!ib || !ib->count || ib->count > MAX_BOUND) return fresh(s);
+        i64 eff_lo = 0;
+        u32 eff_count = 0;
+        if (!eval_bound(ib, index.bias, &eff_lo, &eff_count)) return fresh(s);
+        const u64 eff_table = eff_lo ? addr_add(x64, table, x64 ? (u64)(eff_lo * (i64)size) : (u64)(u32)(eff_lo * (i64)size)) : table;
         const Image* img = s->b->img;
-        if (table < img->base || table - img->base >= img->mem_size ||
-            (u64)ib->count * size > img->mem_size - (table - img->base))
+        if (eff_table < img->base || eff_table - img->base >= img->mem_size ||
+            (u64)eff_count * size > img->mem_size - (eff_table - img->base))
             return fresh(s);
         u64 max = 0;
-        for (u32 i = 0; i < ib->count; ++i) {
+        for (u32 i = 0; i < eff_count; ++i) {
             u64 e = 0;
-            if (!read_entry(img, table + (u64)i * size, size, &e)) return fresh(s);
+            if (!read_entry(img, eff_table + (u64)i * size, size, &e)) return fresh(s);
             if (e > max) max = e;
         }
+        if (max >= MAX_BOUND) return fresh(s);
         const Val v = fresh(s);
-        IndexBound* nb = set_bound(s, v.id, (u32)max + 1);
+        IndexBound* nb = set_bound_range(s, v.id, true, 0, true, (i64)max + 1);
         if (nb) {
-            nb->index_table = table;
-            nb->index_count = ib->count;
+            nb->index_table = eff_table;
+            nb->index_count = eff_count;
             nb->index_size = (u8)size;
             nb->rel_base_id = rel ? base.id : 0;
         }
@@ -206,6 +241,7 @@ static Val load(Slice* s, const X86Op& m, u32 size, bool sext) {
     v.size = (u8)size;
     v.sext = sext;
     v.id = index.id;
+    v.bias = index.bias;
     v.table = table;
     v.rel = rel;
     v.base_id = rel ? base.id : 0;      // kept after the base is resolved (checked against two-level index tables)
@@ -213,16 +249,18 @@ static Val load(Slice* s, const X86Op& m, u32 size, bool sext) {
 }
 
 static Val operand(Slice* s, const X86Op& o) {
+    const bool x64 = s->b->img->arch == ARCH_X64;
     switch (o.type) {
         case XOP_REG: return o.reg < GPR_COUNT ? s->regs[o.reg] : fresh(s);
-        case XOP_IMM: return constant(o.imm);
+        case XOP_IMM: return constant(x64 ? o.imm : (u64)(u32)o.imm);
         case XOP_MEM: return load(s, o, o.size, false);
         default: return fresh(s);
     }
 }
 
 static Val add(Slice* s, Val x, Val y) {
-    if (x.kind == VK_CONST && y.kind == VK_CONST) return constant(x.c + y.c);
+    const bool x64 = s->b->img->arch == ARCH_X64;
+    if (x.kind == VK_CONST && y.kind == VK_CONST) return constant(addr_add(x64, x.c, y.c));
     if (x.kind == VK_CONST && y.kind == VK_LOAD) { const Val t = x; x = y; y = t; }
     if (x.kind == VK_LOAD && y.kind == VK_CONST) {
         if (x.rel) {                    // entry + __ImageBase materialized after the load
@@ -245,6 +283,18 @@ static Val add(Slice* s, Val x, Val y) {
         x.c = ib;
         return x;
     }
+    if (x.kind == VK_SYM && y.kind == VK_SYM && x.id == y.id && x.bias == 0 && y.bias == 0 && x.shift == y.shift && x.shift < 3) {
+        ++x.shift;
+        return x;
+    }
+    if (x.kind == VK_CONST && y.kind == VK_SYM) { const Val t = x; x = y; y = t; }
+    if (x.kind == VK_SYM && x.shift == 0 && y.kind == VK_CONST) {
+        const i64 delta = x64 ? (i64)y.c : (i64)(i32)(u32)y.c;
+        if (delta >= -0x100000 && delta <= 0x100000 && x.bias + delta >= -0x100000 && x.bias + delta <= 0x100000) {
+            x.bias += delta;
+            return x;
+        }
+    }
     return fresh(s);
 }
 
@@ -262,10 +312,13 @@ static bool keeps_flags(u8 kind) {
 }
 
 // Abstract effect of one instruction on the slice state. `taken`: for a jcc, whether the path follows the branch.
-static void step(Slice* s, const X86Ins& in, bool taken) {
+static void step(Slice* s, Rva rva, const X86Ins& in, bool taken) {
     const X86Op& d = in.ops[0];
     const X86Op& o = in.ops[1];
     const bool two = in.visible >= 2;
+    const bool x64 = s->b->img->arch == ARCH_X64;
+    const Rva prev_call = s->prev_call_next;
+    s->prev_call_next = RVA_NONE;
     switch (in.kind) {
         case X86K_MOV:
             if (!two) break;
@@ -280,11 +333,34 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
             if (!two || o.type != XOP_MEM) break;
             Val v;
             if (o.base == GPR_IP || (o.base == GPR_NONE && o.index == GPR_NONE)) {
-                v = constant((u64)o.disp);
+                v = constant(disp_va(x64, o.disp));
             } else if (o.base < GPR_COUNT && o.index == GPR_NONE) {
                 const Val bv = s->regs[o.base];
-                v = !o.disp ? bv : bv.kind == VK_CONST ? constant(bv.c + (u64)o.disp) : fresh(s);
-            } else if (o.base < GPR_COUNT && o.index < GPR_COUNT && o.scale == 1 && !o.disp) {
+                if (!o.disp) {
+                    v = bv;
+                } else if (bv.kind == VK_CONST) {
+                    v = constant(addr_add(x64, bv.c, disp_va(x64, o.disp)));
+                } else if (bv.kind == VK_SYM && bv.shift == 0) {
+                    const i64 delta = x64 ? o.disp : (i64)(i32)(u32)o.disp;
+                    if (delta >= -0x100000 && delta <= 0x100000 && bv.bias + delta >= -0x100000 && bv.bias + delta <= 0x100000) {
+                        v = bv;
+                        v.bias += delta;
+                    } else {
+                        v = fresh(s);
+                    }
+                } else {
+                    v = fresh(s);
+                }
+            } else if (o.base == GPR_NONE && o.index < GPR_COUNT && !o.disp) {
+                const Val iv = s->regs[o.index];
+                const u8 k = o.scale == 2 ? 1u : o.scale == 4 ? 2u : o.scale == 8 ? 3u : 0u;
+                if (iv.kind == VK_SYM && iv.bias == 0 && iv.shift + k <= 3) {
+                    v = iv;
+                    v.shift = (u8)(v.shift + k);
+                } else {
+                    v = fresh(s);
+                }
+            } else if (o.base < GPR_COUNT && o.index < GPR_COUNT && o.scale <= 1 && !o.disp) {
                 v = add(s, s->regs[o.base], s->regs[o.index]);
             } else {
                 v = fresh(s);
@@ -300,17 +376,54 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
             if (o.type == XOP_REG && o.reg == d.reg) {
                 set_reg(s, d, constant(0));
             } else if (o.type == XOP_IMM && d.reg < GPR_COUNT && s->regs[d.reg].kind == VK_CONST) {
-                set_reg(s, d, constant(s->regs[d.reg].c - o.imm));
-            } else if (o.type == XOP_IMM && d.reg < GPR_COUNT && s->regs[d.reg].kind == VK_SYM) {
-                // `sub idx, N; ja default` compares the old value like `cmp idx, N` (unoptimized clang reloads the
-                // old value from its spill slot for the table load).
+                const u64 imm = x64 ? o.imm : (u64)(u32)o.imm;
+                set_reg(s, d, constant(addr_add(x64, s->regs[d.reg].c, 0ull - imm)));
+            } else if (o.type == XOP_IMM && d.reg < GPR_COUNT && s->regs[d.reg].kind == VK_SYM && s->regs[d.reg].shift == 0) {
+                // `sub idx, N; ja default` compares the old value like `cmp idx, N`, and shifts the register by -N.
+                Val v = s->regs[d.reg];
                 s->cmp_valid = true;
-                s->cmp_id = s->regs[d.reg].id;
-                s->cmp_imm = o.imm;
-                set_reg(s, d, fresh(s));
+                s->cmp_id = v.id;
+                s->cmp_bias = v.bias;
+                s->cmp_imm = x64 ? o.imm : (u64)(u32)o.imm;
+                const i64 delta = x64 ? (i64)o.imm : (i64)(i32)(u32)o.imm;
+                if (delta >= -0x100000 && delta <= 0x100000 && v.bias - delta >= -0x100000 && v.bias - delta <= 0x100000) {
+                    v.bias -= delta;
+                    set_reg(s, d, v);
+                } else {
+                    set_reg(s, d, fresh(s));
+                }
                 return;
             } else {
                 set_reg(s, d, fresh(s));
+            }
+            break;
+        case X86K_DEC:
+        case X86K_INC:
+            if (in.visible >= 1 && d.type == XOP_REG && d.reg < GPR_COUNT) {
+                Val v = s->regs[d.reg];
+                const i64 delta = in.kind == X86K_INC ? 1 : -1;
+                if (v.kind == VK_CONST) {
+                    set_reg(s, d, constant(addr_add(x64, v.c, (u64)delta)));
+                } else if (v.kind == VK_SYM && v.shift == 0 && v.bias > -0x100000 && v.bias < 0x100000) {
+                    v.bias += delta;
+                    set_reg(s, d, v);
+                } else {
+                    set_reg(s, d, fresh(s));
+                }
+            }
+            break;
+        case X86K_SHL:
+            if (two && d.type == XOP_REG && d.reg < GPR_COUNT) {
+                Val v = s->regs[d.reg];
+                if (o.type == XOP_IMM && o.imm >= 1 && o.imm <= 3 && v.kind == VK_SYM && v.bias == 0 && v.shift + o.imm <= 3) {
+                    v.shift = (u8)(v.shift + o.imm);
+                    set_reg(s, d, v);
+                } else if (o.type == XOP_IMM && o.imm < 64 && v.kind == VK_CONST) {
+                    const u64 nv = v.c << o.imm;
+                    set_reg(s, d, constant(x64 ? nv : nv & 0xFFFFFFFFull));
+                } else {
+                    set_reg(s, d, fresh(s));
+                }
             }
             break;
         case X86K_XOR:
@@ -321,7 +434,7 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
             if (!two || d.type != XOP_REG) break;
             if (o.type == XOP_IMM && o.imm < MAX_BOUND && ((o.imm + 1) & o.imm) == 0) {
                 const Val v = fresh(s);
-                set_bound(s, v.id, (u32)o.imm + 1);
+                set_bound_range(s, v.id, true, 0, true, (i64)o.imm + 1);
                 set_reg(s, d, v);
             } else {
                 set_reg(s, d, fresh(s));
@@ -334,40 +447,73 @@ static void step(Slice* s, const X86Ins& in, bool taken) {
             if (d.type == XOP_REG && d.reg < GPR_COUNT) v = s->regs[d.reg];
             else if (StackSlot* sl = slot_of(s, d, true)) v = sl->v;
             else break;
-            if (v.kind != VK_SYM) break;
+            if (v.kind != VK_SYM || v.shift != 0) break;
             s->cmp_valid = true;
             s->cmp_id = v.id;
-            s->cmp_imm = o.imm;
+            s->cmp_bias = v.bias;
+            s->cmp_imm = x64 ? o.imm : (u64)(u32)o.imm;
             return;
         }
         case X86K_JCC:
             if (s->cmp_valid && s->cmp_imm < MAX_BOUND) {
-                const u32 imm = (u32)s->cmp_imm;
-                u32 count = 0;
+                const i64 imm = (i64)s->cmp_imm;
+                const i64 b0 = s->cmp_bias;
+                bool has_lo = false, has_hi = false;
+                i64 lo = 0, hi = 0;
                 switch (in.cond) {          // which way the path goes decides whether it is the in-range side
-                    case XCC_A: case XCC_G: if (!taken) count = imm + 1; break;
-                    case XCC_AE: case XCC_GE: if (!taken) count = imm; break;
-                    case XCC_B: case XCC_L: if (taken) count = imm; break;
-                    case XCC_BE: case XCC_LE: if (taken) count = imm + 1; break;
+                    case XCC_A: case XCC_G:
+                        if (!taken) { has_lo = true; lo = -b0; has_hi = true; hi = imm + 1 - b0; }
+                        else        { has_lo = true; lo = imm + 1 - b0; }
+                        break;
+                    case XCC_AE: case XCC_GE:
+                        if (!taken) { if (imm > 0) { has_lo = true; lo = -b0; has_hi = true; hi = imm - b0; } }
+                        else        { has_lo = true; lo = imm - b0; }
+                        break;
+                    case XCC_B: case XCC_L:
+                        if (taken)  { if (imm > 0) { has_lo = true; lo = -b0; has_hi = true; hi = imm - b0; } }
+                        else        { has_lo = true; lo = imm - b0; }
+                        break;
+                    case XCC_BE: case XCC_LE:
+                        if (taken)  { has_lo = true; lo = -b0; has_hi = true; hi = imm + 1 - b0; }
+                        else        { has_lo = true; lo = imm + 1 - b0; }
+                        break;
                     default: break;
                 }
-                if (count) set_bound(s, s->cmp_id, count);
+                if (has_lo || has_hi) set_bound_range(s, s->cmp_id, has_lo, lo, has_hi, hi);
             }
             return;
         case X86K_CDQE:         // sign extension keeps the index identity
             break;
+        case X86K_POP:
+            if (!x64 && prev_call == rva && in.visible >= 1 && d.type == XOP_REG && d.reg < GPR_COUNT && d.reg != GPR_SP) {
+                set_reg(s, d, constant((s->b->img->base + rva) & 0xFFFFFFFFull));
+            } else if (in.visible >= 1 && d.type == XOP_REG && d.reg < GPR_COUNT && d.reg != GPR_SP) {
+                set_reg(s, d, fresh(s, ORG_MEM));
+            }
+            break;
         case X86K_CALL: {
+            if (!x64 && in.visible >= 1 && in.ops[0].type == XOP_IMM) {
+                const Rva ct = image_rva(s->b->img, in.ops[0].imm & 0xFFFFFFFFull);
+                if (ct == rva + in.len) {
+                    s->prev_call_next = ct;
+                    break;
+                }
+                const u8 treg = x86_pic_thunk_reg(s->b->img, ct);
+                if (treg != GPR_NONE) {
+                    s->regs[treg] = constant((s->b->img->base + rva + in.len) & 0xFFFFFFFFull);
+                    break;
+                }
+            }
             static const u8 vol64[] = { GPR_AX, GPR_CX, GPR_DX, GPR_R8, GPR_R9, GPR_R10, GPR_R11 };
-            const u32 n = s->b->img->arch == ARCH_X64 ? 7 : 3;
+            const u32 n = x64 ? 7 : 3;
             for (u32 i = 0; i < n; ++i) s->regs[vol64[i]] = fresh(s, ORG_CALL);
             break;
         }
         default: {
-            const u8 origin = in.kind == X86K_POP ? (u8)ORG_MEM : (u8)ORG_OTHER;     // pop: a value from memory
             for (u32 i = 0; i < in.op_count; ++i)
                 if (in.ops[i].type == XOP_REG && in.ops[i].reg < GPR_COUNT && in.ops[i].reg != GPR_SP &&
                     (in.ops[i].access & XACC_WRITE))
-                    s->regs[in.ops[i].reg] = fresh(s, origin);
+                    s->regs[in.ops[i].reg] = fresh(s, ORG_OTHER);
             break;
         }
     }
@@ -515,57 +661,107 @@ static bool is_volatile_gpr(const Image* img, u8 reg) {
     return reg == GPR_AX || reg == GPR_CX || reg == GPR_DX;
 }
 
-// Constant loaded into `reg` (lea reg, [rip+X] / mov reg, imm) along every reaching path into `from` within a small
-// predecessor window (e.g. a jump-table base hoisted above a loop header or control-flow-flattening dispatcher).
+// Constant loaded into `reg` (lea reg, [rip+X] / mov reg, imm / x86 PIC get_pc_thunk / call $+5; pop reg + add imm)
+// along every reaching path into `from` within a small predecessor window.
 static bool const_reaching(const Builder* b, const RefView& refs, const RtFunc* jrt, Rva from, u8 reg, u64* out) {
     const Image* img = b->img;
-    Rva stack[64], seen[128];
+    const bool x64 = img->arch == ARCH_X64;
+    struct ReachItem { Rva rva; u64 delta; };
+    ReachItem stack[64];
+    ReachItem seen[256];
     u32 sp = 0, ns = 0;
     bool have = false;
     u64 val = 0;
-    stack[sp++] = from;
+    stack[sp++] = { from, 0 };
     while (sp) {
-        const Rva cur = stack[--sp];
+        const ReachItem item = stack[--sp];
+        const Rva cur = item.rva;
+        const u64 delta = item.delta;
         bool dup = false;
-        for (u32 i = 0; i < ns; ++i) dup |= seen[i] == cur;
+        for (u32 i = 0; i < ns; ++i) {
+            if (seen[i].rva == cur) {
+                if (seen[i].delta != delta) return false;
+                dup = true;
+                break;
+            }
+        }
         if (dup) continue;
         if (ns == ARRAY_COUNT(seen)) return false;
-        seen[ns++] = cur;
+        seen[ns++] = item;
+        u64 next_delta = delta;
         if (cur != from) {
             X86Ins in;
             if (!x86_decode_at(img, cur, &in)) return false;
-            if (x86_writes_gpr(&in, reg)) {
+            if (in.kind == X86K_CALL) {
+                if (!x64 && in.visible >= 1 && in.ops[0].type == XOP_IMM) {
+                    const Rva ct = image_rva(img, in.ops[0].imm & 0xFFFFFFFFull);
+                    if (ct == cur + in.len) {
+                        // call $+5 does not modify GPRs
+                    } else if (const u8 treg = x86_pic_thunk_reg(img, ct); treg != GPR_NONE) {
+                        if (treg == reg) {
+                            const u64 c = addr_add(false, img->base + cur + in.len, delta);
+                            if (have && val != c) return false;
+                            have = true;
+                            val = c;
+                            continue;
+                        }
+                    } else if (is_volatile_gpr(img, reg)) {
+                        return false;
+                    }
+                } else if (is_volatile_gpr(img, reg)) {
+                    return false;
+                }
+            } else if (x86_writes_gpr(&in, reg)) {
                 u64 c = 0;
                 bool is_c = false;
+                bool step_delta = false;
                 if (in.kind == X86K_LEA && in.visible >= 2 && in.ops[0].type == XOP_REG && in.ops[0].reg == reg &&
-                    in.ops[1].type == XOP_MEM &&
-                    (in.ops[1].base == GPR_IP || (in.ops[1].base == GPR_NONE && in.ops[1].index == GPR_NONE))) {
-                    c = (u64)in.ops[1].disp;
-                    is_c = true;
+                    in.ops[1].type == XOP_MEM) {
+                    const X86Op& m = in.ops[1];
+                    if (m.base == GPR_IP || (m.base == GPR_NONE && m.index == GPR_NONE)) {
+                        c = addr_add(x64, disp_va(x64, m.disp), delta);
+                        is_c = true;
+                    } else if (m.base == reg && m.index == GPR_NONE) {
+                        next_delta = addr_add(x64, delta, disp_va(x64, m.disp));
+                        step_delta = true;
+                    }
                 } else if (in.kind == X86K_MOV && in.visible >= 2 && in.ops[0].type == XOP_REG && in.ops[0].reg == reg &&
                            in.ops[1].type == XOP_IMM) {
-                    c = in.ops[1].imm;
+                    c = addr_add(x64, x64 ? in.ops[1].imm : (u64)(u32)in.ops[1].imm, delta);
                     is_c = true;
+                } else if ((in.kind == X86K_ADD || in.kind == X86K_SUB) && in.visible >= 2 && in.ops[0].type == XOP_REG &&
+                           in.ops[0].reg == reg && in.ops[1].type == XOP_IMM) {
+                    const u64 imm = x64 ? in.ops[1].imm : (u64)(u32)in.ops[1].imm;
+                    next_delta = addr_add(x64, delta, in.kind == X86K_ADD ? imm : (0ull - imm));
+                    step_delta = true;
+                } else if (!x64 && in.kind == X86K_POP && in.visible >= 1 && in.ops[0].type == XOP_REG && in.ops[0].reg == reg) {
+                    Rva fp = RVA_NONE;
+                    if (fall_pred(b, cur, &fp) && cur - fp == 5 && fp + 5 <= img->mem_size &&
+                        img->mem[fp] == 0xE8 && !img->mem[fp + 1] && !img->mem[fp + 2] && !img->mem[fp + 3] && !img->mem[fp + 4]) {
+                        c = addr_add(false, img->base + cur, delta);
+                        is_c = true;
+                    }
                 }
-                if (!is_c) return false;
-                if (have && val != c) return false;
-                have = true;
-                val = c;
-                continue;
+                if (is_c) {
+                    if (have && val != c) return false;
+                    have = true;
+                    val = c;
+                    continue;
+                }
+                if (!step_delta) return false;
             }
-            if (in.kind == X86K_CALL && is_volatile_gpr(img, reg)) return false;
         }
         u32 pushed = 0;
         Rva p;
         if (fall_pred(b, cur, &p)) {
             if (sp == ARRAY_COUNT(stack)) return false;
-            stack[sp++] = p;
+            stack[sp++] = { p, next_delta };
             ++pushed;
         }
         RefRun run = refs_to(refs, cur);
         for (Rva f; run.next(&f);) {
             if (sp == ARRAY_COUNT(stack)) return false;
-            stack[sp++] = f;
+            stack[sp++] = { f, next_delta };
             ++pushed;
         }
         if (!pushed) {
@@ -580,7 +776,7 @@ static bool const_reaching(const Builder* b, const RefView& refs, const RtFunc* 
     return true;
 }
 
-static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
+static u8 resolve_one(Builder* b, u32 ii, const RefView& refs, bool require_bounded = false) {
     const Image* img = b->img;
     const Rva jmp = b->insns.data[ii].rva;
     Rva path[MAX_PATH];
@@ -605,7 +801,8 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
     }
 
     const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
-    const RtFunc* jrt = img->arch == ARCH_X64 ? image_rtfunc_at(img, jmp) : nullptr;
+    const bool x64 = img->arch == ARCH_X64;
+    const RtFunc* jrt = x64 ? image_rtfunc_at(img, jmp) : nullptr;
     Slice s = {};
     X86Ins in;
     Val v = {};
@@ -614,6 +811,7 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
     auto eval_path = [&]() -> bool {
         s = {};
         s.b = b;
+        s.prev_call_next = RVA_NONE;
         for (u32 r = 0; r < GPR_COUNT; ++r)
             s.regs[r] = (init_const_mask & (1u << r)) ? constant(init_const_val[r]) : fresh(&s, ORG_INIT);
         for (u32 i = n; i-- > 1;) {
@@ -621,7 +819,7 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
             bool taken = false;
             if (in.kind == X86K_JCC && in.visible >= 1 && in.ops[0].type == XOP_IMM)
                 taken = image_rva(img, in.ops[0].imm) == path[i - 1] && path[i] + in.len != path[i - 1];
-            step(&s, in, taken);
+            step(&s, path[i], in, taken);
         }
         if (!x86_decode_at(img, jmp, &in) || in.kind != X86K_JMP || !in.visible) return false;
         const X86Op& op = in.ops[0];
@@ -629,18 +827,22 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
         return true;
     };
     if (!eval_path()) return RES_NONE;
-    // Loop-hoisted table base (e.g. `lea rbx, [table]` before a loop header / dispatcher): resolve constant base
-    // registers reaching the merge point and re-evaluate the short slice.
-    if (!entry && v.kind == VK_SYM) {
+    // Loop-hoisted or x86 PIC table base (e.g. `lea rbx, [table]` / `call get_pc_thunk.bx; add ebx, off` before a
+    // merge): resolve constant base registers reaching the merge point and re-evaluate the short slice.
+    if (!entry && (v.kind == VK_SYM || ((v.kind == VK_LOAD || v.kind == VK_SUM) && (v.rel || !bound_of(&s, v.id))))) {
         u32 cand_mask = 0;
         for (u32 i = 0; i < n; ++i) {
             X86Ins pi;
             if (!x86_decode_at(img, path[i], &pi)) continue;
             for (u32 k = 0; k < pi.visible; ++k) {
                 const X86Op& o = pi.ops[k];
-                if (o.type != XOP_MEM || o.index == GPR_NONE) continue;
-                if (o.base < GPR_COUNT && o.base != GPR_SP && o.base != GPR_BP) cand_mask |= 1u << o.base;
-                if (o.scale == 1 && o.index < GPR_COUNT && o.index != GPR_SP && o.index != GPR_BP) cand_mask |= 1u << o.index;
+                if (o.type == XOP_MEM) {
+                    if (o.base < GPR_COUNT && o.base != GPR_SP && o.base != GPR_BP) cand_mask |= 1u << o.base;
+                    if (o.index != GPR_NONE && o.scale <= 1 && o.index < GPR_COUNT && o.index != GPR_SP && o.index != GPR_BP)
+                        cand_mask |= 1u << o.index;
+                } else if (pi.kind == X86K_ADD && o.type == XOP_REG && o.reg < GPR_COUNT && o.reg != GPR_SP && o.reg != GPR_BP) {
+                    cand_mask |= 1u << o.reg;
+                }
             }
         }
         for (u32 r = 0; r < GPR_COUNT; ++r) {
@@ -683,6 +885,7 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
             return RES_POINTER;
         }
         default:
+            if (ji.flow == FLOW_JMP_TABLE) return RES_NONE;  // keep pending for recover_table fallback
             // Values from memory / calls, or registers live into an entry (dispatch stubs taking the target
             // in a register), never were table entries on this path.
             if (v.origin == ORG_MEM || v.origin == ORG_CALL || (v.origin == ORG_INIT && entry)) return RES_COMPUTED;
@@ -692,10 +895,16 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
 
     const IndexBound* ib = bound_of(&s, v.id);
     if (ib && ib->rel_base_id && ib->rel_base_id != v.base_id) return RES_NONE;
-    const u32 bound = ib ? ib->count : 0;
+    i64 eff_lo = 0;
+    u32 bound = 0;
+    if (!eval_bound(ib, v.bias, &eff_lo, &bound)) {
+        eff_lo = 0;
+        bound = 0;
+    }
+    if (require_bounded && !bound) return RES_NONE;
     if (bound > MAX_BOUND) return RES_NONE;
     const u32 max = bound ? bound : MAX_UNBOUNDED;
-    const u64 table_va = v.table;
+    const u64 table_va = eff_lo ? addr_add(x64, v.table, x64 ? (u64)(eff_lo * (i64)v.size) : (u64)(u32)(eff_lo * (i64)v.size)) : v.table;
     if (table_va < img->base || table_va - img->base >= img->mem_size) return RES_NONE;
     const Rva table = (Rva)(table_va - img->base);
     const u32 first_case = b->cases.count;
@@ -755,7 +964,7 @@ static u8 resolve_one(Builder* b, u32 ii, const RefView& refs) {
 }
 
 bool resolve_table_now(Builder* b, u32 ii) {
-    if (resolve_one(b, ii, RefView{}) != RES_SWITCH) return false;
+    if (resolve_one(b, ii, RefView{}, true) != RES_SWITCH) return false;
     ++b->switches;
     return true;
 }

@@ -1,6 +1,8 @@
 #include "db/project.h"
+#include "analysis/dynimport.h"
 #include "core/file.h"
 #include "core/json.h"
+#include "db/an_cache.h"
 #include "db/db.h"
 #include "db/store.h"
 #include "db/workspace.h"
@@ -277,21 +279,58 @@ u32 project_add_dependencies(Project* pr, u32 index, u32 max, char* err, u32 err
             if (err_cap && !err[0]) snprintf(err, err_cap, "%s: %s", path, perr);
             continue;
         }
-        const char* deps[256];
-        const u32 n = image_dependencies(&p.img, deps, ARRAY_COUNT(deps));
-        for (u32 d = 0; d < n && added < max; ++d) {
+        auto try_dep = [&](const char* dep_lib, bool default_dll_ext) {
+            if (!dep_lib || !dep_lib[0] || added >= max) return;
+            const char* leaf = base_name(dep_lib);
+            if (!leaf[0]) return;
+            const bool add_dll = default_dll_ext && !strchr(leaf, '.') &&
+                                 (p.img.format == FMT_PE || p.img.format == FMT_TE);
             // Next to the binary, by the library's file name (install names / paths keep only the leaf).
             char cand[1300];
-            snprintf(cand, sizeof(cand), "%.*s%s", (int)dir_len(path), path, base_name(deps[d]));
+            snprintf(cand, sizeof(cand), "%.*s%s%s", (int)dir_len(path), path, leaf, add_dll ? ".dll" : "");
             wchar_t wc[1300];
             wide_from_utf8(wc, ARRAY_COUNT(wc), cand);
             const DWORD attr = GetFileAttributesW(wc);
-            if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return;
             u32 existing = NOT_FOUND;
             const u32 k = project_add(pr, cand, &existing);
-            if (k == NOT_FOUND) continue;
+            if (k == NOT_FOUND) return;
             ++added;
             vec_push(&queue, k);
+        };
+        const char* deps[256];
+        const u32 n = image_dependencies(&p.img, deps, ARRAY_COUNT(deps));
+        for (u32 d = 0; d < n && added < max; ++d) try_dep(deps[d], false);
+        // Also discover run-time library dependencies from Analysis.dynimports (`DI_MODULE` / `d.lib`).
+        if (added < max && (p.img.arch == ARCH_X64 || p.img.arch == ARCH_X86)) {
+            char dbp[1024];
+            project_db_path(pr, pi, dbp, sizeof(dbp));
+            Analysis an = {};
+            if (analysis_run_cached(&p, &an, nullptr, nullptr, dbp[0] ? dbp : nullptr)) {
+                const char* seen[256];
+                u32 nseen = 0;
+                for (u32 i = 0; i < an.dynimport_count && added < max; ++i) {
+                    const char* dlib = an.dynimports[i].lib;
+                    if (!dlib || !dlib[0]) continue;
+                    bool dup = false;
+                    for (u32 s = 0; s < nseen && !dup; ++s) dup = !_stricmp(seen[s], dlib);
+                    if (dup) continue;
+                    if (nseen < ARRAY_COUNT(seen)) seen[nseen++] = dlib;
+                    for (const char* cur = dlib; *cur && added < max;) {
+                        const char* sep = strstr(cur, " | ");
+                        char part[300];
+                        const size_t len = sep ? (size_t)(sep - cur) : strlen(cur);
+                        if (len > 0 && len < sizeof(part)) {
+                            memcpy(part, cur, len);
+                            part[len] = 0;
+                            if (strcmp(part, "(process)") != 0) try_dep(part, true);
+                        }
+                        if (!sep) break;
+                        cur = sep + 3;
+                    }
+                }
+                analysis_free(&an);
+            }
         }
         program_close(&p);
     }

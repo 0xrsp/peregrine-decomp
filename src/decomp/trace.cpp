@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace {
+constexpr u32 MEMO_PIR_MIN_OPS = 64;    // avoid arena bloat snapshotting PIR for tiny getters
+}  // namespace
+
 void dc_trace_clear(DcTrace* t) {
     for (u32 i = 0; i < t->nodes.count; ++i) decomp_out_free(&t->nodes.data[i].out);
     decomp_inline_free_all(t->owned.data, t->owned.count);
@@ -15,6 +19,14 @@ void dc_trace_clear(DcTrace* t) {
     t->replayed = t->refed = t->memo_taken = 0;
     t->has_pir = false;
     t->pir_names.count = 0;
+    if (t->infer_pir) {
+        for (u32 i = 0; i < 2; ++i) {
+            t->infer_pir[i].has_pir = false;
+            t->infer_pir[i].node = NONE;
+            t->infer_pir[i].pir_ev = NONE;
+            t->infer_pir[i].pir_names.count = 0;
+        }
+    }
 }
 
 void dc_trace_free(DcTrace* t) {
@@ -29,6 +41,14 @@ void dc_trace_free(DcTrace* t) {
     pir_free(&t->pir);
     vec_free(&t->pir_names);
     vec_free(&t->reads);
+    if (t->infer_pir) {
+        for (u32 i = 0; i < 2; ++i) {
+            pir_free(&t->infer_pir[i].pir);
+            vec_free(&t->infer_pir[i].pir_names);
+        }
+        free(t->infer_pir);
+        t->infer_pir = nullptr;
+    }
 }
 
 // ---- comparisons and copies ----
@@ -90,8 +110,10 @@ bool dc_body_equal(const DcInlineBody* a, const DcInlineBody* b) {
 
 static bool sum_equal(const FuncSummary* a, const FuncSummary* b) {
     if (!a || !b) return a == b;
-    return a->state == b->state && a->int_args == b->int_args && a->float_mask == b->float_mask && a->stack_args == b->stack_args &&
-           a->ret_pop == b->ret_pop && a->ret == b->ret && a->noreturn == b->noreturn && a->variadic == b->variadic &&
+    return a->state == b->state && a->int_args == b->int_args && a->int_mask == b->int_mask &&
+           a->float_mask == b->float_mask && a->stack_args == b->stack_args &&
+           a->ret_pop == b->ret_pop && a->ret == b->ret && a->ret_size == b->ret_size &&
+           a->noreturn == b->noreturn && a->variadic == b->variadic &&
            a->va_fixed == b->va_fixed && a->written == b->written && !memcmp(a->int_width, b->int_width, sizeof(a->int_width)) &&
            !memcmp(a->stack_width, b->stack_width, sizeof(a->stack_width)) &&
            !memcmp(a->arg_extent, b->arg_extent, sizeof(a->arg_extent));
@@ -241,6 +263,8 @@ static u32 replay(Decompiler* d, const DcTrace* t, u32 node) {
                 if (d->tr_mode == DTM_RECORD) add_event(d, e->kind, e->func, e->k, add_text(d->tr, t->pool.data + e->a));
                 break;
         }
+        if (d->tr_mode == DTM_RECORD && d->tr_node != NONE && t->has_pir && t->pir_ev != NONE && i == t->pir_ev)
+            d->tr->nodes.data[d->tr_node].pir_ev_remade = d->tr->nodes.data[d->tr_node].last;
     }
     return NONE;
 }
@@ -288,6 +312,7 @@ int dc_trace_enter(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         n->inline_mode = d->opt.inline_mode;
         n->first = n->last = NONE;
         n->gen = ++*t->gen;
+        n->pir_ev_remade = NONE;
         d->tr_node = t->nodes.count - 1;
         if (p && d->tr_kind == DRK_FUNCLET) add_event(p, DEV_RUN, func, 0, d->tr_node);
         if (const DcTrace* m = find_memo(d, func, flags)) {
@@ -325,6 +350,10 @@ void dc_trace_leave(Decompiler* d, const DecompOut* out) {
     if ((n.kind == DRK_FUNCLET || n.kind == DRK_BODY) && !dc_out_copy(&n.out, out)) d->tr->bad = true;
     if (n.kind == DRK_INFER && d->spec && d->spec->memo && !d->tr->bad && n.nest >= 1 && n.nest <= 2 && n.func < d->spec->count)
         publish_memo(d->spec, d->tr, d->tr_node);       // right away: functions in flight next to this one want it too
+    if (n.kind == DRK_INFER && d->tr->infer_pir && n.nest >= 1 && n.nest <= 2) {
+        DcPirSnap& sn = d->tr->infer_pir[n.nest - 1];
+        if (sn.node == d->tr_node) { sn.has_pir = false; sn.node = NONE; }
+    }
 }
 
 void dc_trace_drop(Decompiler* d) {
@@ -357,6 +386,72 @@ const char* dc_trace_fed_text(Decompiler* d, u8 kind, u32 func, u32 k) {
     return i == d->tr_stop && d->tr_live ? d->tr_live : d->tr_src->pool.data + d->tr_src->ev.data[i].a;
 }
 
+// ---- the PIR before the emitter ----
+
+static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 944, "PirFunc changed: copy the new fields in pir_copy");
+
+static void pir_copy_scalars(PirFunc* dst, const PirFunc* src) {
+    dst->an = src->an;
+    dst->prog = src->prog;
+    dst->dc = src->dc;
+    dst->func = src->func;
+    dst->arch = src->arch;
+    dst->ptr = src->ptr;
+    dst->cc = src->cc;
+    dst->vm = src->vm;
+    dst->ret_kind = src->ret_kind;
+    dst->ret_size = src->ret_size;
+    memcpy(dst->reg_loc, src->reg_loc, sizeof(dst->reg_loc));
+    dst->flags_loc = src->flags_loc;
+    dst->mem_loc = src->mem_loc;
+    dst->entry = src->entry;
+    dst->ssa = src->ssa;
+    dst->warnings = src->warnings;
+    memcpy(dst->warn, src->warn, sizeof(dst->warn));
+}
+
+// Copies the tables (keeping dst's buffers) and the scalars of `src`. The incremental optimizer state is not copied:
+// dst's is reset (the emitter doesn't optimize; a later pir_optimize starts from scratch).
+static bool pir_copy(PirFunc* dst, const PirFunc* src) {
+    bool ok = vec_copy(&dst->blocks, src->blocks) && vec_copy(&dst->succs, src->succs) && vec_copy(&dst->preds, src->preds) &&
+              vec_copy(&dst->order, src->order) && vec_copy(&dst->rpo, src->rpo) && vec_copy(&dst->ops, src->ops) &&
+              vec_copy(&dst->vals, src->vals) && vec_copy(&dst->locs, src->locs) && vec_copy(&dst->ext, src->ext) &&
+              vec_copy(&dst->names, src->names) && vec_copy(&dst->indirect, src->indirect) &&
+              vec_copy(&dst->ind_targets, src->ind_targets) && vec_copy(&dst->escapes, src->escapes) &&
+              vec_copy(&dst->esc_objs, src->esc_objs) &&
+              vec_copy(&dst->esc_ranges, src->esc_ranges) && vec_copy(&dst->end_addrs, src->end_addrs) &&
+              vec_copy(&dst->pending, src->pending) && vec_copy(&dst->call_masks, src->call_masks) &&
+              vec_copy(&dst->blk_wmask, src->blk_wmask);
+    pir_copy_scalars(dst, src);
+    pir_opt_reset(dst);
+    return ok;
+}
+
+template <class T> static bool vec_arena_copy(Arena* ar, Vec<T>* dst, const Vec<T>& src) {
+    if (!src.count) { *dst = {}; return true; }
+    T* p = arena_push_array_raw<T>(ar, src.count);
+    if (!p) return false;
+    memcpy(p, src.data, (size_t)src.count * sizeof(T));
+    *dst = Vec<T>{ p, src.count, src.count };
+    return true;
+}
+
+// Arena-backed immutable PIR copy for published memos (NEVER pass dst to pir_free!).
+static bool pir_arena_copy(Arena* ar, PirFunc* dst, const PirFunc* src) {
+    bool ok = vec_arena_copy(ar, &dst->blocks, src->blocks) && vec_arena_copy(ar, &dst->succs, src->succs) &&
+              vec_arena_copy(ar, &dst->preds, src->preds) && vec_arena_copy(ar, &dst->order, src->order) &&
+              vec_arena_copy(ar, &dst->rpo, src->rpo) && vec_arena_copy(ar, &dst->ops, src->ops) &&
+              vec_arena_copy(ar, &dst->vals, src->vals) && vec_arena_copy(ar, &dst->locs, src->locs) &&
+              vec_arena_copy(ar, &dst->ext, src->ext) && vec_arena_copy(ar, &dst->names, src->names) &&
+              vec_arena_copy(ar, &dst->indirect, src->indirect) && vec_arena_copy(ar, &dst->ind_targets, src->ind_targets) &&
+              vec_arena_copy(ar, &dst->escapes, src->escapes) && vec_arena_copy(ar, &dst->esc_objs, src->esc_objs) &&
+              vec_arena_copy(ar, &dst->esc_ranges, src->esc_ranges) && vec_arena_copy(ar, &dst->end_addrs, src->end_addrs) &&
+              vec_arena_copy(ar, &dst->pending, src->pending) && vec_arena_copy(ar, &dst->call_masks, src->call_masks) &&
+              vec_arena_copy(ar, &dst->blk_wmask, src->blk_wmask);
+    pir_copy_scalars(dst, src);
+    return ok;
+}
+
 // ---- memos: nested type inference runs for everyone (DcSumSpec.memo) ----
 
 // Copies node `node` of `t` into a trace of its own and publishes it, unless one is there (or it can't stand alone:
@@ -365,6 +460,11 @@ static void publish_memo(DcSumSpec* sp, const DcTrace* t, u32 node) {
     const DcNode& n = t->nodes.data[node];
     DcTrace** slot = &sp->memo[n.func * 2 + n.nest - 1];
     if (!sp->arena || (!n.remade && dc_observe(slot))) return;
+    const DcPirSnap* snap = (t->infer_pir && n.nest >= 1 && n.nest <= 2 &&
+                             t->infer_pir[n.nest - 1].has_pir && t->infer_pir[n.nest - 1].node == node &&
+                             t->infer_pir[n.nest - 1].pir_names.count == t->infer_pir[n.nest - 1].pir.names.count)
+                                ? &t->infer_pir[n.nest - 1]
+                                : nullptr;
     u32 nev = 0, nsum = 0, nbody = 0, ntext = 1;
     for (u32 i = n.first; i != NONE; i = t->ev.data[i].next) {
         const DcEvent& e = t->ev.data[i];
@@ -377,6 +477,10 @@ static void publish_memo(DcSumSpec* sp, const DcTrace* t, u32 node) {
             for (u32 k = 0; k < t->owned.count; ++k)
                 if (t->owned.data[k] == t->bodies.data[e.a]) return;
         }
+    }
+    if (snap) {
+        for (u32 k = 0; k < snap->pir_names.count; ++k)
+            ntext += (u32)strlen(t->pool.data + snap->pir_names.data[k]) + 1;
     }
     // one block of the worker's arena (fixed-size tables over it; never grown or freed one by one)
     Arena* ar = sp->arena;
@@ -401,7 +505,9 @@ static void publish_memo(DcSumSpec* sp, const DcTrace* t, u32 node) {
     m->sums = Vec<FuncSummary>{ sums, 0, nsum };
     m->bodies = Vec<const DcInlineBody*>{ bodies, 0, nbody };
     m->pool = Vec<char>{ pool, 1, ntext };
+    m->pir_ev = NONE;
     pool[0] = 0;
+    u32 mapped_pir_ev = NONE;
     for (u32 i = n.first; i != NONE; i = t->ev.data[i].next) {
         DcEvent e = t->ev.data[i];
         if (e.kind == DEV_SUM && e.a != NONE) {
@@ -423,10 +529,39 @@ static void publish_memo(DcSumSpec* sp, const DcTrace* t, u32 node) {
         }
         e.next = NONE;
         const u32 id = m->ev.count++;
+        if (snap && i == snap->pir_ev) mapped_pir_ev = id;
         ev[id] = e;
         if (c->last == NONE) c->first = id;
         else ev[c->last].next = id;
         c->last = id;
+    }
+    if (snap && (snap->pir_ev == NONE || mapped_pir_ev != NONE)) {
+        const u64 pir_mark = ar->used;
+        const u32 nnames = snap->pir_names.count;
+        u32* pnames = nnames ? arena_push_array_raw<u32>(ar, nnames) : nullptr;
+        if ((!nnames || pnames) && pir_arena_copy(ar, &m->pir, &snap->pir)) {
+            for (u32 k = 0; k < nnames; ++k) {
+                const char* x = t->pool.data + snap->pir_names.data[k];
+                const u32 len = (u32)strlen(x);
+                if (len) {
+                    memcpy(pool + m->pool.count, x, len + 1);
+                    pnames[k] = m->pool.count;
+                    m->pool.count += len + 1;
+                } else {
+                    pnames[k] = 0;
+                }
+            }
+            m->pir_names = Vec<u32>{ pnames, nnames, nnames };
+            m->pir_ev = mapped_pir_ev;
+            m->has_pir = true;
+            prof_count("par:memo_pir_saved", 1);
+        } else {
+            ar->used = pir_mark;
+            m->pir = {};
+            m->pir_names = {};
+            m->pir_ev = NONE;
+            m->has_pir = false;
+        }
     }
     // a replaced memo stays in its arena (another thread may be replaying it)
     dc_publish(slot, m);
@@ -437,64 +572,55 @@ void dc_memo_free_all(DcSumSpec* sp) {
     sp->memo = nullptr;
 }
 
-// ---- the PIR before the emitter ----
-
-static_assert(sizeof(PirFunc) - sizeof(PirOptState) == 944, "PirFunc changed: copy the new fields in pir_copy");
-
-// Copies the tables (keeping dst's buffers) and the scalars of `src`. The incremental optimizer state is not copied:
-// dst's is reset (the emitter doesn't optimize; a later pir_optimize starts from scratch).
-static bool pir_copy(PirFunc* dst, const PirFunc* src) {
-    bool ok = vec_copy(&dst->blocks, src->blocks) && vec_copy(&dst->succs, src->succs) && vec_copy(&dst->preds, src->preds) &&
-              vec_copy(&dst->order, src->order) && vec_copy(&dst->rpo, src->rpo) && vec_copy(&dst->ops, src->ops) &&
-              vec_copy(&dst->vals, src->vals) && vec_copy(&dst->locs, src->locs) && vec_copy(&dst->ext, src->ext) &&
-              vec_copy(&dst->names, src->names) && vec_copy(&dst->indirect, src->indirect) &&
-              vec_copy(&dst->ind_targets, src->ind_targets) && vec_copy(&dst->escapes, src->escapes) &&
-              vec_copy(&dst->esc_objs, src->esc_objs) &&
-              vec_copy(&dst->esc_ranges, src->esc_ranges) && vec_copy(&dst->end_addrs, src->end_addrs) &&
-              vec_copy(&dst->pending, src->pending) && vec_copy(&dst->call_masks, src->call_masks) &&
-              vec_copy(&dst->blk_wmask, src->blk_wmask);
-    dst->an = src->an;
-    dst->prog = src->prog;
-    dst->dc = src->dc;
-    dst->func = src->func;
-    dst->arch = src->arch;
-    dst->ptr = src->ptr;
-    dst->cc = src->cc;
-    dst->vm = src->vm;
-    dst->ret_kind = src->ret_kind;
-    dst->ret_size = src->ret_size;
-    memcpy(dst->reg_loc, src->reg_loc, sizeof(dst->reg_loc));
-    dst->flags_loc = src->flags_loc;
-    dst->mem_loc = src->mem_loc;
-    dst->entry = src->entry;
-    dst->ssa = src->ssa;
-    dst->warnings = src->warnings;
-    memcpy(dst->warn, src->warn, sizeof(dst->warn));
-    pir_opt_reset(dst);
-    return ok;
+static void save_infer_pir(DcTrace* t, u32 node, u8 nest, const PirFunc* f, u32 pir_ev) {
+    if (nest < 1 || nest > 2 || f->ops.count < MEMO_PIR_MIN_OPS || t->bad) return;
+    if (!t->infer_pir) {
+        t->infer_pir = (DcPirSnap*)calloc(2, sizeof(DcPirSnap));
+        if (!t->infer_pir) return;
+        t->infer_pir[0].node = t->infer_pir[1].node = NONE;
+        t->infer_pir[0].pir_ev = t->infer_pir[1].pir_ev = NONE;
+    }
+    DcPirSnap& sn = t->infer_pir[nest - 1];
+    sn.has_pir = false;
+    sn.node = NONE;
+    if (!pir_copy(&sn.pir, f)) return;
+    sn.pir_names.count = 0;
+    for (u32 i = 0; i < f->names.count; ++i)
+        if (!vec_push(&sn.pir_names, add_text(t, f->names.data[i]))) return;
+    if (t->bad) return;
+    sn.node = node;
+    sn.pir_ev = pir_ev;
+    sn.has_pir = true;
 }
 
 void dc_trace_pir_save(Decompiler* d, const PirFunc* f, u32 flags) {
     DcTrace* t = d->tr;
-    if (d->tr_mode != DTM_RECORD || d->tr_node == NONE || flags || f->vm || t->has_pir || t->bad) return;
+    if (d->tr_mode != DTM_RECORD || d->tr_node == NONE || f->vm || t->bad) return;
     const DcNode& n = t->nodes.data[d->tr_node];
-    if (n.kind != DRK_TOP) return;
-    if (!pir_copy(&t->pir, f)) return;
-    t->pir_names.count = 0;
-    for (u32 i = 0; i < f->names.count; ++i)             // the lifter's own strings live in the worker's arena
-        if (!vec_push(&t->pir_names, add_text(t, f->names.data[i]))) return;
-    t->pir_ev = n.last;
-    t->has_pir = !t->bad;
-    if (t->has_pir) prof_count("par:pir_saved", 1);
+    if (n.kind == DRK_TOP) {
+        if (flags || t->has_pir) return;
+        if (!pir_copy(&t->pir, f)) return;
+        t->pir_names.count = 0;
+        for (u32 i = 0; i < f->names.count; ++i)             // the lifter's own strings live in the worker's arena
+            if (!vec_push(&t->pir_names, add_text(t, f->names.data[i]))) return;
+        t->pir_ev = n.last;
+        t->has_pir = !t->bad;
+        if (t->has_pir) prof_count("par:pir_saved", 1);
+        return;
+    }
+    if (n.kind == DRK_INFER) {
+        if (flags != DF_TYPES_ONLY || !d->spec || !d->spec->memo || !d->spec->arena) return;
+        save_infer_pir(t, d->tr_node, n.nest, f, n.last);
+    }
 }
 
 bool dc_trace_pir_load(Decompiler* d, PirFunc* f) {
     DcTrace* t = d->tr;
-    if (d->tr_mode == DTM_RECORD) {
+    if (d->tr_mode == DTM_RECORD && d->tr_redo_pir) {
         // Worker redo: reuse immutable previous trace's saved PIR when all pre-PIR summaries still match.
         const DcTrace* prev = d->tr_redo_pir;
         d->tr_redo_pir = nullptr;
-        if (!prev || !prev->has_pir || prev->bad || d->tr_node != 0 || t->nodes.data[0].kind != DRK_TOP) return false;
+        if (!prev->has_pir || prev->bad || d->tr_node != 0 || t->nodes.data[0].kind != DRK_TOP) return false;
         if (!prev->nodes.count || prev->nodes.data[0].func != t->nodes.data[0].func || prev->nodes.data[0].flags != t->nodes.data[0].flags)
             return false;
         bool ok = true;
@@ -530,12 +656,21 @@ bool dc_trace_pir_load(Decompiler* d, PirFunc* f) {
         t->pir_names.count = 0;
         return false;
     }
-    if (d->tr_mode != DTM_REPLAY || !t->has_pir || d->tr_src != t || d->tr_node == NONE || t->nodes.data[d->tr_node].kind != DRK_TOP)
-        return false;
-    if (d->tr_stop == NONE || (t->pir_ev != NONE && d->tr_stop <= t->pir_ev)) return false;     // an answer before differed
-    if (!pir_copy(f, &t->pir)) return false;
-    prof_count("par:pir_loaded", 1);
+    const DcTrace* src = d->tr_src;
+    if (!src || !src->has_pir || d->tr_stop == NONE) return false;
+    if (src == t) {
+        if (d->tr_mode != DTM_REPLAY || d->tr_node == NONE || src->nodes.data[d->tr_node].kind != DRK_TOP) return false;
+    } else {
+        if (!src->nodes.count || src->nodes.data[0].kind != DRK_INFER) return false;
+    }
+    if (src->pir_ev != NONE && d->tr_stop <= src->pir_ev) return false;     // an answer before differed
+    if (!pir_copy(f, &src->pir)) return false;
+    prof_count(src == t ? "par:pir_loaded" : "par:memo_pir_loaded", 1);
     f->dc = d;
-    for (u32 i = 0; i < f->names.count; ++i) f->names.data[i] = t->pool.data + t->pir_names.data[i];
+    for (u32 i = 0; i < f->names.count; ++i) f->names.data[i] = src->pool.data + src->pir_names.data[i];
+    if (d->tr_mode == DTM_RECORD && src != t && d->tr_node != NONE && d->spec && d->spec->memo && d->spec->arena) {
+        const DcNode& n = t->nodes.data[d->tr_node];
+        if (n.kind == DRK_INFER) save_infer_pir(t, d->tr_node, n.nest, f, n.pir_ev_remade);
+    }
     return true;
 }

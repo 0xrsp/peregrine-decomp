@@ -202,6 +202,257 @@ static void split_entry(PirFunc* f) {
     f->entry = n;
 }
 
+// Pre-SSA bounded node splitting for irreducible loops: detects retreating edges `p -> h` where `!pir_dominates(f, h, p)`,
+// duplicates small secondary-entry subgraphs (<= 8 blocks, <= 48 ops, <= 32 duplicated blocks total), and rebuilds CFG info.
+bool pir_split_irreducible(PirFunc* f) {
+    if (!f || f->ssa || !f->dc || f->blocks.count < 3) return false;
+    if (!f->rpo.count || f->entry >= f->blocks.count || f->blocks.data[f->entry].rpo != 0) pir_build_cfg_info(f);
+    for (u32 b = 0; b < f->blocks.count; ++b)
+        if (f->blocks.data[b].neh) return false;
+    constexpr u32 MAX_SUB_BLOCKS = 8;
+    constexpr u32 MAX_SUB_OPS = 48;
+    constexpr u32 MAX_DUP_BLOCKS = 32;
+    u32 total_dups = 0;
+    u32 skipped[64];
+    u32 nskipped = 0;
+    auto is_skipped = [&](u32 b) {
+        for (u32 i = 0; i < nskipped; ++i)
+            if (skipped[i] == b) return true;
+        return false;
+    };
+
+    while (total_dups < MAX_DUP_BLOCKS) {
+        const u32 nb = f->blocks.count;
+        const PirBlock* B = f->blocks.data;
+        Arena* A = &f->dc->arena;
+        const u64 mark = A->used;
+        u8* state = arr<u8>(f, nb);
+        u32* stk = arr_raw<u32>(f, 2 * (nb + 1));
+        if (!state || !stk) { A->used = mark; break; }
+
+        // Iterative DFS to find a retreating edge `p -> h` where `!pir_dominates(f, h, p)`.
+        u32 irred_h = NONE;
+        u32 sp = 0;
+        stk[sp++] = f->entry;
+        stk[sp++] = 0;
+        state[f->entry] = 1;
+        while (sp && irred_h == NONE) {
+            const u32 p = stk[sp - 2];
+            u32& ei = stk[sp - 1];
+            if (ei < B[p].nsucc) {
+                const u32 h = f->succs.data[B[p].succ + ei++];
+                if (h >= nb) continue;
+                if (state[h] == 0) {
+                    state[h] = 1;
+                    stk[sp++] = h;
+                    stk[sp++] = 0;
+                } else if (state[h] == 1 && !pir_dominates(f, h, p) && !is_skipped(h)) {
+                    irred_h = h;
+                    break;
+                }
+            } else {
+                state[p] = 2;
+                sp -= 2;
+            }
+        }
+        if (irred_h == NONE) { A->used = mark; break; }
+
+        // Maximal SCC containing `irred_h`: fwd(irred_h) intersect bwd(irred_h).
+        u8* fwd = arr<u8>(f, nb);
+        u8* in_scc = arr<u8>(f, nb);
+        u32* q = arr_raw<u32>(f, nb + 1);
+        if (!fwd || !in_scc || !q) { A->used = mark; break; }
+        u32 qh = 0, qt = 0;
+        fwd[irred_h] = 1;
+        q[qt++] = irred_h;
+        while (qh < qt) {
+            const u32 u = q[qh++];
+            for (u32 i = 0; i < B[u].nsucc; ++i) {
+                const u32 v = f->succs.data[B[u].succ + i];
+                if (v < nb && B[v].rpo != NONE && !fwd[v]) { fwd[v] = 1; q[qt++] = v; }
+            }
+        }
+        qh = qt = 0;
+        in_scc[irred_h] = 1;
+        q[qt++] = irred_h;
+        while (qh < qt) {
+            const u32 u = q[qh++];
+            for (u32 i = 0; i < B[u].npred; ++i) {
+                const u32 p = f->preds.data[B[u].pred + i];
+                if (p < nb && fwd[p] && !in_scc[p]) { in_scc[p] = 1; q[qt++] = p; }
+            }
+        }
+
+        // Collect all entry blocks of this SCC.
+        u32 entries[32];
+        u32 nent = 0;
+        for (u32 u = 0; u < nb && nent < 32; ++u) {
+            if (!in_scc[u]) continue;
+            bool is_ent = (u == f->entry);
+            for (u32 i = 0; i < B[u].npred && !is_ent; ++i) {
+                const u32 p = f->preds.data[B[u].pred + i];
+                if (p < nb && B[p].rpo != NONE && !in_scc[p]) is_ent = true;
+            }
+            if (is_ent) entries[nent++] = u;
+        }
+        if (nent < 2) {
+            if (nskipped < 64) skipped[nskipped++] = irred_h;
+            A->used = mark;
+            continue;
+        }
+
+        // Find the smallest valid secondary-entry subgraph (blocks in SCC \ {e_main} reachable from e_sec).
+        u32 best_sub[MAX_SUB_BLOCKS];
+        u32 best_nsub = NONE, best_nops = NONE;
+        u8* sub_mark = arr<u8>(f, nb);
+        if (!sub_mark) { A->used = mark; break; }
+        for (u32 mi = 0; mi < nent; ++mi) {
+            const u32 e_main = entries[mi];
+            for (u32 si = 0; si < nent; ++si) {
+                if (si == mi || entries[si] == f->entry) continue;
+                const u32 e_sec = entries[si];
+                memset(sub_mark, 0, nb);
+                u32 sub[MAX_SUB_BLOCKS];
+                u32 nsub = 0, nops = 0;
+                bool ok = true;
+                qh = qt = 0;
+                sub_mark[e_sec] = 1;
+                q[qt++] = e_sec;
+                while (qh < qt && ok) {
+                    const u32 u = q[qh++];
+                    if (nsub >= MAX_SUB_BLOCKS || total_dups + nsub >= MAX_DUP_BLOCKS) { ok = false; break; }
+                    sub[nsub++] = u;
+                    for (u32 k = 0; k < B[u].count; ++k) {
+                        const PirOp& op = f->ops.data[f->order.data[B[u].first + k]];
+                        if (op.flags & OPF_DEAD) continue;
+                        if (op.kind == P_SWITCH || op.kind == P_JMPIND || op.kind == P_PHI) { ok = false; break; }
+                        if (++nops > MAX_SUB_OPS) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                    for (u32 i = 0; i < B[u].nsucc; ++i) {
+                        const u32 v = f->succs.data[B[u].succ + i];
+                        if (v < nb && in_scc[v] && v != e_main && !sub_mark[v]) { sub_mark[v] = 1; q[qt++] = v; }
+                    }
+                }
+                if (ok && nsub && (best_nsub == NONE || nsub < best_nsub || (nsub == best_nsub && nops < best_nops))) {
+                    best_nsub = nsub;
+                    best_nops = nops;
+                    memcpy(best_sub, sub, nsub * sizeof(u32));
+                }
+            }
+        }
+        if (best_nsub == NONE) {
+            for (u32 u = 0; u < nb && nskipped < 64; ++u)
+                if (in_scc[u] && !is_skipped(u)) skipped[nskipped++] = u;
+            A->used = mark;
+            continue;
+        }
+
+        // Duplicate `best_sub[0..best_nsub)` into fresh blocks `nb .. nb + best_nsub - 1`.
+        u32* clone_of = arr_raw<u32>(f, nb);
+        if (!clone_of) { A->used = mark; break; }
+        memset(clone_of, 0xFF, (size_t)nb * sizeof(u32));
+        for (u32 i = 0; i < best_nsub; ++i) clone_of[best_sub[i]] = nb + i;
+        const bool has_wmask = (f->blk_wmask.count == nb);
+        if (!vec_reserve(&f->blocks, nb + best_nsub) || (has_wmask && !vec_reserve(&f->blk_wmask, nb + best_nsub))) {
+            A->used = mark;
+            break;
+        }
+        for (u32 i = 0; i < best_nsub; ++i) {
+            const u32 orig = best_sub[i];
+            PirBlock* nbk = vec_push(&f->blocks);
+            if (!nbk) { A->used = mark; return total_dups > 0; }
+            nbk->start = f->blocks.data[orig].start;
+            nbk->flags = (u16)(f->blocks.data[orig].flags | PB_SYNTH);
+            if (has_wmask) vec_push(&f->blk_wmask, f->blk_wmask.data[orig]);
+        }
+
+        // Clone ops (pass 1: copy ops + mint fresh V_SSA dsts; pass 2: remap V_SSA sources within cloned ops).
+        u32 old_ssa[MAX_SUB_OPS], new_ssa[MAX_SUB_OPS], cloned_ops[MAX_SUB_OPS];
+        u32 nssa = 0, ncloned = 0;
+        u32 sbuf[256];
+        for (u32 i = 0; i < best_nsub; ++i) {
+            const u32 orig = best_sub[i];
+            const u32 dup = nb + i;
+            f->blocks.data[dup].first = f->order.count;
+            f->blocks.data[dup].count = 0;
+            const u32 orig_first = f->blocks.data[orig].first;
+            const u32 orig_cnt = f->blocks.data[orig].count;
+            for (u32 k = 0; k < orig_cnt; ++k) {
+                const u32 orig_oi = f->order.data[orig_first + k];
+                const PirOp orig_op = f->ops.data[orig_oi];
+                if (orig_op.flags & OPF_DEAD) continue;
+                u32 ndst = orig_op.dst;
+                if (ndst != NONE && f->vals.data[ndst].kind == V_SSA) {
+                    const u32 nv = pir_new_val(f, V_SSA, f->vals.data[ndst].size, f->vals.data[ndst].loc);
+                    if (nv == NONE) { A->used = mark; return total_dups > 0; }
+                    if (nssa < MAX_SUB_OPS) { old_ssa[nssa] = ndst; new_ssa[nssa] = nv; ++nssa; }
+                    ndst = nv;
+                }
+                const u32 nsrc = orig_op.nsrc;
+                const u32* os = pir_srcs(f, &orig_op);
+                for (u32 j = 0; j < nsrc && j < 256; ++j) sbuf[j] = os[j];
+                const u32 new_oi = pir_op(f, orig_op.kind, orig_op.size, ndst, sbuf, nsrc < 256 ? nsrc : 255);
+                if (new_oi == NONE) { A->used = mark; return total_dups > 0; }
+                PirOp& no = f->ops.data[new_oi];
+                no.flags = orig_op.flags;
+                no.aux = orig_op.aux;
+                no.aux2 = orig_op.aux2;
+                no.block = dup;
+                no.addr = orig_op.addr;
+                if (ndst != NONE && f->vals.data[ndst].kind == V_SSA) f->vals.data[ndst].def = new_oi;
+                vec_push(&f->order, new_oi);
+                ++f->blocks.data[dup].count;
+                if (ncloned < MAX_SUB_OPS) cloned_ops[ncloned++] = new_oi;
+                if (orig_op.kind == P_CALL) {
+                    for (u32 cm = 0; cm + 1 < f->call_masks.count; cm += 2) {
+                        if (f->call_masks.data[cm] == orig_oi) {
+                            const u64 mask = f->call_masks.data[cm + 1];
+                            vec_push(&f->call_masks, (u64)new_oi);
+                            vec_push(&f->call_masks, mask);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Successors of `dup`: internal targets inside `best_sub` go to their clones; others stay original.
+            const u32 osucc = f->blocks.data[orig].succ;
+            const u32 onsucc = f->blocks.data[orig].nsucc;
+            f->blocks.data[dup].succ = f->succs.count;
+            f->blocks.data[dup].nsucc = onsucc;
+            for (u32 e = 0; e < onsucc; ++e) {
+                const u32 v = f->succs.data[osucc + e];
+                vec_push(&f->succs, v < nb && clone_of[v] != NONE ? clone_of[v] : v);
+            }
+        }
+        if (nssa) {
+            for (u32 ci = 0; ci < ncloned; ++ci) {
+                PirOp* op = &f->ops.data[cloned_ops[ci]];
+                u32* s = pir_srcs_mut(f, op);
+                for (u32 k = 0; k < op->nsrc; ++k)
+                    for (u32 m = 0; m < nssa; ++m)
+                        if (s[k] == old_ssa[m]) { s[k] = new_ssa[m]; break; }
+            }
+        }
+        // Redirect external predecessors (outside this SCC) entering `best_sub` to their cloned blocks.
+        for (u32 qblk = 0; qblk < nb; ++qblk) {
+            if (in_scc[qblk] || f->blocks.data[qblk].rpo == NONE) continue;
+            const u32 qs = f->blocks.data[qblk].succ;
+            const u32 qn = f->blocks.data[qblk].nsucc;
+            for (u32 e = 0; e < qn; ++e) {
+                const u32 v = f->succs.data[qs + e];
+                if (v < nb && clone_of[v] != NONE) f->succs.data[qs + e] = clone_of[v];
+            }
+        }
+
+        total_dups += best_nsub;
+        A->used = mark;
+        pir_build_cfg_info(f);
+    }
+    if (total_dups) pir_opt_reset(f);
+    return total_dups > 0;
+}
+
 bool pir_build_ssa(PirFunc* f) {
     split_entry(f);
     pir_opt_reset(f);                                       // every op is rewritten

@@ -147,8 +147,8 @@ static bool maybe_clobbered(PirFunc* f, u32 v, u32 depth) {
 static bool variadic_callee(PirFunc* f, u32 target, u32* fixed) {
     const Rva rva = target_rva(f, target);
     if (rva == RVA_NONE) return false;
-    DecompProto p;
-    if (decomp_proto(f->dc, rva, &p) && p.nargs != 0xFF && p.variadic) { *fixed = p.nargs; return true; }
+    const DecompProto* p = decomp_proto_ref(f->dc, rva);
+    if (p && p->nargs != 0xFF && p->variadic) { *fixed = p->nargs; return true; }
     const FuncSummary* s = target_summary(f, target);
     if (!s || !s->variadic) return false;
     *fixed = s->va_fixed ? s->va_fixed : 1;
@@ -300,12 +300,44 @@ bool pir_prune_calls(PirFunc* f) {
             const u32 total = op->nsrc < 48 ? op->nsrc : 48;
             const u32* s = pir_srcs(f, op);
             for (u32 i = 0; i < total; ++i) orig[i] = src[i] = s[i];
+            const FuncSummary* sum = target_summary(f, src[0]);
+            // Unread gap positions in the summary (int_mask bit == 0): if the caller didn't set up that register
+            // (and it is not a forwarded parameter of a tail call or a live caller parameter used elsewhere),
+            // substitute 0 rather than inventing a stale register value.
+            if (sum && sum->state == 2 && sum->int_mask) {
+                if (f->opt.count_chg != f->opt.nchg || f->opt.count_kill != f->opt.nkill) pir_count_uses(f);
+                static const u8 fast[2] = { AR_CX, AR_DX };
+                const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
+                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
+                const bool is_tail = (op->flags & OPF_TAIL) != 0;
+                for (u32 pos = 0; pos < nr && pos < niregs && 2 + pos < total; ++pos) {
+                    const bool fl = cc->positional && ((sum->float_mask >> pos) & 1);
+                    if (fl || ((sum->int_mask >> pos) & 1)) continue;
+                    const u32 av = orig[2 + pos];
+                    const bool keep_param = av != NONE && f->vals.data[av].kind == V_SSA && f->vals.data[av].def == NONE &&
+                                            (is_tail || f->vals.data[av].uses > 1);
+                    if (!keep_param && !set_up(iregs[pos], av))
+                        src[2 + pos] = pir_const(f, 0, (u8)vsz(f, av));
+                }
+            }
             for (u32 i = 2; i < total; ++i) src[i] = scalar_arg(f, oi, src[i], false);
             u32 m = total;
             // stack slots stored for a variadic callee past those it reads: register saves are no arguments
             if (cc->positional && m > 2 + nr) {
-                const FuncSummary* sum = target_summary(f, src[0]);
                 m = 2 + nr + trim_saved(f, orig, 2 + nr, m - 2 - nr, sum ? sum->stack_args : m);
+            }
+            // Prune trailing unread register positions when no stack arguments follow.
+            if (sum && sum->state == 2 && sum->int_mask && m == 2 + nr) {
+                static const u8 fast[2] = { AR_CX, AR_DX };
+                const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
+                const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
+                while (m > 2) {
+                    const u32 pos = m - 3;
+                    const bool fl = cc->positional && ((sum->float_mask >> pos) & 1);
+                    if (fl || ((sum->int_mask >> pos) & 1)) break;
+                    if (pos < niregs && set_up(iregs[pos], orig[m - 1])) break;
+                    --m;
+                }
             }
             // variadic callees read every register: trailing registers still clobbered by an earlier call are no arguments
             if (m == 2 + nr)
@@ -336,6 +368,8 @@ bool pir_prune_calls(PirFunc* f) {
         const u32 total = op->nsrc < 48 ? op->nsrc : 48;
         const u32* s = pir_srcs(f, op);
         for (u32 i = 0; i < total; ++i) src[i] = s[i];
+        const FuncSummary* sum = target_summary(f, src[0]);
+        const u8 imask = sum && sum->state == 2 ? sum->int_mask : 0;
         bool fi[8] = {}, ff[8] = {};
         for (u32 i = 0; i < nint && i < 8; ++i) fi[i] = set_up(cc->int_args[i], src[2 + i], true);
         for (u32 i = 0; i < nflt && i < 8; ++i) ff[i] = set_up(cc->float_args[i], src[2 + nint + i]);
@@ -362,8 +396,14 @@ bool pir_prune_calls(PirFunc* f) {
             if (kstk && nint && nint <= 8 && count && count < nint) kstk = 0;
             for (u32 p = 0; p < count; ++p) {
                 const bool flt = ff[p] && !fi[p] && p < nflt;
-                nargs[m++] = flt ? scalar_arg(f, oi, src[2 + nint + p], true)
-                                 : p < nint ? scalar_arg(f, oi, src[2 + p], false) : scalar_arg(f, oi, src[2 + nint + p], true);
+                const u32 av = p < nint ? src[2 + p] : NONE;
+                const bool keep_param = av != NONE && f->vals.data[av].kind == V_SSA && f->vals.data[av].def == NONE &&
+                                        ((op->flags & OPF_TAIL) || f->vals.data[av].uses > 1);
+                if (!flt && !fi[p] && imask && !((imask >> p) & 1) && p < nint && !keep_param)
+                    nargs[m++] = pir_const(f, 0, (u8)vsz(f, av));
+                else
+                    nargs[m++] = flt ? scalar_arg(f, oi, src[2 + nint + p], true)
+                                     : p < nint ? scalar_arg(f, oi, src[2 + p], false) : scalar_arg(f, oi, src[2 + nint + p], true);
             }
         } else {
             u32 ci = 0, cf = 0;
@@ -371,7 +411,9 @@ bool pir_prune_calls(PirFunc* f) {
                 if (fi[p]) ci = p + 1;
             for (u32 p = 0; p < nflt && p < 8; ++p)
                 if (ff[p]) cf = p + 1;
-            for (u32 p = 0; p < ci; ++p) nargs[m++] = scalar_arg(f, oi, src[2 + p], false);
+            for (u32 p = 0; p < ci; ++p)
+                nargs[m++] = (!fi[p] && imask && !((imask >> p) & 1)) ? pir_const(f, 0, (u8)vsz(f, src[2 + p]))
+                                                                      : scalar_arg(f, oi, src[2 + p], false);
             for (u32 p = 0; p < cf; ++p) nargs[m++] = scalar_arg(f, oi, src[2 + nint + p], true);
         }
         for (u32 i = 0; i < kstk && m < 46; ++i) nargs[m++] = src[2 + nint + nflt + i];
@@ -407,14 +449,17 @@ static bool computed(PirFunc* f, u32 v, u32 depth, u32 self_loc) {
         if (!call || call->kind != P_CALL || !(call->nsrc)) return false;
         const Rva rva = target_rva(f, pir_srcs(f, call)[0]);
         if (rva == RVA_NONE) return false;
-        DecompProto p;
+        const DecompProto* p = decomp_proto_ref(f->dc, rva);
         // the output of the register the prototype returns in (an int result leaves xmm0 clobbered)
-        if (decomp_proto(f->dc, rva, &p) && p.ret != RET_UNKNOWN)
-            return d->aux == CO_FLOAT ? p.ret == RET_FLOAT : d->aux == CO_X87 ? p.ret == RET_X87 : p.ret == RET_INT;
+        if (p && p->ret != RET_UNKNOWN)
+            return d->aux == CO_FLOAT   ? p->ret == RET_FLOAT
+                 : d->aux == CO_X87     ? p->ret == RET_X87
+                 : d->aux == CO_INT_HI  ? (p->ret == RET_INT && p->ret_size == 8)
+                                        : p->ret == RET_INT;
         const u32 fn = an_func_at(f->an, rva);
         if (fn == NONE) return false;
         const FuncSummary* s = decomp_summary(f->dc, fn);
-        return s && s->ret == RET_INT && d->aux == CO_INT;
+        return s && s->ret == RET_INT && (d->aux == CO_INT || (d->aux == CO_INT_HI && s->ret_size == 8));
     }
     if (d->kind == P_PHI) {
         if (depth > 6) return false;
@@ -544,7 +589,17 @@ static u32 partial_size(PirFunc* f, u32 v, u32 depth) {
     return m;
 }
 
+static bool is_div_rem(PirFunc* f, u32 v, u32 depth = 0) {
+    if (v == NONE || depth > 4) return false;
+    const PirOp* d = pir_def(f, v);
+    if (!d) return false;
+    if (d->kind == P_UREM || d->kind == P_SREM) return true;
+    if (d->kind == P_TRUNC || d->kind == P_COPY || d->kind == P_ZEXT) return is_div_rem(f, d->src[0], depth + 1);
+    return false;
+}
+
 bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
+    if (f->opt.count_chg != f->opt.nchg || f->opt.count_kill != f->opt.nkill) pir_count_uses(f);
     u8 kind = proto_ret;
     if (kind == RET_UNKNOWN) {
         bool ic = false, fc = false, xc = false, ic_frame = false, ic_all = true, fc_all = true;
@@ -553,17 +608,18 @@ bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
         for (u32 i = 0; i < f->ops.count; ++i) {
             const PirOp& op = f->ops.data[i];
             if (op.kind != P_RET || (op.flags & OPF_DEAD) || op.nsrc < 3) continue;
+            const u32* rs = pir_srcs(f, &op);
             // the address of the own frame left in rax (`mov rax, rsp` as the base of register saves) is no result
-            const bool fa = frame_addr(f, op.src[0]);
+            const bool fa = frame_addr(f, rs[0]);
             // (aux: the register only kept its value through a call that never writes it, see lift_ret)
-            const bool ci = !fa && !(op.aux & 1) && computed(f, op.src[0], 0, iloc);
-            const bool cf = !(op.aux & 2) && op.src[1] != NONE && computed(f, op.src[1], 0, floc);
+            const bool ci = !fa && !(op.aux & 1) && computed(f, rs[0], 0, iloc);
+            const bool cf = !(op.aux & 2) && rs[1] != NONE && computed(f, rs[1], 0, floc);
             ic_frame |= fa;
             ic |= ci;
             fc |= cf;
-            ic_all &= ci && computed_all(f, op.src[0], 0, iloc);
-            fc_all &= cf && computed_all(f, op.src[1], 0, floc);
-            xc |= op.src[2] != NONE;
+            ic_all &= ci && computed_all(f, rs[0], 0, iloc);
+            fc_all &= cf && computed_all(f, rs[1], 0, floc);
+            xc |= rs[2] != NONE;
         }
         // a float computed on every path wins over an integer register some path leaves stale
         kind = xc ? RET_X87 : fc && fc_all && !ic_all ? RET_FLOAT : ic ? RET_INT : fc ? RET_FLOAT : ic_frame ? RET_INT : RET_VOID;
@@ -572,25 +628,55 @@ bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
             bool garbage = false, made = false;
             for (u32 i = 0; i < f->ops.count && !made; ++i) {
                 const PirOp& op = f->ops.data[i];
-                if (op.kind == P_RET && !(op.flags & OPF_DEAD) && op.nsrc >= 3) ret_sources(f, op.src[0], 0, iloc, &garbage, &made);
+                if (op.kind == P_RET && !(op.flags & OPF_DEAD) && op.nsrc >= 3)
+                    ret_sources(f, pir_srcs(f, &op)[0], 0, iloc, &garbage, &made);
             }
             if (garbage && !made) kind = fc ? RET_FLOAT : RET_VOID;
         }
     }
-    u32 size = 0, partial = 0;
+    // x86-32 64-bit returns in edx:eax: prototype says 8 bytes, or edx is cleanly computed on every return path.
+    bool ret64 = false;
+    if (f->ptr == 4 && kind == RET_INT) {
+        if (proto_size == 8) {
+            ret64 = true;
+        } else if (!proto_size) {
+            const u32 dxloc = f->reg_loc[AR_DX];
+            bool any_ret = false, dx_all = true;
+            for (u32 i = 0; i < f->ops.count && dx_all; ++i) {
+                const PirOp& op = f->ops.data[i];
+                if (op.kind != P_RET || (op.flags & OPF_DEAD) || op.nsrc < 3) continue;
+                any_ret = true;
+                if (op.nsrc < 4) { dx_all = false; break; }
+                const u32 dx = pir_srcs(f, &op)[3];
+                if (dx == NONE || (op.aux & (4 | 8)) || is_div_rem(f, dx)) { dx_all = false; break; }
+                if (pir_is_const(f, dx)) {
+                    if (!pir_is_int(f, dx) || !(op.aux & 16)) dx_all = false;
+                } else {
+                    bool garbage = false, made = false;
+                    ret_sources(f, dx, 0, dxloc, &garbage, &made);
+                    if (!computed_all(f, dx, 0, dxloc) || garbage || !made) dx_all = false;
+                }
+            }
+            ret64 = any_ret && dx_all;
+        }
+    }
+    u32 size = ret64 ? 8u : 0u, partial = 0;
     bool changed = false;
+    const u32 nops = f->ops.count;
     for (u32 pass = 0; pass < 2; ++pass) {
-        for (u32 i = 0; i < f->ops.count; ++i) {
+        for (u32 i = 0; i < nops; ++i) {
             PirOp* op = &f->ops.data[i];
             if (op->kind != P_RET || (op->flags & OPF_DEAD) || op->nsrc < 3) continue;
+            const u32* rs = pir_srcs(f, op);
             const u32 slot = kind == RET_INT ? 0 : kind == RET_FLOAT ? 1 : kind == RET_X87 ? 2 : NONE;
-            u32 v = slot == NONE ? NONE : op->src[slot];
+            u32 v = slot == NONE ? NONE : rs[slot];
             if (v == NONE) {
                 if (pass == 1) { op->nsrc = 0; op->src[0] = op->src[1] = op->src[2] = NONE; changed = true; }
                 continue;
             }
-            const u32 lim = kind == RET_INT ? f->ptr : 8u;
+            const u32 lim = ret64 ? 8u : (kind == RET_INT ? f->ptr : 8u);
             if (pass == 0) {
+                if (ret64) continue;
                 u32 ps = low_size(f, v, 0);
                 if (ps > lim) ps = lim;
                 if (ps > size) size = ps;
@@ -598,6 +684,19 @@ bool pir_fix_returns(PirFunc* f, u8 proto_ret, u8 proto_size) {
                     const u32 pw = partial_size(f, v, 0);
                     if (pw > partial) partial = pw;
                 }
+                continue;
+            }
+            if (ret64 && op->nsrc >= 4 && rs[3] != NONE) {
+                u32 lo = rs[0], hi = rs[3];
+                if (vsz(f, lo) != 4) lo = pir_new_op_before(f, i, vsz(f, lo) > 4 ? P_TRUNC : P_ZEXT, 4, &lo, 1);
+                if (vsz(f, hi) != 4) hi = pir_new_op_before(f, i, vsz(f, hi) > 4 ? P_TRUNC : P_ZEXT, 4, &hi, 1);
+                const u32 cs[2] = { hi, lo };
+                v = pir_new_op_before(f, i, P_CONCAT, 8, cs, 2);
+                op = &f->ops.data[i];
+                op->nsrc = 1;
+                op->src[0] = v;
+                op->src[1] = op->src[2] = NONE;
+                changed = true;
                 continue;
             }
             if (partial && partial < size) size = partial;

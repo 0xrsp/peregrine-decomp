@@ -278,14 +278,115 @@ static bool bytes_at(const Image* img, Rva rva, const u8* pat, u32 n) {
 
 static bool name_has(const char* name, const char* part) { return name && strstr(name, part); }
 
+static const char* func_or_sym_name(const Analysis* a, Rva rva) {
+    if (const Symbol* s = program_symbol_at(a->prog, rva))
+        if (s->name && s->name[0]) return s->name;
+    const u32 fi = an_func_at(a, rva);
+    if (fi != NONE && a->funcs[fi].name && a->funcs[fi].name[0]) return a->funcs[fi].name;
+    return nullptr;
+}
+
 // __chkstk / _alloca_probe: probes the stack for a large frame (x86: also moves esp down by eax).
 static bool is_chkstk(const Analysis* a, Rva rva) {
     static const u8 x64[] = { 0x48, 0x83, 0xEC, 0x10, 0x4C, 0x89, 0x14, 0x24, 0x4C, 0x89, 0x5C, 0x24, 0x08 };
     static const u8 x86[] = { 0x51, 0x8D, 0x4C, 0x24, 0x04, 0x2B, 0xC8, 0x1B, 0xC0 };
     const Image* img = &a->prog->img;
     if (img->arch == ARCH_X64 ? bytes_at(img, rva, x64, sizeof(x64)) : bytes_at(img, rva, x86, sizeof(x86))) return true;
-    const Symbol* s = program_symbol_at(a->prog, rva);
-    return s && (name_has(s->name, "chkstk") || name_has(s->name, "alloca_probe"));
+    if (const char* nm = func_or_sym_name(a, rva))
+        if (name_has(nm, "chkstk") || name_has(nm, "alloca_probe")) return true;
+    // Structural check: tiny leaf loop probing pages with 0x1000 steps (`sub eax, 1000h; test [eax], eax` / `[esp-1000h]`).
+    if (rva >= img->mem_size || img->mem_size - rva < 8) return false;
+    const u32 fi = an_func_at(a, rva);
+    if (fi != NONE && a->funcs[fi].insn_count > 40) return false;
+    const ZydisDecoder* dec = decoder_for(img->arch);
+    Rva pos = rva;
+    const Rva end = img->mem_size - rva > 96 ? rva + 96 : img->mem_size;
+    bool has_page = false, has_probe = false, has_back = false;
+    for (u32 step = 0; step < 28 && pos < end; ++step) {
+        ZydisDecodedInstruction zi;
+        ZydisDecodedOperand zo[ZYDIS_MAX_OPERAND_COUNT];
+        ZydisDecoderContext ctx;
+        const u32 avail = img->mem_size - pos < 15 ? img->mem_size - pos : 15;
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(dec, &ctx, img->mem + pos, avail, &zi)) ||
+            !ZYAN_SUCCESS(ZydisDecoderDecodeOperands(dec, &ctx, &zi, zo, zi.operand_count)))
+            break;
+        if (zi.meta.category == ZYDIS_CATEGORY_CALL) return false;
+        const u32 nv = zi.operand_count_visible;
+        if ((zi.mnemonic == ZYDIS_MNEMONIC_SUB || zi.mnemonic == ZYDIS_MNEMONIC_CMP || zi.mnemonic == ZYDIS_MNEMONIC_ADD) &&
+            nv >= 2 && zo[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const i64 iv = zo[1].imm.is_signed ? zo[1].imm.value.s : (i64)zo[1].imm.value.u;
+            if (iv == 0x1000 || iv == -0x1000) has_page = true;
+        }
+        if (zi.mnemonic == ZYDIS_MNEMONIC_LEA && nv >= 2 && zo[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+            (zo[1].mem.disp.value == -0x1000 || zo[1].mem.disp.value == 0x1000))
+            has_page = true;
+        if (zi.mnemonic == ZYDIS_MNEMONIC_TEST && nv >= 2 &&
+            ((zo[0].type == ZYDIS_OPERAND_TYPE_MEMORY && zo[1].type == ZYDIS_OPERAND_TYPE_REGISTER) ||
+             (zo[1].type == ZYDIS_OPERAND_TYPE_MEMORY && zo[0].type == ZYDIS_OPERAND_TYPE_REGISTER))) {
+            const ZydisDecodedOperand& mo = zo[0].type == ZYDIS_OPERAND_TYPE_MEMORY ? zo[0] : zo[1];
+            if (mo.mem.base != ZYDIS_REGISTER_NONE && mo.mem.base != ZYDIS_REGISTER_RIP &&
+                (mo.mem.disp.value == 0 || mo.mem.disp.value == -0x1000)) {
+                has_probe = true;
+                if (mo.mem.disp.value == -0x1000) has_page = true;
+            }
+        } else if (zi.mnemonic == ZYDIS_MNEMONIC_OR && nv >= 2 && zo[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                   zo[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && zo[1].imm.value.u == 0 &&
+                   zo[0].mem.base != ZYDIS_REGISTER_NONE && zo[0].mem.base != ZYDIS_REGISTER_RIP) {
+            has_probe = true;
+            if (zo[0].mem.disp.value == -0x1000) has_page = true;
+        }
+        if (zi.meta.category == ZYDIS_CATEGORY_COND_BR && nv >= 1 && zo[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const i64 rel = zo[0].imm.is_signed ? zo[0].imm.value.s : (i64)zo[0].imm.value.u;
+            const i64 dst = (i64)pos + (i64)zi.length + rel;
+            if (rel < 0 && dst >= (i64)rva && dst < (i64)pos) has_back = true;
+        }
+        pos += zi.length;
+        if (zi.mnemonic == ZYDIS_MNEMONIC_RET && has_page && has_probe && has_back) return true;
+    }
+    return has_page && has_probe && has_back;
+}
+
+// x86-32 __SEH_prolog4 / __EH_prolog: establishes ebp = entry_sp - 4 and installs the SEH registration record.
+static bool is_seh_prolog_call(const Analysis* a, const DInsn* d) {
+    const Image* img = &a->prog->img;
+    if (img->arch == ARCH_X64) return false;
+    if (const char* nm = func_or_sym_name(a, d->target))
+        if (name_has(nm, "SEH_prolog") || name_has(nm, "EH_prolog")) return true;
+    // Structural callee bytes: `push offset _except_handler4; mov eax, fs:[0]; push eax`
+    static const u8 fs0_push_a1[] = { 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x50 };
+    static const u8 fs0_push_8b[] = { 0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, 0x50 };
+    if (d->target < img->mem_size && img->mem_size - d->target >= 12 && img->mem[d->target] == 0x68 &&
+        (bytes_at(img, d->target + 5, fs0_push_a1, sizeof(fs0_push_a1)) ||
+         bytes_at(img, d->target + 5, fs0_push_8b, sizeof(fs0_push_8b))))
+        return true;
+    // Structural caller pattern (frames.cpp): SEH metadata / FRF_SEH + `push imm32` (scopetable) right before the call.
+    const u32 fi = an_func_containing(a, d->rva);
+    if (fi != NONE && d->rva >= a->funcs[fi].start + 5 && d->rva - a->funcs[fi].start <= 16 &&
+        d->rva < img->mem_size && img->mem[d->rva - 5] == 0x68) {
+        const EhFunc* eh = an_eh_of(a, a->funcs[fi].start);
+        if (eh && (eh->kind == EHK_SEH4 || eh->kind == EHK_SEH3)) {
+            u32 abs = 0;
+            memcpy(&abs, img->mem + d->rva - 4, 4);
+            if (image_rva(img, abs) == eh->data) return true;
+        }
+        const Frame* fr = an_frame_of(a, fi);
+        if (fr && (fr->flags & FRF_SEH) && d->rva >= a->funcs[fi].start + 7) {
+            const u8 b2 = img->mem[d->rva - 7];
+            const u8 b5 = d->rva >= a->funcs[fi].start + 10 ? img->mem[d->rva - 10] : 0;
+            if (b2 == 0x6A || b5 == 0x68) return true;
+        }
+    }
+    return false;
+}
+
+// x86-32 __SEH_epilog4 / __EH_epilog: restores fs:[0], callee-saved regs, esp and ebp.
+static bool is_seh_epilog_call(const Analysis* a, const DInsn* d) {
+    const Image* img = &a->prog->img;
+    if (img->arch == ARCH_X64) return false;
+    if (const char* nm = func_or_sym_name(a, d->target))
+        if (name_has(nm, "SEH_epilog") || name_has(nm, "EH_epilog")) return true;
+    static const u8 ep4[] = { 0x8B, 0x4D, 0xF0, 0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00 };
+    return bytes_at(img, d->target, ep4, sizeof(ep4));
 }
 
 // __security_check_cookie: starts with `cmp rcx, [__security_cookie]` (x86: `cmp ecx, [abs]`).
@@ -331,6 +432,8 @@ static void resolve_callee(Decompiler* dc, DInsn* d) {
     const XOp& o = d->op[0];
     if (o.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         if (is_chkstk(a, d->target)) { d->callee = CALLEE_CHKSTK; return; }
+        if (is_seh_prolog_call(a, d)) { d->callee = CALLEE_SEH_PROLOG; return; }
+        if (is_seh_epilog_call(a, d)) { d->callee = CALLEE_SEH_EPILOG; return; }
         d->cookie_like = is_cookie_check(a, d->target);
         d->cfunc = an_func_at(a, d->target);
         d->callee = d->cfunc != NONE ? CALLEE_FUNC : CALLEE_UNKNOWN;
@@ -410,7 +513,7 @@ i32 track_call_pop(Decompiler* dc, const FuncCode* c, const Track* t, const DIns
     u32 fn;
     const Import* imp;
     const u8 kind = callee_of(dc, d, &fn, &imp);
-    if (kind == CALLEE_CHKSTK) return 0;
+    if (kind == CALLEE_CHKSTK || kind == CALLEE_SEH_PROLOG || kind == CALLEE_SEH_EPILOG) return 0;
     if (kind == CALLEE_COOKIE || kind == CALLEE_GUARD_CHECK) return 0;     // the check is __fastcall (ecx)
     const Rva target = kind == CALLEE_FUNC ? a->funcs[fn].start : kind == CALLEE_IMPORT ? imp->iat : RVA_NONE;
     if (const DecompProto* p = target != RVA_NONE ? decomp_proto_ref(dc, target) : nullptr) {
@@ -568,6 +671,29 @@ void track_insn(Decompiler* dc, const FuncCode* c, Track* t, const DInsn* d, con
             const Import* imp;
             const u8 kind = callee_of(dc, d, &fn, &imp);
             if (kind == CALLEE_GUARD_CHECK) return;      // CFG target check: registers and stack unchanged
+            if (kind == CALLEE_SEH_PROLOG) {
+                // push N; push scopetable; call __SEH_prolog4: ebp = entry_sp - 4, esp = entry_sp - 0x18 - N.
+                i64 n = -1;
+                if (c && c->insns && d >= c->insns + 2 && d < c->insns + c->count &&
+                    d[-1].ok && d[-2].ok && d[-1].rva < d->rva && d[-2].rva < d[-1].rva &&
+                    d[-1].in.mnemonic == ZYDIS_MNEMONIC_PUSH && d[-2].in.mnemonic == ZYDIS_MNEMONIC_PUSH &&
+                    d[-2].op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+                    const i64 v = d[-2].op[0].imm.is_signed ? d[-2].op[0].imm.value.s : (i64)d[-2].op[0].imm.value.u;
+                    if (v >= 0 && v < 0x1000000) n = v;
+                }
+                t->r[AR_BP] = { -4, AV_SP };
+                sp = n >= 0 ? AbsVal{ -0x18 - n, AV_SP } : AbsVal{ 0, AV_UNK };
+                t->r[AR_AX].kind = t->r[AR_CX].kind = t->r[AR_DX].kind = AV_UNK;
+                t->pushed = 0;
+                return;
+            }
+            if (kind == CALLEE_SEH_EPILOG) {
+                sp = { 0, AV_SP };
+                t->r[AR_BP].kind = AV_UNK;
+                t->r[AR_CX].kind = AV_UNK;
+                t->pushed = 0;
+                return;
+            }
             const i32 pop = track_call_pop(dc, c, t, d, next);
             if (kind == CALLEE_CHKSTK && !x64 && t->r[AR_AX].kind == AV_CONST && sp.kind == AV_SP) sp.v -= t->r[AR_AX].v;
             // x64 __chkstk only probes: it preserves every register but r10 / r11

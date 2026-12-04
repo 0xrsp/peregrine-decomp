@@ -223,7 +223,7 @@ u8 pir_cond_negate(u8 cc) { return cc ^ 1; }
 
 const char* pir_flag_name(u8 kind) {
     static const char* const n[] = { "sub", "add", "logic", "inc", "dec", "neg", "fcmp", "cf", "result", "umul", "smul",
-                                     "adc", "sbb", "zero", "cmpstr", "unknown" };
+                                     "adc", "sbb", "zero", "zf", "cmpstr", "unknown" };
     static_assert(ARRAY_COUNT(n) == FK_UNKNOWN + 1, "one name per FlagKind");
     return kind < ARRAY_COUNT(n) ? n[kind] : "x";
 }

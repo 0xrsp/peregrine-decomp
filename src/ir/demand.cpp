@@ -6,6 +6,7 @@
 // written this way into a phi (`xor bl, bl` ... `mov bl, 1`) stays a variable assigned where the write was
 // (OPF_KEEP); its other readers see the constant.
 #include "ir/pir.h"
+#include "decomp/decomp.h"
 #include <stdlib.h>
 
 static u32 vsz(const PirFunc* f, u32 v) { return f->vals.data[v].size; }
@@ -25,6 +26,64 @@ static u64 shr_bytes(u64 m, u32 off) { return off >= 64 ? 0 : m >> off; }
 // Bytes of source `k` that op `op` reads when the bytes `d` of its result are read.
 static u64 src_demand(const PirFunc* f, const PirOp* op, u32 k, u32 s, u64 d) {
     const u64 all = vsz(f, s) ? bytes(vsz(f, s)) : 1;
+    if (op->kind == P_CALL && k >= 2 && f->dc && !f->vm && f->cc) {
+        const u32* srcs = pir_srcs(f, op);
+        Rva target = RVA_NONE;
+        if (pir_is_int(f, srcs[0])) target = image_rva(&f->prog->img, f->vals.data[srcs[0]].c);
+        else if (const PirOp* ld = pir_def((PirFunc*)f, srcs[0]); ld && ld->kind == P_LOAD && !ld->aux && pir_is_int(f, ld->src[0]))
+            target = image_rva(&f->prog->img, f->vals.data[ld->src[0]].c);
+        if (target != RVA_NONE) {
+            const u32 arg = k - 2;
+            const DecompProto* proto = decomp_proto_ref(f->dc, target);
+            if (proto && proto->nargs != 0xFF && arg < proto->nargs && arg < 16) {
+                const u32 w = proto->arg_size[arg] ? proto->arg_size[arg] : f->ptr;
+                return w && w < vsz(f, s) ? bytes(w) : all;
+            }
+            const u32 fn = an_func_at(f->an, target);
+            const FuncSummary* sum = (fn != NONE && fn < f->an->func_count && f->dc->sums && f->dc->sums[fn].state == 2)
+                                         ? &f->dc->sums[fn]
+                                         : nullptr;
+            if (sum) {
+                const CallConvDesc* cc = f->cc;
+                const u32 nr = cc->int_arg_count ? cc->int_arg_count : (sum->int_args ? 2u : 0u);
+                if (op->aux == 0x80 || op->aux == 0x81) {
+                    const u32 reg_cnt = op->aux == 0x81 ? (u32)op->aux2
+                                      : (cc->positional && sum->stack_args ? nr : sum->int_args < nr ? sum->int_args : nr);
+                    if (arg < reg_cnt && arg < 6) {
+                        if (!(cc->positional && ((sum->float_mask >> arg) & 1)) && sum->int_width[arg]) {
+                            const u32 w = sum->int_width[arg];
+                            return w < vsz(f, s) ? bytes(w) : all;
+                        }
+                    } else if (arg >= reg_cnt) {
+                        u32 nflt_extra = 0;
+                        if (!cc->positional)
+                            for (u32 i = 0; i < cc->float_arg_count && i < 8; ++i) nflt_extra += (sum->float_mask >> i) & 1;
+                        if (arg >= reg_cnt + nflt_extra) {
+                            const u32 sk = arg - reg_cnt - nflt_extra;
+                            if (sk < 16 && sum->stack_width[sk]) {
+                                const u32 w = sum->stack_width[sk];
+                                return w < vsz(f, s) ? bytes(w) : all;
+                            }
+                        }
+                    }
+                } else {
+                    const u32 nint = op->aux, nflt = op->aux2 & 0xFF;
+                    if (arg < nint && arg < 6 && sum->int_width[arg]) {
+                        const u32 w = sum->int_width[arg];
+                        return w < vsz(f, s) ? bytes(w) : all;
+                    }
+                    if (arg >= nint + nflt) {
+                        const u32 sk = arg - nint - nflt;
+                        if (sk < 16 && sum->stack_width[sk]) {
+                            const u32 w = sum->stack_width[sk];
+                            return w < vsz(f, s) ? bytes(w) : all;
+                        }
+                    }
+                }
+            }
+        }
+        return all;
+    }
     if (pir_has_side_effects(op) || op->dst == NONE) return all;
     switch (op->kind) {
         case P_AND: {

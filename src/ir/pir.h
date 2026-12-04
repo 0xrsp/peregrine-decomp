@@ -161,6 +161,7 @@ enum FlagKind : u8 {
     FK_UMUL, FK_SMUL,               // mul / imul of s0 * s1: CF = OF = the product does not fit (others undefined)
     FK_ADC, FK_SBB,                 // s0 + s1 + CF / s0 - s1 - CF, the carry in from the flags s2
     FK_ZERO,                        // only ZF = (s0 == 0) (bsf / bsr: source zero)
+    FK_ZF,                          // only ZF = s0 (bool) (lsl / cmpxchg16b success)
     FK_CMPSTR,                      // pcmpistri / pcmpistrm of s0, s1, imm s2: _mm_cmpistr{c,z,s,o,a}
     FK_UNKNOWN,
 };
@@ -214,6 +215,7 @@ struct PirIndirect {
     u32 index;                      // value used as table index (switch), NONE otherwise
     u8 has_dflt;                    // bytecode switches: `dflt` is the explicit default target (out-of-range index)
     Rva dflt;
+    i64 case_base;                  // added to index 0..count-1 when printing case labels (0 = 0-based)
 };
 
 struct PirFunc;
@@ -453,6 +455,10 @@ bool pir_readonly(PirFunc* f, u32 addr, u32 size);
 // Readability folds on top of pir_optimize (DecompFold DFO_CONST / DFO_BOOL, fold.cpp): comparison normalization,
 // && / || / ! / select simplification, constant re-association. Returns true when anything changed.
 bool pir_fold_readable(PirFunc* f, bool consts, bool bools);
+// Dominating branch-condition propagation, IR-level reverse jump threading, and bounded irreducible node splitting.
+bool pir_prop_conds(PirFunc* f);
+bool pir_thread_jumps(PirFunc* f);
+bool pir_split_irreducible(PirFunc* f);
 
 // ---- text (print.cpp) ----
 

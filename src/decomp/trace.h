@@ -6,6 +6,10 @@
 // at the first different answer the function is decompiled again, fed the answers before that point. The output is
 // the one of the sequential run by construction. Internal to decomp/.
 #include "decomp/internal.h"
+#include <atomic>
+
+constexpr u32 IPT_MAX_INSNS = 600;          // larger functions are not decompiled just for their types
+constexpr u32 IPT_MAX_CALLERS = 3;
 
 // Release / acquire on the fields workers read while the main thread publishes them (write-once data).
 template <class T> inline void dc_publish(T* p, T v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
@@ -44,7 +48,17 @@ struct DcNode {
     u8 remade;                      // record: made again after a memo of the same key gave other answers
     u32 first, last;                // its events (DcTrace.ev, linked by next)
     u32 gen;                        // record: summary queries seen in this node (DcTrace.seen)
+    u32 pir_ev_remade;              // record: last event before memo PIR when re-running a failed memo (NONE = before first)
     DecompOut out;                  // DRK_FUNCLET / DRK_BODY: the output the caller uses
+};
+
+// Scratch PIR snapshot kept per active DRK_INFER nesting level (1..2) on worker traces; published into memo arenas.
+struct DcPirSnap {
+    PirFunc pir;
+    Vec<u32> pir_names;
+    u32 node;                       // DcTrace.nodes index owning this snapshot (NONE = empty)
+    u32 pir_ev;                     // last event in that node before PIR was saved (NONE = none)
+    bool has_pir;
 };
 
 // A type cache entry a worker's view took from the main thread's cache (decomp_types_view_reads).
@@ -66,10 +80,11 @@ struct DcTrace {
     Vec<DcTypeRead> reads;          // type cache entries taken from the main thread's (decomp_types_view_reads)
     u32 since;                      // tick of the first function the main thread had not finished when this started
     u32 redone;                     // times speculated again because it got out of date
-    PirFunc pir;                    // the top-level run's PIR before the emitter (has_pir)
+    PirFunc pir;                    // the top-level run's (or published memo's) PIR before the emitter (has_pir)
     Vec<u32> pir_names;             // its intrinsic names (pool offsets)
     u32 pir_ev;                     // the last event before it was taken (NONE: none)
     bool has_pir;
+    DcPirSnap* infer_pir;           // record only: 2 scratch PIR snapshots for active DRK_INFER nest 1 / 2 (null on memos)
     u32* seen;                      // record: per function, the node gen that recorded its summary (the worker's)
     u32* gen;                       // record: the worker's node counter
     u32 replayed, refed, memo_taken;    // replay statistics: nodes adopted, re-runs fed, memos adopted
@@ -116,11 +131,17 @@ struct DcSumSpec {
     DcSumShared** shared;           // per function (atomic publication)
     u32 count;
     DcTrace** memo;                 // per function and nesting level 1 / 2 (func * 2 + nest - 1): a trace of one node
+    std::atomic<u8>* infer_claim;   // per function and nesting level 1 / 2: 1 = claimed by a worker for pre-speculation
     Arena* arena;                   // where this thread's memos and shared results live (until the end of the run)
 };
 void dc_memo_free_all(DcSumSpec* sp);
 void dc_sum_shared_free(DcSumSpec* s);
 void dc_sum_rec_free(Decompiler* d);            // root decompiler (decomp_free)
+
+// Single-function speculative multi-threaded callee type decompilation (par.cpp).
+struct DcCalleeSpec;
+DcCalleeSpec* decomp_speculate_callees(Decompiler* d, u32 func);
+void decomp_speculate_callees_end(Decompiler* d, DcCalleeSpec* cs);
 
 // ---- speculative views of the type cache (ipt.cpp) ----
 // A worker's DecompTypeCache over the main thread's: reads copy entries from it, writes stay in the view (for the
@@ -143,6 +164,8 @@ const DcInlineBody* dc_types_body(DecompTypeCache* c, u32 func, u32 key);
 bool dc_types_body_put(DecompTypeCache* c, u32 func, DcInlineBody** bp);
 // Bodies made with other options (another command before this one) are dropped before workers start.
 void dc_types_body_purge(DecompTypeCache* c, u32 key);
+bool decomp_types_is_done(const DecompTypeCache* c, u32 func);
+bool decomp_types_is_shared(const DecompTypeCache* c);
 
 bool dc_out_equal(const DecompOut* a, const DecompOut* b);
 bool dc_out_copy(DecompOut* dst, const DecompOut* src);

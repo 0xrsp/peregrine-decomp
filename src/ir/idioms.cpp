@@ -464,39 +464,56 @@ static bool drop_cookie(PirFunc* f) {
         if (vals[i].kind == V_CONST && !vals[i].vf && vals[i].c == cookie) { has_cookie = true; break; }
     if (!has_cookie) return false;
     bool changed = false;
-    for (u32 i = 0; i < f->ops.count; ++i) {
-        PirOp* op = &f->ops.data[i];
-        if (op->flags & OPF_DEAD || op->kind != P_STORE || !pir_is_stack_const(f, op->src[0])) continue;
-        u32 v = op->src[1];
-        const PirOp* d = pir_def(f, v);
-        if (d && d->kind == P_XOR) {
-            const bool s0 = pir_is_stack_const(f, d->src[0]), s1 = pir_is_stack_const(f, d->src[1]);
-            if (!s0 && !s1) continue;
-            v = s0 ? d->src[1] : d->src[0];
-            d = pir_def(f, v);
+    auto strip_copy = [&](u32 v) {
+        for (u32 step = 0; step < 8 && v != NONE; ++step) {
+            const PirOp* d = pir_def(f, v);
+            if (!d || d->kind != P_COPY || d->src[0] == NONE || d->src[0] == v) break;
+            v = d->src[0];
         }
-        if (!d || d->kind != P_LOAD || !pir_is_int(f, d->src[0]) || f->vals.data[d->src[0]].c != cookie) continue;
-        op->kind = P_COPY;                                  // memory out = memory in
-        op->src[0] = op->src[2];
-        op->src[1] = op->src[2] = NONE;
-        op->nsrc = 1;
-        op->size = 0;
-        changed = true;
-    }
-    // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable. Only a compare
-    // of the cookie with an `x ^ stack pointer` value: the CRT also uses the cookie as its pointer-encoding key
-    // (`_rotr64(p ^ cookie, cookie & 63)`), and comparing a loaded value with the encoded null is a real test.
-    auto xor_sp = [&](u32 v) {
-        const PirOp* d = pir_def(f, v);
-        return d && d->kind == P_XOR && (pir_is_stack_const(f, d->src[0]) || pir_is_stack_const(f, d->src[1]));
+        return v;
     };
+    auto is_cookie_load = [&](u32 v) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        return d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie;
+    };
+    auto xor_sp = [&](u32 v, u32* other = nullptr) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        if (!d || d->kind != P_XOR) return false;
+        const bool s0 = pir_is_stack_const(f, strip_copy(d->src[0]));
+        const bool s1 = pir_is_stack_const(f, strip_copy(d->src[1]));
+        if (!s0 && !s1) return false;
+        if (other) *other = s0 ? d->src[1] : d->src[0];
+        return true;
+    };
+    auto xor_cookie = [&](u32 v, u32* other = nullptr) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        if (!d || d->kind != P_XOR) return false;
+        const bool c0 = is_cookie_load(d->src[0]), c1 = is_cookie_load(d->src[1]);
+        if (!c0 && !c1) return false;
+        if (other) *other = c0 ? d->src[1] : d->src[0];
+        return true;
+    };
+    // Inlined checks (clang / MSVC x86): `(saved ^ frame_ptr) == load(cookie)` or `(saved ^ load(cookie)) == frame_ptr`
+    // (or `((saved ^ frame_ptr) ^ load(cookie)) == 0`) always holds; the failure path becomes unreachable. Only matches
+    // when combined with a stack frame pointer (`pir_is_stack_const`, e.g. sp or ebp == sp - 4): the CRT also uses the
+    // cookie as its pointer-encoding key (`_rotr64(p ^ cookie, cookie & 63)`), and comparing against encoded null is real.
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD || (op->kind != P_EQ && op->kind != P_NE)) continue;
         bool hit = false;
-        for (u32 k = 0; k < 2; ++k) {
-            const PirOp* d = pir_def(f, op->src[k]);
-            hit |= d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie && xor_sp(op->src[1 - k]);
+        for (u32 k = 0; k < 2 && !hit; ++k) {
+            const u32 a = op->src[k], b = op->src[1 - k];
+            if (is_cookie_load(a) && xor_sp(b)) hit = true;
+            else if (pir_is_stack_const(f, strip_copy(a)) && xor_cookie(b)) hit = true;
+            else if (pir_is_int(f, a) && f->vals.data[a].c == 0) {
+                const PirOp* db = pir_def(f, strip_copy(b));
+                if (db && db->kind == P_XOR) {
+                    const u32 x = db->src[0], y = db->src[1];
+                    hit = (is_cookie_load(x) && xor_sp(y)) || (is_cookie_load(y) && xor_sp(x)) ||
+                          (pir_is_stack_const(f, strip_copy(x)) && xor_cookie(y)) ||
+                          (pir_is_stack_const(f, strip_copy(y)) && xor_cookie(x));
+                }
+            }
         }
         if (!hit) continue;
         const u32 c = pir_const(f, op->kind == P_EQ ? 1 : 0, 1);
@@ -506,6 +523,31 @@ static bool drop_cookie(PirFunc* f) {
         op->src[0] = c;
         op->src[1] = NONE;
         changed = true;
+    }
+    // Drop prologue cookie stores (both escaped P_STORE and non-escaped stack-slot P_COPY such as `push eax`).
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD) continue;
+        if (op->kind == P_STORE && pir_is_stack_const(f, op->src[0])) {
+            u32 v = op->src[1], inner = v;
+            if (xor_sp(v, &inner)) v = inner;
+            if (!is_cookie_load(v)) continue;
+            op->kind = P_COPY;                              // memory out = memory in
+            op->src[0] = op->src[2];
+            op->src[1] = op->src[2] = NONE;
+            op->nsrc = 1;
+            op->size = 0;
+            changed = true;
+        } else if (op->kind == P_COPY && op->dst != NONE && op->nsrc == 1) {
+            const u32 loc = f->vals.data[op->dst].loc;
+            if (loc == NONE || f->locs.data[loc].space != LS_STACK) continue;
+            u32 inner = NONE;
+            if (!xor_sp(op->src[0], &inner) || !is_cookie_load(inner)) continue;
+            const u32 z = pir_const(f, 0, op->size);
+            op = &f->ops.data[i];
+            op->src[0] = z;
+            changed = true;
+        }
     }
     return changed;
 }

@@ -158,7 +158,8 @@ static void use_def(Decompiler* dc, const DInsn& d, u64* use, u64* def, u32 self
                 // a variadic callee spills every register, but only its named arguments must come from here
                 const u32 named = s->va_fixed ? s->va_fixed : 1u;
                 const u32 na = s->variadic && s->int_args > named ? named : s->int_args;
-                for (u32 i = 0; i < na; ++i) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i % 6] : fast[i & 1]);
+                for (u32 i = 0; i < na; ++i)
+                    if ((s->int_mask >> i) & 1) *use |= 1ull << (cc->int_arg_count ? cc->int_args[i % 6] : fast[i & 1]);
                 for (u32 i = 0; i < 8; ++i)
                     if ((s->float_mask >> i) & 1 && i < cc->float_arg_count) *use |= 1ull << cc->float_args[i];
             }
@@ -733,36 +734,62 @@ static u8 call_rax(Decompiler* dc, const DInsn& d) {
     return t && t->state == 2 && t->ret == RET_INT ? 3 : 2;
 }
 
-// The instruction reads rax (as a value or an address).
-static bool reads_rax(const DInsn& d) {
+// x86-32: what a call leaves in edx (1 = 64-bit int callee, 2 = clobbered/other, 0 = edx untouched).
+static u8 call_rdx(Decompiler* dc, const DInsn& d) {
+    u32 fn;
+    const Import* imp;
+    const u8 kind = callee_of(dc, &d, &fn, &imp);
+    if (kind == CALLEE_GUARD_CHECK || kind == CALLEE_CHKSTK || kind == CALLEE_COOKIE) return 0;
+    if (kind != CALLEE_FUNC && kind != CALLEE_IMPORT) return 2;
+    const DecompProto* p = decomp_proto_ref(dc, kind == CALLEE_FUNC ? dc->an->funcs[fn].start : imp->iat);
+    if (p && p->ret != RET_UNKNOWN) return (p->ret == RET_INT && p->ret_size == 8) ? 1 : 2;
+    if (kind != CALLEE_FUNC) return 2;
+    const FuncSummary* t = decomp_summary(dc, fn);
+    if (t && t->state == 2 && !(t->written & (1ull << AR_DX))) return 0;
+    return t && t->state == 2 && t->ret == RET_INT && t->ret_size == 8 ? 1 : 2;
+}
+
+// The instruction reads GPR `gpr` (as a value or an address).
+static bool reads_gpr(const DInsn& d, int gpr) {
     for (u32 k = 0; d.ok && k < d.in.operand_count; ++k) {
         const XOp& o = d.op[k];
         u32 sz = 0, off = 0;
         if (o.type == ZYDIS_OPERAND_TYPE_REGISTER && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) &&
-            gpr_of(o.reg.value, &sz, &off) == AR_AX)
+            gpr_of(o.reg.value, &sz, &off) == gpr)
             return true;
-        if (o.type == ZYDIS_OPERAND_TYPE_MEMORY && (gpr_of(o.mem.base, &sz, &off) == AR_AX || gpr_of(o.mem.index, &sz, &off) == AR_AX))
+        if (o.type == ZYDIS_OPERAND_TYPE_MEMORY && (gpr_of(o.mem.base, &sz, &off) == gpr || gpr_of(o.mem.index, &sz, &off) == gpr))
             return true;
     }
     return false;
 }
+
+static bool reads_rax(const DInsn& d) { return reads_gpr(d, AR_AX); }
 
 // False when out of memory.
 static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     const Analysis* a = dc->an;
     const CallConvDesc* cc = abi_cc(dc->cc);
     const bool x64 = a->prog->img.arch == ARCH_X64;
+    const bool is_sysv64 = !cc->home_space && cc->int_arg_count == 6;
     const u32 n = c->nblocks;
-    u64* live = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    u64* use = arena_push_array<u64>(&dc->arena, n ? n : 1);
-    u64* def = arena_push_array<u64>(&dc->arena, n ? n : 1);
+    const u32 n1 = n ? n : 1;
+    u64* live = arena_push_array<u64>(&dc->arena, n1);
+    u64* use = arena_push_array<u64>(&dc->arena, n1);
+    u64* def = arena_push_array<u64>(&dc->arena, n1);
+    u64* bu_spill = arena_push_array<u64>(&dc->arena, n1);
     // rax at the end of each block (1: computed here, 2: a call's, 0: not written there); blocks ending in ret
-    u8* rax_out = arena_push_array<u8>(&dc->arena, n ? n : 1);
-    u8* rax_ret = arena_push_array<u8>(&dc->arena, n ? n : 1);
+    u8* rax_out = arena_push_array<u8>(&dc->arena, n1);
+    u8* rax_ret = arena_push_array<u8>(&dc->arena, n1);
+    u8* rdx_out = !x64 ? arena_push_array<u8>(&dc->arena, n1) : nullptr;
     // low bytes of each GPR every path has written at each block entry (a sub-register write defines them for later
     // narrow reads: `mov r9b, [rax]` in one block, `test r9b, 2` in the next)
-    u8* low_in = arena_push_array<u8>(&dc->arena, (u64)(n ? n : 1) * 32);
-    if (!live || !use || !def || !rax_out || !rax_ret || !low_in) return false;
+    u8* low_in = arena_push_array<u8>(&dc->arena, (u64)n1 * 32);
+    u8* reached = arena_push_array<u8>(&dc->arena, n1);
+    u32* wl = arena_push_array_raw<u32>(&dc->arena, n1);
+    u8* in_wl = arena_push_array<u8>(&dc->arena, n1);
+    if (!live || !use || !def || !bu_spill || !rax_out || !rax_ret || (!x64 && !rdx_out) ||
+        !low_in || !reached || !wl || !in_wl)
+        return false;
     u8* wrote = low_in + (u64)n * 16;
     for (u32 b = 0; b < n; ++b) {
         u8* w = wrote + b * 16;
@@ -770,7 +797,7 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
         for (u32 i = c->blk_insn[b]; i < c->blk_insn[b + 1]; ++i) {
             const DInsn& d = c->insns[i];
             u64 iu, id;
-            use_def(dc, d, &iu, &id);
+            use_def(dc, d, &iu, &id, c->func);
             for (u32 k = 0; d.ok && k < d.in.operand_count; ++k) {
                 const XOp& o = d.op[k];
                 u32 sz = 0, off = 0;
@@ -782,24 +809,46 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 if ((id >> g) & 1) w[g] = 8;
         }
     }
-    {
-        const u32 entry_b = a->funcs[c->func].entry_block - c->first_block;
-        memset(low_in, 8, (size_t)n * 16);
-        if (entry_b < n) memset(low_in + entry_b * 16, 0, 16);
-        for (u32 iter = 0; iter < 64; ++iter) {
-            bool changed = false;
-            for (u32 b = 0; b < n; ++b) {
-                const Block& blk = a->blocks[c->first_block + b];
-                for (u32 e = 0; e < blk.edge_count; ++e) {
-                    const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
-                    if (to >= n) continue;
+    const u32 entry_b = a->funcs[c->func].entry_block - c->first_block;
+    if (entry_b < n) {
+        reached[entry_b] = 1;
+        u32 qh = 0, qt = 0, qcnt = 0;
+        wl[qt] = entry_b;
+        qt = (qt + 1) % n;
+        ++qcnt;
+        in_wl[entry_b] = 1;
+        u32 steps = 0;
+        const u32 max_steps = n * 16 + 64;
+        while (qcnt && steps++ < max_steps) {
+            const u32 b = wl[qh];
+            qh = (qh + 1) % n;
+            --qcnt;
+            in_wl[b] = 0;
+            const Block& blk = a->blocks[c->first_block + b];
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                if (to >= n) continue;
+                bool ch = false;
+                if (!reached[to]) {
+                    reached[to] = 1;
                     for (u32 g = 0; g < 16; ++g) {
                         const u8 out = low_in[b * 16 + g] > wrote[b * 16 + g] ? low_in[b * 16 + g] : wrote[b * 16 + g];
-                        if (out < low_in[to * 16 + g]) { low_in[to * 16 + g] = out; changed = true; }
+                        low_in[to * 16 + g] = out;
+                    }
+                    ch = true;
+                } else {
+                    for (u32 g = 0; g < 16; ++g) {
+                        const u8 out = low_in[b * 16 + g] > wrote[b * 16 + g] ? low_in[b * 16 + g] : wrote[b * 16 + g];
+                        if (out < low_in[to * 16 + g]) { low_in[to * 16 + g] = out; ch = true; }
                     }
                 }
+                if (ch && !in_wl[to] && qcnt < n) {
+                    wl[qt] = to;
+                    qt = (qt + 1) % n;
+                    ++qcnt;
+                    in_wl[to] = 1;
+                }
             }
-            if (!changed) break;
         }
     }
     u32 stack_args = 0;
@@ -807,14 +856,19 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
     u64 written = 0;
     i64 va_slot = 1 << 20;                  // lowest argument slot whose address is taken
     u8 spilled = 0;                         // Win64 argument registers stored to their home slots
+    u8 home_read = 0;                       // Win64 home slots read or address taken anywhere in the function
     u8 named_read = 0;                      // ... read otherwise in the entry block before being written
     u64 entry_wr = 0;
-    const u32 entry_b = a->funcs[c->func].entry_block - c->first_block;
+    bool sysv_overflow_lea = false;         // SysV x64: lea of overflow_arg_area (>= stack_arg_offset)
+    u8 sysv_spilled = 0;                    // SysV x64: int_args[k] 8-byte stored to negative stack offset in entry_b
+    i64 sysv_spill_off[6] = {};
+    u8 sysv_xmm_spilled = 0;                // SysV x64: xmm0..7 16-byte stored to negative stack offset
+    i64 sysv_xmm_off[8] = {};
     for (u32 b = 0; b < n; ++b) {
         const Block& ab = a->blocks[c->first_block + b];
         if (ab.flags & BLK_INDIRECT) written = ~0ull;           // code not found: anything may be written
-        u64 bu = 0, bd = 0;
-        u8 rax = 0;
+        u64 bu = 0, bd = 0, bsp = 0, local_set = 0;
+        u8 rax = 0, rdx = 0;
         rax_ret[b] = 0;
         u8 low[16];                                         // low bytes of each GPR written on every path so far
         memcpy(low, low_in + b * 16, 16);
@@ -825,14 +879,14 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             u64 iu, id;
             use_def(dc, d, &iu, &id, c->func);
             if (iu & ~bd & 0xFFFF) {
-                // a callee reading an argument register no wider than this block wrote it (`mov r9b, 1; call f`
-                // with f reading r9b) does not read the caller's entry value
+                // a callee reading an argument register no wider than every path wrote it (`mov r9b, 1; call f`
+                // with f reading r9b, or full-width overwrite) does not read the caller's entry value
                 u8 cw[6];
                 callee_widths(dc, d, cw);
                 const u32 nr = cc->int_arg_count ? cc->int_arg_count : 2;
                 for (u32 r = 0; r < nr && r < 6; ++r) {
                     const u8 reg = cc->int_arg_count ? cc->int_args[r] : (r ? AR_DX : AR_CX);
-                    if (cw[r] && low[reg] >= cw[r]) iu &= ~(1ull << reg);
+                    if ((cw[r] && low[reg] >= cw[r]) || low[reg] >= cc->ptr_size) iu &= ~(1ull << reg);
                 }
                 // so does an instruction reading only the low bytes written here (`mov r9b, [rax]; test r9b, 1`)
                 if (d.ok && d.in.meta.category != ZYDIS_CATEGORY_CALL) {
@@ -845,28 +899,108 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                             if (g >= 0 && g < 16 && need[g] < sz + off) need[g] = (u8)(sz + off);
                         } else if (o.type == ZYDIS_OPERAND_TYPE_MEMORY) {
                             const int gb = gpr_of(o.mem.base, &sz, &off), gx = gpr_of(o.mem.index, &sz, &off);
-                            if (gb >= 0 && gb < 16) need[gb] = 8;
-                            if (gx >= 0 && gx < 16) need[gx] = 8;
+                            if (gb >= 0 && gb < 16) need[gb] = cc->ptr_size;
+                            if (gx >= 0 && gx < 16) need[gx] = cc->ptr_size;
                         }
                     }
                     for (u32 g = 0; g < 16; ++g)
-                        if (need[g] && low[g] >= need[g]) iu &= ~(1ull << g);
+                        if ((need[g] && low[g] >= need[g]) || low[g] >= cc->ptr_size) iu &= ~(1ull << g);
                 }
+            }
+            // Win64 home-slot spills (`mov [rsp+8..20], rcx..r9`) and SysV x64 register-save-area spills:
+            // Win64 spills into unread home slots are held aside in `bsp` and dropped unless the slot is read / variadic.
+            bool spill = false;
+            int spill_reg = -1;
+            if (cc->home_space && t.valid && d.ok && d.in.mnemonic == ZYDIS_MNEMONIC_MOV &&
+                d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                u32 sz = 0, off = 0;
+                const int g = gpr_of(d.op[0].mem.base, &sz, &off);
+                const int r = gpr_of(d.op[1].reg.value, &sz, &off);
+                if (g >= 0 && t.r[g].kind == AV_SP && d.op[0].mem.index == ZYDIS_REGISTER_NONE) {
+                    const i64 so = t.r[g].v + d.op[0].mem.disp.value - (i64)cc->ptr_size;
+                    for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
+                        if (so == (i64)k * cc->ptr_size && r == cc->int_args[k]) {
+                            spilled |= (u8)(1u << k);
+                            spill = true;
+                            spill_reg = r;
+                        }
+                }
+            } else if (is_sysv64 && t.valid && d.ok) {
+                if (b == entry_b && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                    d.op[0].mem.index == ZYDIS_REGISTER_NONE && d.op[0].mem.segment != ZYDIS_REGISTER_FS &&
+                    d.op[0].mem.segment != ZYDIS_REGISTER_GS && d.op[0].size == 64 &&
+                    d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    u32 bsz = 0, boff = 0, rsz = 0, roff = 0;
+                    const int gb = gpr_of(d.op[0].mem.base, &bsz, &boff);
+                    const int gr = gpr_of(d.op[1].reg.value, &rsz, &roff);
+                    if (gb >= 0 && t.r[gb].kind == AV_SP && gr >= 0 && !roff && rsz == 8) {
+                        const i64 so = t.r[gb].v + d.op[0].mem.disp.value;
+                        if (so < 0) {
+                            for (u32 k = 0; k < 6; ++k) {
+                                if (gr == cc->int_args[k] && !((entry_wr >> gr) & 1)) {
+                                    sysv_spilled |= (u8)(1u << k);
+                                    sysv_spill_off[k] = so;
+                                    spill = true;
+                                }
+                            }
+                        }
+                    }
+                } else if (d.in.operand_count_visible >= 2 && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                           d.op[0].mem.index == ZYDIS_REGISTER_NONE && d.op[0].size == 128 &&
+                           d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                    u32 bsz = 0, boff = 0;
+                    const int gb = gpr_of(d.op[0].mem.base, &bsz, &boff);
+                    const int rb = reg_bit(d.op[1].reg.value);
+                    if (gb >= 0 && t.r[gb].kind == AV_SP && rb >= AR_XMM0 && rb < AR_XMM0 + 8) {
+                        const i64 so = t.r[gb].v + d.op[0].mem.disp.value;
+                        if (so < 0) {
+                            sysv_xmm_spilled |= (u8)(1u << (rb - AR_XMM0));
+                            sysv_xmm_off[rb - AR_XMM0] = so;
+                        }
+                    }
+                }
+            }
+            if (b == entry_b && !spill)
+                for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
+                    if (((iu >> cc->int_args[k]) & 1) && !((entry_wr >> cc->int_args[k]) & 1)) named_read |= (u8)(1u << k);
+            if (b == entry_b) entry_wr |= id;
+            if (spill_reg >= 0) {
+                const u64 sbit = 1ull << spill_reg;
+                if ((iu & sbit) && !(bd & sbit)) bsp |= sbit;
+                iu &= ~sbit;
             }
             bu |= iu & ~bd;
             bd |= id;
-            // An indirect tail jump (no CFG edges; e.g. CFG `jmp r8` after `xor edx, edx`) forwards any earlier
-            // argument registers that weren't written before it (`rcx` when `edx` was prepared for the callee).
+            if (d.ok && d.in.meta.category == ZYDIS_CATEGORY_CALL) local_set = 0;
+            else local_set |= id;
+            // An indirect tail jump (no CFG edges; e.g. CFG `jmp r8` after `xor edx, edx`) forwards earlier
+            // argument registers unless target prototype/callee info already determined its uses.
             if (d.ok && !ab.edge_count && i + 1 == end && d.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR &&
                 d.in.operand_count_visible >= 1 && d.op[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE && cc->int_arg_count) {
-                u32 sz = 0, off = 0;
-                const int target_reg = d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(d.op[0].reg.value, &sz, &off) : -1;
-                u32 hi = 0;
-                for (u32 k = 0; k < cc->int_arg_count; ++k) {
-                    const u8 reg = cc->int_args[k];
-                    if ((int)reg != target_reg && ((bd >> reg) & 1)) hi = k;
+                u32 fn;
+                const Import* imp;
+                const u8 kind = callee_of(dc, &d, &fn, &imp);
+                if (kind != CALLEE_FUNC && kind != CALLEE_IMPORT && kind != CALLEE_GUARD_CHECK) {
+                    const DecompProto* tp = d.target != RVA_NONE ? decomp_proto_ref(dc, d.target) : nullptr;
+                    if (tp && tp->nargs != 0xFF) {
+                        u64 pu = proto_uses(dc, d.target);
+                        for (u32 g = 0; g < 16; ++g)
+                            if (low[g] >= cc->ptr_size) pu &= ~(1ull << g);
+                        bu |= pu & ~bd;
+                    } else {
+                        u32 sz = 0, off = 0;
+                        const int target_reg = d.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER ? gpr_of(d.op[0].reg.value, &sz, &off) : -1;
+                        u32 hi = 0;
+                        for (u32 k = 0; k < cc->int_arg_count; ++k) {
+                            const u8 reg = cc->int_args[k];
+                            if ((int)reg != target_reg && ((local_set >> reg) & 1)) hi = k;
+                        }
+                        for (u32 k = 0; k < hi; ++k) {
+                            const u8 reg = cc->int_args[k];
+                            if (low[reg] < cc->ptr_size) bu |= (1ull << reg) & ~bd;
+                        }
+                    }
                 }
-                for (u32 k = 0; k < hi; ++k) bu |= (1ull << cc->int_args[k]) & ~bd;
             }
             if (!d.ok) {
                 written = ~0ull;
@@ -889,6 +1023,18 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             } else if (id & 1) {
                 rax = 1;
             }
+            if (!x64) {
+                if (d.in.meta.category == ZYDIS_CATEGORY_CALL) {
+                    if (const u8 r = call_rdx(dc, d)) rdx = r;
+                } else if (d.in.mnemonic == ZYDIS_MNEMONIC_DIV || d.in.mnemonic == ZYDIS_MNEMONIC_IDIV ||
+                           d.in.mnemonic == ZYDIS_MNEMONIC_POP) {
+                    if ((d.wr >> AR_DX) & 1) rdx = 2;
+                } else if ((id >> AR_DX) & 1) {
+                    rdx = 1;
+                } else if (reads_gpr(d, AR_DX) && !((d.wr >> AR_DX) & 1)) {
+                    rdx = 2;
+                }
+            }
             if (d.in.mnemonic == ZYDIS_MNEMONIC_RET) rax_ret[b] = 1;
             for (u32 k = 0; k < d.in.operand_count; ++k) {
                 const XOp& o = d.op[k];
@@ -896,37 +1042,23 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 u32 sz = 0, off = 0;
                 const int g = gpr_of(o.mem.base, &sz, &off);
                 if (g < 0 || !t.valid || t.r[g].kind != AV_SP || t.r[g].v + o.mem.disp.value < (i64)cc->ptr_size) continue;
+                const i64 so = t.r[g].v + o.mem.disp.value;
+                if (cc->home_space && so < (i64)cc->stack_arg_offset) {
+                    const i64 hs = (so - (i64)cc->ptr_size) / (i64)cc->ptr_size;
+                    for (u32 h = hs > 0 ? (u32)hs : 0u; h < cc->int_arg_count && h < 8; ++h)
+                        home_read |= (u8)(1u << h);
+                }
+                if (is_sysv64 && so >= (i64)cc->stack_arg_offset) sysv_overflow_lea = true;
                 s->variadic = 1;                            // address of the argument area: va_start
                 // the slot whose address is taken is read whole (slots read through the pointer stay 0: not narrowed)
-                const i64 ao = t.r[g].v + o.mem.disp.value - (i64)cc->stack_arg_offset;
+                const i64 ao = so - (i64)cc->stack_arg_offset;
                 if (ao >= 0 && ao / cc->ptr_size < 16) s->stack_width[ao / cc->ptr_size] = (u8)cc->ptr_size;
                 // one slot per argument (Win64 home slots, x86 stack): the named ones come before it
-                const i64 slot = (t.r[g].v + o.mem.disp.value - (i64)cc->ptr_size) / (i64)cc->ptr_size;
+                const i64 slot = (so - (i64)cc->ptr_size) / (i64)cc->ptr_size;
                 if (slot >= 0 && slot < va_slot) va_slot = slot;
                 if ((cc->positional || !cc->int_arg_count) && slot > 0 && slot < 16 && (!s->va_fixed || slot < s->va_fixed))
                     s->va_fixed = (u8)slot;
             }
-            // Win64 home slot spills of the argument registers (`mov [rsp+18h], r8`); in the entry block, other reads of
-            // an argument register still holding its value (`mov rdi, r9`: a named parameter in use)
-            bool spill = false;
-            if (cc->home_space && t.valid && d.in.mnemonic == ZYDIS_MNEMONIC_MOV && d.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                d.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
-                u32 sz = 0, off = 0;
-                const int g = gpr_of(d.op[0].mem.base, &sz, &off);
-                const int r = gpr_of(d.op[1].reg.value, &sz, &off);
-                if (g >= 0 && t.r[g].kind == AV_SP && d.op[0].mem.index == ZYDIS_REGISTER_NONE) {
-                    const i64 so = t.r[g].v + d.op[0].mem.disp.value - (i64)cc->ptr_size;
-                    for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
-                        if (so == (i64)k * cc->ptr_size && r == cc->int_args[k]) {
-                            spilled |= (u8)(1u << k);
-                            spill = true;
-                        }
-                }
-            }
-            if (b == entry_b && !spill)
-                for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
-                    if (((iu >> cc->int_args[k]) & 1) && !((entry_wr >> cc->int_args[k]) & 1)) named_read |= (u8)(1u << k);
-            if (b == entry_b) entry_wr |= id;
             // a tail jump passes the stack arguments on in place (`jmp [__imp_MultiByteToWideChar]`)
             if (t.valid && t.r[AR_SP].kind == AV_SP && t.r[AR_SP].v >= 0 && t.r[AR_SP].v < 0x400) {
                 const u32 ts = tail_stack_args(dc, d, c->func, s, cc->positional && t.r[AR_SP].v == 0);
@@ -937,18 +1069,30 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 if (d.in.operand_count_visible && d.op[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) s->ret_pop = (u16)d.op[0].imm.value.u;
                 if (!x64 && t.ftop == -1) x87_ret = true;
             }
-            // Stack arguments: reads through a stack-relative register above the return address.
+            // Stack arguments & Win64 home-slot reads through a stack-relative register.
             if (t.valid) {
                 for (u32 k = 0; k < d.in.operand_count; ++k) {
                     const XOp& o = d.op[k];
                     if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type == ZYDIS_MEMOP_TYPE_AGEN) continue;
-                    if (o.mem.index != ZYDIS_REGISTER_NONE) continue;
-                    u32 sz, off;
+                    u32 sz = 0, off = 0;
                     const int g = gpr_of(o.mem.base, &sz, &off);
                     if (g < 0 || t.r[g].kind != AV_SP) continue;
+                    if (o.mem.index != ZYDIS_REGISTER_NONE) {
+                        if (cc->home_space && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ))
+                            home_read |= (u8)((1u << cc->int_arg_count) - 1);
+                        continue;
+                    }
                     const i64 so = t.r[g].v + o.mem.disp.value;
+                    const u32 w = o.size / 8 ? o.size / 8 : 1;
+                    if (cc->home_space && (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) &&
+                        so < (i64)cc->stack_arg_offset && so + (i64)w > (i64)cc->ptr_size) {
+                        for (u32 h = 0; h < cc->int_arg_count && h < 8; ++h) {
+                            const i64 hlo = (i64)(h + 1) * cc->ptr_size, hhi = hlo + cc->ptr_size;
+                            if (so < hhi && so + (i64)w > hlo) home_read |= (u8)(1u << h);
+                        }
+                    }
                     if (so >= cc->stack_arg_offset && so < 0x400) {
-                        const u32 rel = (u32)(so - cc->stack_arg_offset), w = o.size / 8 ? o.size / 8 : 1;
+                        const u32 rel = (u32)(so - cc->stack_arg_offset);
                         const u32 k2 = (rel + w + cc->ptr_size - 1) / cc->ptr_size;
                         if (k2 > stack_args) stack_args = k2;
                         // the width each slot is read at: only a read from the slot's start narrows it
@@ -958,14 +1102,75 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                         }
                     }
                 }
+            } else if (cc->home_space) {
+                for (u32 k = 0; k < d.in.operand_count; ++k) {
+                    const XOp& o = d.op[k];
+                    if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type == ZYDIS_MEMOP_TYPE_AGEN) continue;
+                    if (!(o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) continue;
+                    u32 sz = 0, off = 0;
+                    const int g = gpr_of(o.mem.base, &sz, &off);
+                    if (g == AR_SP || g == AR_BP) home_read |= (u8)((1u << cc->int_arg_count) - 1);
+                }
             }
             track_step(dc, c, &t, &d, i + 1 < end ? &c->insns[i + 1] : nullptr);
         }
         use[b] = bu;
         def[b] = bd;
-        live[b] = bu;
+        bu_spill[b] = bsp;
         rax_out[b] = rax;
+        if (!x64) rdx_out[b] = rdx;
     }
+    // Finalize variadic / va_fixed before backward liveness so Win64 variadic functions retain their home-slot spills.
+    if (is_sysv64) {
+        bool sysv_va = false;
+        u8 sysv_fixed = 0;
+        if (sysv_overflow_lea) {
+            for (u32 k = 0; k < 6; ++k) {
+                const u8 smask = (u8)(((1u << 6) - 1u) & ~((1u << k) - 1u));
+                if ((sysv_spilled & smask) != smask || (named_read & smask)) continue;
+                bool contig = true;
+                for (u32 j = k + 1; j < 6 && contig; ++j)
+                    if (sysv_spill_off[j] != sysv_spill_off[k] + (i64)(j - k) * 8) contig = false;
+                if (contig) {
+                    sysv_va = true;
+                    sysv_fixed = (u8)k;
+                    break;
+                }
+            }
+            if (!sysv_va && sysv_xmm_spilled == 0xFF) {
+                bool xcontig = true;
+                for (u32 j = 1; j < 8 && xcontig; ++j)
+                    if (sysv_xmm_off[j] != sysv_xmm_off[0] + (i64)j * 16) xcontig = false;
+                if (xcontig) {
+                    sysv_va = true;
+                    sysv_fixed = (u8)(6 + (va_slot >= 0 && va_slot < 10 ? va_slot : 0));
+                }
+            }
+        }
+        if (sysv_va) {
+            s->variadic = 1;
+            s->va_fixed = sysv_fixed;
+        } else {
+            s->variadic = 0;
+            s->va_fixed = 0;
+        }
+    } else {
+        // va_start points past a named argument, and Win64 variadic functions store every register from there on to its
+        // home slot and use it nowhere else: the address of the first argument is `&a1`, a home slot without its register
+        // a local buffer (MSVC keeps small ones there), one of a register also used directly `&a3` of a named parameter
+        const u32 rest = va_slot < (i64)cc->int_arg_count ? ((1u << cc->int_arg_count) - 1) & ~((1u << va_slot) - 1) : 0;
+        if (s->variadic && (va_slot == 0 || (cc->home_space && ((spilled & rest) != rest || (named_read & rest))))) {
+            s->variadic = 0;
+            s->va_fixed = 0;
+        }
+    }
+    if (cc->home_space) {
+        u64 keep_spills = 0;
+        for (u32 k = 0; k < cc->int_arg_count && k < 8; ++k)
+            if ((home_read & (1u << k)) || s->variadic) keep_spills |= 1ull << cc->int_args[k];
+        for (u32 b = 0; b < n; ++b) use[b] |= bu_spill[b] & keep_spills;
+    }
+    for (u32 b = 0; b < n; ++b) live[b] = use[b];
     for (u32 iter = 0; iter < 64; ++iter) {
         bool changed = false;
         for (u32 b = n; b-- > 0;) {
@@ -975,22 +1180,32 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
                 if (to < n) out |= live[to];
             }
-            const u64 in = use[b] | (out & ~def[b]);
+            u64 mk = 0;
+            if (reached[b])
+                for (u32 g = 0; g < 16; ++g)
+                    if (low_in[b * 16 + g] >= cc->ptr_size) mk |= 1ull << g;
+            const u64 in = (use[b] | (out & ~def[b])) & ~mk;
             if (in != live[b]) { live[b] = in; changed = true; }
         }
         if (!changed) break;
     }
-    const u32 entry = a->funcs[c->func].entry_block - c->first_block;
+    const u32 entry = entry_b;
     if (!arg_widths(dc, c, def, entry, s)) return false;
     const u64 in = entry < n ? live[entry] : 0;
+    s->int_mask = 0;
     if (cc->int_arg_count) {
-        for (u32 i = 0; i < cc->int_arg_count; ++i)
-            if ((in >> cc->int_args[i]) & 1) s->int_args = (u8)(i + 1);
+        for (u32 i = 0; i < cc->int_arg_count && i < 8; ++i)
+            if ((in >> cc->int_args[i]) & 1) {
+                s->int_args = (u8)(i + 1);
+                s->int_mask |= (u8)(1u << i);
+            }
     } else {
         // x86 without register arguments by default: ecx / edx live at entry means thiscall / fastcall.
-        if ((in >> AR_CX) & 1) s->int_args = 1;
-        if ((in >> AR_DX) & 1) s->int_args = 2;
+        if ((in >> AR_CX) & 1) { s->int_args = 1; s->int_mask |= 1u; }
+        if ((in >> AR_DX) & 1) { s->int_args = 2; s->int_mask |= 2u; }
     }
+    for (u32 k = 0; k < 6; ++k)
+        if (!((s->int_mask >> k) & 1)) s->int_width[k] = 0;
     for (u32 i = 0; i < cc->float_arg_count && i < 8; ++i)
         if ((in >> cc->float_args[i]) & 1) s->float_mask |= (u8)(1u << i);
     if (cc->positional) {
@@ -999,21 +1214,17 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
             if ((s->float_mask >> i) & 1 && s->int_args < i + 1) s->int_args = (u8)(i + 1);
     }
     if (!arg_extents(dc, c, entry, s)) return false;
-    // va_start points past a named argument, and Win64 variadic functions store every register from there on to its
-    // home slot and use it nowhere else: the address of the first argument is `&a1`, a home slot without its register
-    // a local buffer (MSVC keeps small ones there), one of a register also used directly `&a3` of a named parameter
-    const u32 rest = va_slot < (i64)cc->int_arg_count ? ((1u << cc->int_arg_count) - 1) & ~((1u << va_slot) - 1) : 0;
-    if (s->variadic && (va_slot == 0 || (cc->home_space && ((spilled & rest) != rest || (named_read & rest))))) {
-        s->variadic = 0;
-        s->va_fixed = 0;
-    }
+    for (u32 k = 0; k < 6; ++k)
+        if (!((s->int_mask >> k) & 1)) s->arg_extent[k] = 0;
     s->stack_args = (u8)(stack_args > 32 ? 32 : stack_args);
     s->written = written;
     // An int result: some ret reached by a value this function computed in rax (a write followed by a call before
     // the ret is no result: `mov eax, 1; ... call f; ret` in a void function).
     bool ret_int = false;
+    bool ret_dx = false;
     {
-        u8* rin = arena_push_array<u8>(&dc->arena, n ? n : 1);
+        u8* rin = arena_push_array<u8>(&dc->arena, n1);
+        u8* din = !x64 ? arena_push_array<u8>(&dc->arena, n1) : nullptr;
         if (rin) {
             for (u32 b = 0; b < n; ++b) rin[b] = 0;
             if (entry < n) rin[entry] = 2;
@@ -1029,14 +1240,37 @@ static bool compute(Decompiler* dc, FuncCode* c, FuncSummary* s) {
                 }
                 if (!changed) break;
             }
-            for (u32 b = 0; b < n && !ret_int; ++b) {
-                if (rax_ret[b]) ret_int = ((rax_out[b] ? rax_out[b] : rin[b]) & 1) != 0;
+            if (din) {
+                if (entry < n) din[entry] = 2;
+                for (u32 iter = 0; iter < 64; ++iter) {
+                    bool changed = false;
+                    for (u32 b = 0; b < n; ++b) {
+                        const u8 out = rdx_out[b] ? rdx_out[b] : din[b];
+                        const Block& blk = a->blocks[c->first_block + b];
+                        for (u32 e = 0; e < blk.edge_count; ++e) {
+                            const u32 to = a->edges[blk.first_edge + e].to - c->first_block;
+                            if (to < n && (din[to] | out) != din[to]) { din[to] |= out; changed = true; }
+                        }
+                    }
+                    if (!changed) break;
+                }
             }
+            bool dx_all = din != nullptr;
+            for (u32 b = 0; b < n; ++b) {
+                if (!rax_ret[b]) continue;
+                const bool ax_ok = ((rax_out[b] ? rax_out[b] : rin[b]) & 1) != 0;
+                if (ax_ok) {
+                    ret_int = true;
+                    if (din && (rdx_out[b] ? rdx_out[b] : din[b]) != 1) dx_all = false;
+                }
+            }
+            ret_dx = ret_int && dx_all;
         } else {
             ret_int = true;
         }
     }
     s->ret = x87_ret ? RET_X87 : ret_int ? RET_INT : RET_UNKNOWN;
+    s->ret_size = (!x64 && s->ret == RET_INT && ret_dx) ? 8 : 0;
     s->noreturn = (a->funcs[c->func].flags & FN_NORETURN) ? 1 : 0;
     return true;
 }

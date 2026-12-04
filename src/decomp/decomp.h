@@ -105,6 +105,7 @@ struct DecompOptions {
     u32 stamp;                      // changes when anything behind the callbacks changed (cached callee bodies)
     bool frozen;                    // nothing behind the callbacks changes while the decompiler lives: prototype
                                     // answers are kept from one function to the next
+    u32 threads;                    // > 1: speculative worker threads for single-function callee type inference
 };
 
 // Option text (CLI / MCP / settings): "--decls top|scope", "--inline none|auto|small", fold names
@@ -120,10 +121,12 @@ u32 decomp_options_key(const DecompOptions* o);
 struct FuncSummary {
     u8 state;                       // 0 = not computed, 1 = in progress, 2 = done
     u8 int_args;                    // number of integer register arguments (ABI order)
+    u8 int_mask;                    // bitmask of integer register argument positions actually read
     u8 float_mask;                  // float argument registers read (bit per position)
     u8 stack_args;                  // stack argument slots read
     u16 ret_pop;                    // x86: `ret N`
     u8 ret;                         // RetKind
+    u8 ret_size;                    // return byte width when known (e.g. 8 for x86 edx:eax), 0 = default/ptr
     u8 noreturn;
     u8 int_width[6];                // widest read of each integer argument register (0 = not read directly)
     u8 variadic;                    // takes the address of its stack arguments (va_start)
@@ -164,6 +167,7 @@ struct DecompStats {
 enum DecompFlags : u32 {
     DF_IL_LIFTED = 1, DF_IL_SSA = 2, DF_IL_FINAL = 4, DF_NO_C = 8,
     DF_TYPES_ONLY = 16,             // only what the type cache records (ipt.cpp): no text, DecompOut stays empty
+    DF_FORCE_VOID = 32,             // force RET_VOID (e.g. __finally / unwind funclets)
 };
 
 struct DecompIndirect {

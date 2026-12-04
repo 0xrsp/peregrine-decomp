@@ -3224,6 +3224,13 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
     runtime-patched IAT slots without parsed `Import` descriptors aren't constant-folded into raw hint/name RVAs.
   - Capped distinct custom seeds / XOR keys in `apihash_crack()` at 256 each (preventing 14 s blowups on obfuscated
     binaries with thousands of random constants). Regression tests: `tests/test_pdata_decomp.cpp`.
+- 2026-12-04 — Removed hand-rolled x86-64 fast-path decoders (`arch/x86_fast.*`, `tests/test_x86_fast.cpp`, and
+  `ir/x86_code.cpp::fast_decode64`, ~1,653 LOC total) while keeping `zyd_decode_ops` / `zyd_decode_visible` in
+  `arch/zyd.h`: isolated A/B benchmarks across 4 System32 x64 DLLs (`ntdll`, `shell32`, `combase`, `windows.storage`,
+  `PEREGRINE_NO_ANALYSIS_CACHE=1`) showed `x86_fast_decode_ops64` gave ~0% gain, `ir/x86_code.cpp::fast_decode64`
+  (untested duplicate) gave ~2–4% on `export-pseudo-c`, and `x86_fast_decode64` gave ~5–9% wall on `open`; only bulk
+  `export-listing` saw a large speedup (~1.55x via `x86_fast_format64`, 132 ms -> 205 ms across 4 DLLs), which does
+  not justify maintaining two parallel x86-64 decoders alongside Zydis.
 
 ## 13. Open questions
 

@@ -1,5 +1,5 @@
 // Program-main detection fixture (analysis/entry_main.cpp, tests/test_entry_main.cpp): one entry function per build,
-// chosen by EM_WINMAIN / EM_WWINMAIN / EM_WMAIN (default: main). Built by tests/fixtures/entrymain.cmake.
+// chosen by EM_WINMAIN / EM_WWINMAIN / EM_WMAIN / EM_DLLMAIN (default: main). Built by tests/fixtures/entrymain.cmake.
 typedef struct HINSTANCE__* HINSTANCE;
 typedef unsigned short wchar_t;
 
@@ -20,6 +20,18 @@ int __stdcall wWinMain(HINSTANCE inst, HINSTANCE prev, wchar_t* cmd, int show) {
 }
 #elif defined(EM_WMAIN)
 int wmain(int argc, wchar_t** argv) { return em_use(argv, argc); }
+#elif defined(EM_DLLMAIN)
+__declspec(dllexport) int em_export(int x) { return x + g_em_sink; }
+int __stdcall DllMain(HINSTANCE inst, unsigned long reason, void* reserved) {
+    switch (reason) {
+        case 1: g_em_sink += 11 + (int)(__SIZE_TYPE__)inst; break;
+        case 2: g_em_sink += 22; break;
+        case 3: g_em_sink += 33; break;
+        case 0: g_em_sink += 44 + (reserved != 0); break;
+        default: break;
+    }
+    return 1;
+}
 #else
 int main(int argc, char** argv) { return em_use(argv, argc); }
 #endif

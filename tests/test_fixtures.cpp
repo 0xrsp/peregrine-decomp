@@ -144,10 +144,18 @@ static void check_dll(Fx* fx) {
     CHECKF(word, "%s: word-start match 'mul' missing", fx->name);
     CHECK(names_match(&idx, "", top, 8) == 0);
     char sub[32];
-    const Rva main_fn = map_find(&fx->map, "DllMain");
-    snprintf(sub, sizeof(sub), "0x%llX", (unsigned long long)program_va(&fx->p, main_fn));
-    n = names_match(&idx, sub, top, 8);
-    CHECKF(n >= 1 && idx.entries.data[top[0]].rva == main_fn, "%s: address text should find sub_<va>", fx->name);
+    Rva sub_fn = RVA_NONE;
+    for (u32 i = 0; i < fx->a.func_count; ++i)
+        if (!fx->a.funcs[i].name && !program_symbol_at(&fx->p, fx->a.funcs[i].start)) {
+            sub_fn = fx->a.funcs[i].start;
+            break;
+        }
+    CHECKF(sub_fn != RVA_NONE, "%s: no unnamed function to test sub_<va>", fx->name);
+    if (sub_fn != RVA_NONE) {
+        snprintf(sub, sizeof(sub), "0x%llX", (unsigned long long)program_va(&fx->p, sub_fn));
+        n = names_match(&idx, sub, top, 8);
+        CHECKF(n >= 1 && idx.entries.data[top[0]].rva == sub_fn, "%s: address text should find sub_<va>", fx->name);
+    }
     names_free(&idx);
 }
 

@@ -327,14 +327,45 @@ const DebugTyped* db_debug_globals(Database* db, u32* count) {
     return s ? s->debug.data.data : nullptr;
 }
 
+static u32 builtin_entry_proto(DbTypes* s, const char* name) {
+    const bool win = s->abi == ABI_WIN64 || s->abi == ABI_WIN32;
+    ParseOptions o = lib_options(s, PARSE_NO_PREDEFINES);
+    if (!strcmp(name, "main") || !strcmp(name, "_main")) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "int %s(int argc, char** argv);", name);
+        return types_parse_decl(&s->table, buf, nullptr, 0, nullptr, 0, &o);
+    }
+    if (!strcmp(name, "wmain") || !strcmp(name, "_wmain")) {
+        char buf[64];
+        snprintf(buf, sizeof(buf), "int %s(int argc, wchar_t** argv);", name);
+        return types_parse_decl(&s->table, buf, nullptr, 0, nullptr, 0, &o);
+    }
+    if (win && (!strcmp(name, "DllMain") || !strcmp(name, "_DllMainCRTStartup") ||
+                !strcmp(name, "DllMainCRTStartup") || !strcmp(name, "DllEntryPoint"))) {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "BOOL __stdcall %s(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved);", name);
+        if (const u32 ty = types_parse_decl(&s->table, buf, nullptr, 0, nullptr, 0, &o)) return ty;
+        snprintf(buf, sizeof(buf), "int __stdcall %s(void* hinstDLL, unsigned long fdwReason, void* lpvReserved);", name);
+        return types_parse_decl(&s->table, buf, nullptr, 0, nullptr, 0, &o);
+    }
+    if (win && !strcmp(name, "dllmain_dispatch")) {
+        if (const u32 ty = types_parse_decl(&s->table, "BOOL __cdecl dllmain_dispatch(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved);",
+                                            nullptr, 0, nullptr, 0, &o))
+            return ty;
+        return types_parse_decl(&s->table, "int __cdecl dllmain_dispatch(void* hinstDLL, unsigned long fdwReason, void* lpvReserved);",
+                                nullptr, 0, nullptr, 0, &o);
+    }
+    return 0;
+}
+
 u32 db_proto_by_name(Database* db, const char* name) {
     DbTypes* s = ready(db);
     if (!s || !name || !name[0]) return 0;
     if (const u32 d = types_find_proto(&s->table, name)) return s->table.decls.data[d].type;
     const TypeTable* lib = nullptr;
     const u32 d = typelibs_find_proto(&s->libs, name, &lib);
-    if (!d || !lib) return 0;
-    return lib_copy(s, (u32)(lib - s->libs.libs), lib->decls.data[d].type);
+    if (d && lib) return lib_copy(s, (u32)(lib - s->libs.libs), lib->decls.data[d].type);
+    return builtin_entry_proto(s, name);
 }
 
 u32 db_proto_of(Database* db, Rva rva) {

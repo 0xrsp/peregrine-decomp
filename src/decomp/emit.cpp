@@ -141,6 +141,7 @@ struct OutState {
     Vec<u32> order;                 // blocks in emission order
     u32 nparams;
     u32 param_var[32];
+    u32 dll_reason_var;             // DllMain / _DllMainCRTStartup fdwReason parameter var id, NONE otherwise
     u32 ntemp, nlocal, nflag;       // temporaries, v<n> and fl<n> names handed out
     Vec<u8> role;                   // per web root: VarRole (local_roles)
     u32 fold;                       // DecompFold bits that are on
@@ -1311,6 +1312,21 @@ static void local_roles(OutState* O) {
     }
 }
 
+static bool is_dll_entry_name(const char* n) {
+    if (!n || !n[0]) return false;
+    return !strcmp(n, "DllMain") || !strcmp(n, "_DllMainCRTStartup") || !strcmp(n, "DllMainCRTStartup") ||
+           !strcmp(n, "DllEntryPoint") || !strcmp(n, "dllmain_dispatch") || !strcmp(n, "__DllMainCRTStartup");
+}
+
+static bool is_dll_entry_func(OutState* O) {
+    const PirFunc* f = O->f;
+    if (f->vm || f->prog->img.format != FMT_PE) return false;
+    const Rva start = f->an->funcs[f->func].start;
+    if (f->prog->img.is_dll && start == f->prog->img.entry) return true;
+    char buf[64];
+    return is_dll_entry_name(decomp_name(O->dc, start, true, buf, sizeof(buf)));
+}
+
 static void assign_vars(OutState* O) {
     PirFunc* f = O->f;
     local_roles(O);
@@ -1318,6 +1334,7 @@ static void assign_vars(OutState* O) {
     O->names.count = 0;
     vnhash_reset(O);
     O->ntemp = 0;
+    O->dll_reason_var = NONE;
     vresize(&O->rootvar, O->nvals, 0xFF);
     vresize(&O->loc_names, f->locs.count, 0);
 
@@ -1428,6 +1445,7 @@ static void assign_vars(OutState* O) {
             O->vars.data[var].isf = 1;
         }
     }
+    O->dll_reason_var = (O->nparams >= 2 && is_dll_entry_func(O)) ? O->param_var[1] : NONE;
     // everything else that is materialized, in block order
     u32 nlocal = 0, nflag = 0;
     // an automatic name: v<n>, or fl<n> by the web's role (local_roles)
@@ -1802,7 +1820,7 @@ static void proto_types(OutState* O) {
             if (lit) set_type_text(O, var, f->vm->isa == ISA_CIL ? "string" : "String", O->vars.data[var].size);
         }
     if (decomp_proto(O->dc, f->an->funcs[f->func].start, &p) && p.nargs != 0xFF)
-        for (u32 i = 0; i < O->nparams && i < 16 && i < p.nargs; ++i)
+        for (u32 i = 0; i < O->nparams && i < 16 && (i < p.nargs || p.arg_type[i][0]); ++i)
             set_type_text(O, O->param_var[i], p.arg_type[i], p.arg_size[i] ? p.arg_size[i] : f->ptr);
     for (u32 li = 0; li < O->live.count; ++li) {
         const u32 oi = O->live.data[li];
@@ -2660,6 +2678,58 @@ static bool charish(OutState* O, u32 v) {
         ++defs;
     }
     return defs > 0;
+}
+
+// Win32 DllMain / _DllMainCRTStartup fdwReason values (winnt.h).
+static const char* dll_reason_name(u64 v) {
+    switch (v) {
+        case 0: return "DLL_PROCESS_DETACH";
+        case 1: return "DLL_PROCESS_ATTACH";
+        case 2: return "DLL_THREAD_ATTACH";
+        case 3: return "DLL_THREAD_DETACH";
+        default: return nullptr;
+    }
+}
+
+// Value carries the DllMain / _DllMainCRTStartup fdwReason parameter (directly, via copy / extension / truncation,
+// or through a local variable whose every definition copies it).
+static bool is_dll_reason(OutState* O, u32 v, u32 depth = 0) {
+    if (O->dll_reason_var == NONE || v == NONE || depth > 4 || !is_ssa(O, v)) return false;
+    PirFunc* f = O->f;
+    if (O->isf.data[v]) return false;
+    const u32 var = var_of(O, v);
+    if (var == O->dll_reason_var) return true;
+    const PirOp* d = pir_def(f, v);
+    if (d && (d->kind == P_COPY || d->kind == P_ZEXT || d->kind == P_SEXT || (d->kind == P_TRUNC && d->aux2 == 0)))
+        return is_dll_reason(O, d->src[0], depth + 1);
+    if (!O->inl.data[v] && var != NONE) {
+        u32 defs = 0;
+        for (u32 m = find(O, v); m != NONE; m = O->next_member.data[m]) {
+            const PirOp* md = pir_def(f, m);
+            if (!md) return false;
+            if (md->kind == P_PHI) continue;
+            if (md->kind != P_COPY && md->kind != P_ZEXT && md->kind != P_SEXT && !(md->kind == P_TRUNC && md->aux2 == 0))
+                return false;
+            if (!is_dll_reason(O, md->src[0], depth + 1)) return false;
+            ++defs;
+        }
+        return defs > 0;
+    }
+    return false;
+}
+
+// Emit DLL_PROCESS_ATTACH .. DLL_THREAD_DETACH for a constant v compared against fdwReason; false prints nothing.
+static bool dll_reason_lit(OutState* O, u32 v) {
+    if (O->dll_reason_var == NONE || !pir_is_int(O->f, v)) return false;
+    const PirVal& x = O->f->vals.data[v];
+    const char* name = dll_reason_name(x.c);
+    if (!name) return false;
+    if (O->dc->opt.const_name && x.var != NONE) {         // the user's equate wins
+        char nb[160];
+        if (O->dc->opt.const_name(O->dc->opt.const_user, x.var, (u8)x.ver, x.c, x.size, nb, sizeof(nb))) return false;
+    }
+    tok(O, DTK_NUMBER, name, x.var);
+    return true;
 }
 
 // ---- element pointers (indexing) ----
@@ -4290,12 +4360,16 @@ static void op_expr_impl(OutState* O, u32 oi, int ctx) {
             tok(O, DTK_TYPE, byte_type_for(O->f));
             tok(O, DTK_PUNCT, " *)");
         }
-        if (!float_bits_operand(O, op, a, want_of(O, op.kind, true))) ex(O, a, prec, want_of(O, op.kind, true));
+        const bool lhs_reason = (op.kind == P_EQ || op.kind == P_NE) && pir_is_int(f, a) && is_dll_reason(O, b);
+        if (!(lhs_reason && dll_reason_lit(O, a)) && !float_bits_operand(O, op, a, want_of(O, op.kind, true)))
+            ex(O, a, prec, want_of(O, op.kind, true));
         sp(O);
         tok(O, DTK_PUNCT, o);
         sp(O);
         // a character compared with a constant: 'c'
         if (pir_is_compare(op.kind) && pir_is_int(f, b) && charish(O, a) && char_lit(O, b)) { close(O, p); return; }
+        // DllMain / _DllMainCRTStartup reason compared with 0..3: DLL_PROCESS_DETACH .. DLL_THREAD_DETACH
+        if ((op.kind == P_EQ || op.kind == P_NE) && pir_is_int(f, b) && is_dll_reason(O, a) && dll_reason_lit(O, b)) { close(O, p); return; }
         if (!float_bits_operand(O, op, b, want_right(O, op, a, b))) ex(O, b, prec - 1, want_right(O, op, a, b));
         close(O, p);
         return;
@@ -5161,6 +5235,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     dflt_case = dflt != next || (!hoisted && has_copies(O, b, dflt));     // leaving: no `default:`
                 }
                 if (dflt != NONE && has_copies(O, b, dflt)) dflt_case = true;
+                const bool dll_reason = is_dll_reason(O, ind_rec->index);
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
                     if (tb == dflt && tb != NONE) continue;
@@ -5171,7 +5246,13 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     for (u32 j = i; j < tgt.count; ++j) {
                         if (j != i && (tb == NONE || tgt.data[j] != tb)) continue;
                         cn = nbegin(O, CS_CASE);
-                        run_of(O, cn, 0, [&] { tok(O, DTK_KEYWORD, "case"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", j); tok(O, DTK_PUNCT, ":"); });
+                        const char* rn = dll_reason ? dll_reason_name(j) : nullptr;
+                        run_of(O, cn, 0, [&] {
+                            tok(O, DTK_KEYWORD, "case"); sp(O);
+                            if (rn) tok(O, DTK_NUMBER, rn);
+                            else tokf(O, DTK_NUMBER, NONE, "%u", j);
+                            tok(O, DTK_PUNCT, ":");
+                        });
                         nend(O, cn);
                         if (tb == NONE) break;
                     }
@@ -5711,7 +5792,7 @@ static void cond_tok(OutState* O, u32 term, bool negate) {
         if (truth) { ex(O, x, PR_ASSIGN); return; }
         ex(O, x, PR_EQ);
         sp(O); tok(O, DTK_PUNCT, "!="); sp(O);
-        tok(O, DTK_NUMBER, "0");
+        tok(O, DTK_NUMBER, is_dll_reason(O, x) ? "DLL_PROCESS_DETACH" : "0");
         return;
     }
     if (negate) {
@@ -6813,10 +6894,17 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
             run_of(O, last, 0, [&] { default_tok(O, cases.data, cases.count, dflt); });
             nend(O, last);
         }
+        const bool dll_reason = is_dll_reason(O, rec->index);
         for (u32 c = 0; c < cases.count && head != dflt; ++c) {
             if (cases.data[c] != head) continue;
             last = nbegin(O, CS_CASE);
-            run_of(O, last, 0, [&] { tok(O, DTK_KEYWORD, "case"); sp(O); tokf(O, DTK_NUMBER, NONE, "%u", c); tok(O, DTK_PUNCT, ":"); });
+            const char* rn = dll_reason ? dll_reason_name(c) : nullptr;
+            run_of(O, last, 0, [&] {
+                tok(O, DTK_KEYWORD, "case"); sp(O);
+                if (rn) tok(O, DTK_NUMBER, rn);
+                else tokf(O, DTK_NUMBER, NONE, "%u", c);
+                tok(O, DTK_PUNCT, ":");
+            });
             nend(O, last);
         }
         if (last == NONE) {
@@ -6903,7 +6991,16 @@ static bool tree_region_ok(OutState* O, u32 lo, u32 hi, u32 tlo, u32 thi, u32 ex
     return true;
 }
 
-static void case_tok(OutState* O, i64 v, bool chr) {
+static void case_tok(OutState* O, i64 v, bool chr, bool dll_reason = false) {
+    if (dll_reason && v >= 0) {
+        if (const char* rn = dll_reason_name((u64)v)) {
+            tok(O, DTK_KEYWORD, "case");
+            sp(O);
+            tok(O, DTK_NUMBER, rn);
+            tok(O, DTK_PUNCT, ":");
+            return;
+        }
+    }
     char buf[40];
     if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
         if (v == '\'' || v == '\\') sfmt(buf, sizeof(buf), "'\\%c'", (char)v);
@@ -7086,6 +7183,7 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     const u32 exit = end < hi ? O->order.data[end] : follow;
     const u32 dflt = tr.dflt;
     const bool chr = charish(O, tr.test[0].x);
+    const bool dll_reason = is_dll_reason(O, tr.test[0].x);
     CTree* T = &O->T;
     const u32 sw = nbegin(O, CS_SWITCH);
     addr_prefix(O, term_of(O, root), sw);
@@ -7097,7 +7195,7 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
         for (u32 k = 0; k < tr.value.count; ++k) {
             if (tr.leaf.data[k] != head || head == dflt) continue;
             last = nbegin(O, CS_CASE);
-            run_of(O, last, 0, [&] { case_tok(O, tr.value.data[k], chr); });
+            run_of(O, last, 0, [&] { case_tok(O, tr.value.data[k], chr, dll_reason); });
             nend(O, last);
         }
         if (head == dflt) {

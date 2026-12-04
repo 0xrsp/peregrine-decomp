@@ -292,9 +292,10 @@ bool an_rtti_vcall_resolve(const Analysis* a, const char* class_or_type, u32 vta
 // Parses user input: hex VA (0x optional), sub_/loc_/data_<va>, or a symbol / function name. RVA_NONE if unknown.
 Rva an_resolve(const Analysis* a, const char* text);
 // The program's own entry function behind the runtime startup code (entry_main.cpp): main / wmain / WinMain /
-// wWinMain, from how the startup code calls it (MSVC / MinGW CRT, glibc __libc_start_main). The analysis names it
-// when nothing else did (no symbol, PDB, signature or other function of that name).
-enum EntryMainKind : u8 { EM_NONE, EM_MAIN, EM_WMAIN, EM_WINMAIN, EM_WWINMAIN };
+// wWinMain / DllMain, from how the startup code calls it (MSVC / MinGW CRT, glibc __libc_start_main). The analysis
+// names it (and _DllMainCRTStartup on PE DLLs) when nothing else did (no symbol, PDB, signature or other function of
+// that name).
+enum EntryMainKind : u8 { EM_NONE, EM_MAIN, EM_WMAIN, EM_WINMAIN, EM_WWINMAIN, EM_DLLMAIN };
 struct EntryMain {
     Rva rva;                          // the function
     Rva call;                         // the startup code's call to it (ELF: the __libc_start_main call)

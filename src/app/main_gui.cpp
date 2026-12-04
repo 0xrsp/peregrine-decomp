@@ -283,6 +283,31 @@ static bool is_user_input(UINT msg) {
            msg == WM_NCMOUSEMOVE || msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_INPUTLANGCHANGE;
 }
 
+// ImGui_ImplWin32_ProcessKeyEventsWorkarounds() only reconciles Left/Right Shift and Win (and doesn't clear
+// ImGuiMod_*). Release any modifier ImGui still considers down when Win32 reports it physically up, so a
+// missed WM_KEYUP (global hotkeys, overlays, modal loops) can't leave Ctrl/Shift stuck and disable wheeling.
+static void sync_modifier_keys() {
+    if (s_scripted) return;
+    ImGuiIO& io = ImGui::GetIO();
+    auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+    const bool lctrl = down(VK_LCONTROL), rctrl = down(VK_RCONTROL), ctrl = lctrl || rctrl || down(VK_CONTROL);
+    const bool lshift = down(VK_LSHIFT), rshift = down(VK_RSHIFT), shift = lshift || rshift || down(VK_SHIFT);
+    const bool lalt = down(VK_LMENU), ralt = down(VK_RMENU), alt = lalt || ralt || down(VK_MENU);
+    const bool lwin = down(VK_LWIN), rwin = down(VK_RWIN), super = lwin || rwin;
+    if (ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && !lctrl) io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+    if (ImGui::IsKeyDown(ImGuiKey_RightCtrl) && !rctrl) io.AddKeyEvent(ImGuiKey_RightCtrl, false);
+    if (ImGui::IsKeyDown(ImGuiKey_LeftShift) && !lshift) io.AddKeyEvent(ImGuiKey_LeftShift, false);
+    if (ImGui::IsKeyDown(ImGuiKey_RightShift) && !rshift) io.AddKeyEvent(ImGuiKey_RightShift, false);
+    if (ImGui::IsKeyDown(ImGuiKey_LeftAlt) && !lalt) io.AddKeyEvent(ImGuiKey_LeftAlt, false);
+    if (ImGui::IsKeyDown(ImGuiKey_RightAlt) && !ralt) io.AddKeyEvent(ImGuiKey_RightAlt, false);
+    if (ImGui::IsKeyDown(ImGuiKey_LeftSuper) && !lwin) io.AddKeyEvent(ImGuiKey_LeftSuper, false);
+    if (ImGui::IsKeyDown(ImGuiKey_RightSuper) && !rwin) io.AddKeyEvent(ImGuiKey_RightSuper, false);
+    if (io.KeyCtrl && !ctrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    if (io.KeyShift && !shift) io.AddKeyEvent(ImGuiMod_Shift, false);
+    if (io.KeyAlt && !alt) io.AddKeyEvent(ImGuiMod_Alt, false);
+    if (io.KeySuper && !super) io.AddKeyEvent(ImGuiMod_Super, false);
+}
+
 static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (s_scripted && is_user_input(msg)) return DefWindowProcW(hwnd, msg, wp, lp);
     // Ctrl+Wheel zooms instead of scrolling (handled before ImGui sees the wheel).
@@ -290,8 +315,32 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         views_zoom(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1);
         return 0;
     }
+    if (msg == WM_KILLFOCUS && ImGui::GetCurrentContext()) {
+        // Clear held keys/buttons right away instead of relying on io.AppFocusLost: modal OS dialogs (such as
+        // File > Open from Ctrl+O) and brief focus bounces queue WM_KILLFOCUS + WM_SETFOCUS before the next
+        // NewFrame(), so ImGui's multi-viewport focus coalescing overwrites AppFocusLost back to false and leaves
+        // keys like Ctrl stuck down (blocking all mouse-wheel scrolling until a standalone WM_KILLFOCUS clears them).
+        ImGuiIO& io = ImGui::GetIO();
+        io.ClearEventsQueue();
+        io.ClearInputKeys();
+        io.ClearInputMouse();
+    }
+    if ((msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) && ImGui::GetCurrentContext()) {
+        POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
+        ScreenToClient(hwnd, &pt);
+        ImGui::GetIO().AddMousePosEvent((f32)pt.x, (f32)pt.y);
+    }
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return true;
     switch (msg) {
+        case WM_SETFOCUS:
+            if (ImGui::GetCurrentContext()) {
+                POINT pt;
+                if (GetCursorPos(&pt) && WindowFromPoint(pt) == hwnd) {
+                    ScreenToClient(hwnd, &pt);
+                    ImGui::GetIO().AddMousePosEvent((f32)pt.x, (f32)pt.y);
+                }
+            }
+            break;
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED) { s_gfx.resize_w = LOWORD(lp); s_gfx.resize_h = HIWORD(lp); }
             return 0;
@@ -508,6 +557,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (views_take_title_dirty()) set_title();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        sync_modifier_keys();
         ImGui::NewFrame();
         views_draw(&quit);
         ImGui::Render();

@@ -169,8 +169,8 @@ void decomp_join(const DecompOut* o, Vec<char>* text) {
 // ---- options ----
 
 static const char* const FOLD_NAMES[] = { "temps", "const", "compound", "for", "ternary", "elseif", "guard", "dead",
-                                          "index", "char", "goto", "bool", "names" };
-static_assert(ARRAY_COUNT(FOLD_NAMES) == 13 && DFO_ALL == (1u << 13) - 1, "one name per DecompFold bit");
+                                          "index", "char", "goto", "bool", "names", "runtime" };
+static_assert(ARRAY_COUNT(FOLD_NAMES) == 14 && DFO_ALL == (1u << 14) - 1, "one name per DecompFold bit");
 
 const char* decomp_fold_name(u32 bit) {
     for (u32 i = 0; i < ARRAY_COUNT(FOLD_NAMES); ++i)
@@ -225,11 +225,280 @@ void decomp_il_text(const PirFunc* f, Vec<char>* dst) {
     *dst = t.buf;
 }
 
+namespace {
+// Lightweight pre-lift scan over FuncCode to pre-seed f->escapes and f->esc_objs before pass 0 of pir_lift,
+// eliminating most relifts on stack-escaped functions while keeping pir_find_escapes() as the safety net.
+void pre_scan_escapes(Decompiler* d, PirFunc* f, u32 func) {
+    if (!arch_is_x86(d->an->prog->img.arch)) return;
+    const u64 mark = d->arena.used;
+    FuncCode c;
+    if (!code_load(d, func, &c)) {
+        d->arena.used = mark;
+        return;
+    }
+    const Analysis* a = d->an;
+    const CallConvDesc* cc = abi_cc(d->cc);
+    const u8 ptr = (u8)image_ptr_size(&a->prog->img);
+    static const u8 fast[2] = { AR_CX, AR_DX };
+    const u8* iregs = cc->int_arg_count ? cc->int_args : fast;
+    const u32 niregs = cc->int_arg_count ? cc->int_arg_count : 2u;
+
+    auto add_esc = [&](i64 off) {
+        if (off <= -0x1000000 || off >= 0x1000000 || sp_zone_of(off)) return;
+        const i32 o32 = (i32)off;
+        for (u32 e = 0; e < f->escapes.count; ++e)
+            if (f->escapes.data[e] == o32) return;
+        vec_push(&f->escapes, o32);
+    };
+    auto add_esc_obj = [&](i64 off, u32 obj_sz) {
+        if (!obj_sz || off <= -0x1000000 || off >= 0x1000000 || sp_zone_of(off)) return;
+        if (off >= 0 && off < (i64)ptr) return;
+        u32 sz = obj_sz;
+        if (off < 0) {
+            if ((i64)sz > -off) sz = (u32)(-off);
+        } else if (off + (i64)sz > 0x1000000) {
+            sz = (u32)(0x1000000 - off);
+        }
+        if (!sz) return;
+        const i32 o32 = (i32)off;
+        for (u32 e = 0; e < f->esc_objs.count; ++e) {
+            PirEscObj& cur = f->esc_objs.data[e];
+            if (cur.off <= o32 && (i64)o32 + (i64)sz <= (i64)cur.off + (i64)cur.size) return;
+            if (cur.off == o32) {
+                if (sz > cur.size) cur.size = sz;
+                return;
+            }
+        }
+        vec_push(&f->esc_objs, PirEscObj{ o32, sz });
+    };
+
+    for (u32 b = 0; b < c.nblocks; ++b) {
+        Track t = c.entry[b];
+        if (!t.valid) continue;
+        bool has_addr[16] = {};
+        i64 addr_off[16] = {};
+        for (u32 g = 0; g < 16; ++g) {
+            if (g != AR_SP && g != AR_BP && t.r[g].kind == AV_SP && !sp_zone_of(t.r[g].v)) {
+                has_addr[g] = true;
+                addr_off[g] = t.r[g].v;
+            }
+        }
+        const u32 end = c.blk_insn[b + 1];
+        for (u32 i = c.blk_insn[b]; i < end; ++i) {
+            const DInsn& in = c.insns[i];
+            const DInsn* next = i + 1 < end ? &c.insns[i + 1] : nullptr;
+            if (!in.ok) {
+                memset(has_addr, 0, sizeof(has_addr));
+                continue;
+            }
+            const ZydisInstructionCategory cat = in.in.meta.category;
+            // 1. Indexed stack memory operands (`[rsp + rcx*4 + disp]`).
+            for (u32 k = 0; k < in.in.operand_count; ++k) {
+                const XOp& o = in.op[k];
+                if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type == ZYDIS_MEMOP_TYPE_AGEN ||
+                    o.mem.type == ZYDIS_MEMOP_TYPE_MIB)
+                    continue;
+                if (o.mem.segment == ZYDIS_REGISTER_FS || o.mem.segment == ZYDIS_REGISTER_GS) continue;
+                if (o.mem.index == ZYDIS_REGISTER_NONE) continue;
+                u32 bsz = 0, boff = 0, isz = 0, ioff = 0;
+                const int gb = gpr_of(o.mem.base, &bsz, &boff);
+                const int gi = gpr_of(o.mem.index, &isz, &ioff);
+                if (gb >= 0 && t.r[gb].kind == AV_SP && (gb == AR_SP || !sp_zone_of(t.r[gb].v)) &&
+                    !(gi >= 0 && t.r[gi].kind == AV_CONST)) {
+                    add_esc(t.r[gb].v + o.mem.disp.value);
+                }
+            }
+            // 2. String operations using stack pointers in rdi/rsi.
+            if (cat == ZYDIS_CATEGORY_STRINGOP) {
+                if (has_addr[AR_DI]) add_esc(addr_off[AR_DI]);
+                if (has_addr[AR_SI]) add_esc(addr_off[AR_SI]);
+            }
+            // 3. Calls and tail jumps passing stack addresses in ABI argument registers.
+            if (cat == ZYDIS_CATEGORY_CALL || cat == ZYDIS_CATEGORY_UNCOND_BR || cat == ZYDIS_CATEGORY_COND_BR) {
+                u32 fn;
+                const Import* imp;
+                const u8 kind = callee_of(d, &in, &fn, &imp);
+                const FuncSummary* sum = nullptr;
+                if (cat == ZYDIS_CATEGORY_CALL || (kind == CALLEE_FUNC && fn != func) || kind == CALLEE_IMPORT) {
+                    if (kind != CALLEE_GUARD_CHECK && kind != CALLEE_CHKSTK && kind != CALLEE_COOKIE) {
+                        bool any_arg = false;
+                        for (u32 k = 0; k < niregs; ++k)
+                            if (has_addr[iregs[k]]) { any_arg = true; break; }
+                        if (any_arg) {
+                            const Rva target = kind == CALLEE_FUNC ? a->funcs[fn].start
+                                             : (kind == CALLEE_IMPORT && imp) ? imp->iat
+                                                                              : RVA_NONE;
+                            const DecompProto* proto = target != RVA_NONE ? decomp_proto_ref(d, target) : nullptr;
+                            if (kind == CALLEE_FUNC && fn != func) {
+                                sum = decomp_summary(d, fn);
+                                if (sum && sum->state != 2) sum = nullptr;
+                            }
+                            if (proto && proto->nargs != 0xFF && !proto->variadic) {
+                                const CallConvDesc* ccc = proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : cc;
+                                const u8* pregs = ccc->int_arg_count ? ccc->int_args : fast;
+                                const u32 npregs = ccc->int_arg_count ? ccc->int_arg_count : 2u;
+                                u32 regi = 0, flti = 0;
+                                for (u32 arg = 0; arg < proto->nargs && arg < 16; ++arg) {
+                                    const bool fl = proto->arg_kind[arg] == ARGK_FLOAT;
+                                    const u32 pos = ccc->positional ? arg : (fl ? flti : regi);
+                                    if (fl && pos < ccc->float_arg_count) {
+                                        ++flti;
+                                    } else if (!fl && pos < npregs) {
+                                        const u8 reg = pregs[pos];
+                                        if (has_addr[reg]) {
+                                            add_esc(addr_off[reg]);
+                                            if (sum && pos < 6 && pos < niregs && pregs[pos] == iregs[pos] && sum->arg_extent[pos])
+                                                add_esc_obj(addr_off[reg], sum->arg_extent[pos]);
+                                        }
+                                        ++regi;
+                                    }
+                                }
+                            } else if (sum) {
+                                const u32 sum_nr = cc->positional && sum->stack_args ? niregs
+                                                 : (sum->int_args < niregs ? sum->int_args : niregs);
+                                for (u32 k = 0; k < sum_nr && k < 6; ++k) {
+                                    if (cc->positional && ((sum->float_mask >> k) & 1)) continue;
+                                    if (!sum->variadic && sum->int_mask && !((sum->int_mask >> k) & 1)) continue;
+                                    const u8 reg = iregs[k];
+                                    if (has_addr[reg]) {
+                                        add_esc(addr_off[reg]);
+                                        if (sum->arg_extent[k]) add_esc_obj(addr_off[reg], sum->arg_extent[k]);
+                                    }
+                                }
+                            } else {
+                                for (u32 k = 0; k < niregs; ++k)
+                                    if (has_addr[iregs[k]]) add_esc(addr_off[iregs[k]]);
+                            }
+                        }
+                    }
+                }
+                if (cat == ZYDIS_CATEGORY_CALL) {
+                    const u64 clob = (kind == CALLEE_GUARD_CHECK) ? 0ull
+                                   : (sum ? (sum->written & cc->volatile_mask) : cc->volatile_mask);
+                    for (u32 g = 0; g < 16; ++g)
+                        if ((clob >> g) & 1) has_addr[g] = false;
+                    track_step(d, &c, &t, &in, next);
+                    continue;
+                }
+            }
+            // 4. Storing or pushing a stack address to memory / outgoing stack argument.
+            if (in.in.mnemonic == ZYDIS_MNEMONIC_PUSH && in.in.operand_count_visible >= 1 &&
+                in.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                u32 ssz = 0, soff = 0;
+                const int gs = gpr_of(in.op[0].reg.value, &ssz, &soff);
+                if (gs >= 0 && gs != AR_BP && has_addr[gs]) add_esc(addr_off[gs]);
+            } else if (in.in.operand_count_visible >= 2 && in.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                       in.op[0].mem.type != ZYDIS_MEMOP_TYPE_AGEN && in.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                u32 ssz = 0, soff = 0;
+                const int gs = gpr_of(in.op[1].reg.value, &ssz, &soff);
+                if (gs >= 0 && !soff && ssz == ptr && has_addr[gs]) add_esc(addr_off[gs]);
+            }
+            // 5. Non-pointer-tracking value uses (cmp / sub / cmov / xchg / non-imm add).
+            const bool is_imm_addsub = (in.in.mnemonic == ZYDIS_MNEMONIC_ADD || in.in.mnemonic == ZYDIS_MNEMONIC_SUB) &&
+                                       in.in.operand_count_visible >= 2 && in.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE;
+            if (in.in.mnemonic != ZYDIS_MNEMONIC_MOV && in.in.mnemonic != ZYDIS_MNEMONIC_LEA &&
+                in.in.mnemonic != ZYDIS_MNEMONIC_PUSH && !is_imm_addsub) {
+                for (u32 k = 0; k < in.in.operand_count; ++k) {
+                    const XOp& o = in.op[k];
+                    if (o.type != ZYDIS_OPERAND_TYPE_REGISTER || !(o.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) continue;
+                    u32 ssz = 0, soff = 0;
+                    const int gs = gpr_of(o.reg.value, &ssz, &soff);
+                    if (gs >= 0 && gs != AR_SP && gs != AR_BP && !soff && ssz == ptr && has_addr[gs])
+                        add_esc(addr_off[gs]);
+                }
+            }
+            // 6. Track stack addresses through LEA / MOV / ADD imm / SUB imm.
+            bool handled = false;
+            if (in.in.operand_count_visible >= 2 && in.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                u32 dsz = 0, doff = 0;
+                const int gd = gpr_of(in.op[0].reg.value, &dsz, &doff);
+                if (gd >= 0 && gd != AR_SP && gd != AR_BP && !doff && dsz == ptr) {
+                    if (in.in.mnemonic == ZYDIS_MNEMONIC_LEA && in.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                        u32 bsz = 0, boff = 0, isz = 0, ioff = 0;
+                        const int gb = gpr_of(in.op[1].mem.base, &bsz, &boff);
+                        const int gi = in.op[1].mem.index != ZYDIS_REGISTER_NONE ? gpr_of(in.op[1].mem.index, &isz, &ioff) : -1;
+                        if (in.op[1].mem.index == ZYDIS_REGISTER_NONE) {
+                            if (gb >= 0 && t.r[gb].kind == AV_SP) {
+                                const i64 off = t.r[gb].v + in.op[1].mem.disp.value;
+                                has_addr[gd] = !sp_zone_of(off);
+                                addr_off[gd] = off;
+                            } else if (gb >= 0 && has_addr[gb]) {
+                                const i64 off = addr_off[gb] + in.op[1].mem.disp.value;
+                                has_addr[gd] = !sp_zone_of(off);
+                                addr_off[gd] = off;
+                            } else {
+                                has_addr[gd] = false;
+                            }
+                        } else if (gb >= 0 && t.r[gb].kind == AV_SP) {
+                            if (gi >= 0 && t.r[gi].kind == AV_CONST) {
+                                const i64 off = t.r[gb].v + in.op[1].mem.disp.value + t.r[gi].v * in.op[1].mem.scale;
+                                has_addr[gd] = !sp_zone_of(off);
+                                addr_off[gd] = off;
+                            } else {
+                                add_esc(t.r[gb].v + in.op[1].mem.disp.value);
+                                has_addr[gd] = false;
+                            }
+                        } else {
+                            has_addr[gd] = false;
+                        }
+                        handled = true;
+                    } else if (in.in.mnemonic == ZYDIS_MNEMONIC_MOV && in.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                        u32 ssz = 0, soff = 0;
+                        const int gs = gpr_of(in.op[1].reg.value, &ssz, &soff);
+                        if (gs >= 0 && !soff && ssz == ptr) {
+                            if (gs == AR_SP && t.r[AR_SP].kind == AV_SP && !sp_zone_of(t.r[AR_SP].v)) {
+                                has_addr[gd] = true;
+                                addr_off[gd] = t.r[AR_SP].v;
+                            } else if (has_addr[gs]) {
+                                has_addr[gd] = true;
+                                addr_off[gd] = addr_off[gs];
+                            } else {
+                                has_addr[gd] = false;
+                            }
+                            handled = true;
+                        }
+                    } else if (is_imm_addsub) {
+                        if (has_addr[gd]) {
+                            const i64 iv = in.op[1].imm.is_signed ? in.op[1].imm.value.s : (i64)in.op[1].imm.value.u;
+                            const i64 noff = in.in.mnemonic == ZYDIS_MNEMONIC_ADD ? addr_off[gd] + iv : addr_off[gd] - iv;
+                            if (noff > -0x1000000 && noff < 0x1000000 && !sp_zone_of(noff)) addr_off[gd] = noff;
+                            else has_addr[gd] = false;
+                        }
+                        handled = true;
+                    }
+                }
+            }
+            if (!handled) {
+                for (u32 m = (u32)(in.wr & 0xFFFFu); m; m &= m - 1) has_addr[__builtin_ctz(m)] = false;
+            }
+            track_step(d, &c, &t, &in, next);
+        }
+        // Cross-block escape: stack address live into a successor that does not track it as AV_SP (e.g. loop pointer).
+        const Block& blk = a->blocks[c.first_block + b];
+        for (u32 g = 0; g < 16; ++g) {
+            if (!has_addr[g] || g == AR_SP || g == AR_BP) continue;
+            for (u32 e = 0; e < blk.edge_count; ++e) {
+                const u32 to = a->edges[blk.first_edge + e].to - c.first_block;
+                if (to >= c.nblocks || !c.entry[to].valid || c.entry[to].r[g].kind == AV_SP) continue;
+                bool used = false;
+                for (u32 j = c.blk_insn[to]; j < c.blk_insn[to + 1]; ++j) {
+                    if ((c.insns[j].use >> g) & 1) { used = true; break; }
+                    if ((c.insns[j].def >> g) & 1) break;
+                }
+                if (used) { add_esc(addr_off[g]); break; }
+            }
+        }
+    }
+    code_release(d, &c);
+    d->arena.used = mark;
+}
+}  // namespace
+
 bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     decomp_out_reset(out);
     const Analysis* a = d->an;
     if (func >= a->func_count) return false;
-    if (!isa_is_x86(a->funcs[func].isa)) {                  // MANAGED.md §2.8 (vl_decomp.cpp)
+    if (!isa_is_native(a->funcs[func].isa)) {               // MANAGED.md §2.8 (vl_decomp.cpp)
         if (d->tr && d->tr_mode == DTM_RECORD) d->tr->bad = true;       // not traced
         return decomp_function_vm(d, func, flags, out);
     }
@@ -245,29 +514,39 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     if (!d->tr || !dc_trace_pir_load(d, f)) {
         f->escapes.count = 0;
         f->esc_objs.count = 0;
+        pre_scan_escapes(d, f, func);
         for (u32 relift = 0;; ++relift) {
             f64 t = want_stats ? timer_now() : 0.0;
             if (!pir_lift(f, d, func)) return false;
             if (want_stats) t_lift += timer_now() - t;
             if (flags & DF_IL_LIFTED) decomp_il_text(f, &out->il[0]);
             if (want_stats) t = timer_now();
+            if (!f->vm) pir_split_irreducible(f);
             pir_build_ssa(f);
             if (want_stats) { t_ssa += timer_now() - t; t = timer_now(); }
             pir_optimize(f);
             if (pir_prune_calls(f)) pir_optimize(f);
             if (!d->opt.no_idioms && pir_idioms(f)) pir_optimize(f);
+            if (!f->vm && pir_prop_conds(f)) pir_optimize(f);
             if (want_stats) t_opt += timer_now() - t;
             out->stats.relifts = relift;
             if (relift < 2 && pir_find_escapes(f)) continue;
             break;
         }
         const f64 t = want_stats ? timer_now() : 0.0;
-        const DecompProto* proto = decomp_proto_ref(d, a->funcs[func].start);
-        bool ret_chg = proto ? pir_fix_returns(f, proto->ret, proto->ret_size) : pir_fix_returns(f, RET_UNKNOWN, 0);
+        const DecompProto* proto = (flags & DF_FORCE_VOID) ? nullptr : decomp_proto_ref(d, a->funcs[func].start);
+        bool ret_chg = (flags & DF_FORCE_VOID) ? pir_fix_returns(f, RET_VOID, 0)
+                     : proto                   ? pir_fix_returns(f, proto->ret, proto->ret_size)
+                                               : pir_fix_returns(f, RET_UNKNOWN, 0);
+        if (ret_chg) {
+            pir_opt_reset(f);
+            pir_dce(f);
+        }
         ret_chg |= pir_join_call_outputs(f);
         if (ret_chg || f->ret_kind) pir_optimize(f);
         const u32 fold = DFO_ALL & ~d->opt.fold_off;
         if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f, false);
+        if ((fold & DFO_GOTO) && !f->vm && pir_thread_jumps(f)) pir_optimize(f, false);
         pir_vsa(f);
         if (want_stats) t_opt += timer_now() - t;
         if (d->tr) dc_trace_pir_save(d, f, flags);
@@ -283,9 +562,15 @@ bool decomp_function(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
         for (u32 k = 0; k < r.count; ++k) vec_push(&out->targets, f->ind_targets.data[r.first + k]);
     }
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
+    DcCalleeSpec* cspec = nullptr;
+    if (!d->root && !d->tr && !d->spec && d->opt.types && d->opt.threads > 1 &&
+        (!(flags & DF_NO_C) || (flags & DF_IL_FINAL)) && isa_is_native(a->funcs[func].isa)) {
+        cspec = decomp_speculate_callees(d, func);
+    }
     const f64 t = want_stats ? timer_now() : 0.0;
     if (flags & DF_IL_FINAL) emit_function(d, out, true, &out->il[2]);
     if (!(flags & DF_NO_C)) emit_function(d, out, false, nullptr, (flags & DF_TYPES_ONLY) != 0);
+    if (cspec) decomp_speculate_callees_end(d, cspec);
     if (want_stats) {
         const f64 t_emit = timer_now() - t;
         out->stats.ms_lift = t_lift * 1000.0;

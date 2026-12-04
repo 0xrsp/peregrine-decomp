@@ -20,9 +20,10 @@
 namespace {
 
 constexpr u32 MAX_ITEMS = 1u << 24;             // per vector (also bounded by the section's bytes)
-constexpr u64 MEM_MAP_CAP = 256 * MiB;          // linear memory mapped at most
+constexpr u64 MEM_MAP_CAP = 256 * MiB;          // linear memory mapped at most (total across all memories)
 constexpr u64 MEM_EXTRA = 1 * MiB;              // mapped past the last data segment (bss / stack), within the initial size
 constexpr u32 MAX_STRINGS = 1u << 20;
+constexpr u32 TABLE_MAP_CAP = 65536;            // dense materialized element-segment slots cap
 
 const char* const SEC_NAMES[WSEC_COUNT] = { "custom", "type", "import", "function", "table", "memory", "global", "export",
                                             "start", "element", "code", "data", "datacount", "tag" };
@@ -115,12 +116,15 @@ bool read_limits(VmReader* r, WasmLimits* out) {
 
 // Constant expression (offsets, global inits, element items): evaluated when it is made of constants, extended-const
 // arithmetic and global.get of constant globals. Reads up to and including the `end`.
-bool read_const(Ld* l, VmReader* r, ConstVal* out) {
+bool read_const(Ld* l, VmReader* r, ConstVal* out, bool allow_glob_addend = false) {
     *out = {};
     u64 st[8];
+    u8 is_glob[8] = {};
     u32 sp = 0, ops = 0;
     bool constant = true, v128 = false;
     u8 kind = WINIT_NONE;
+    bool glob_plus_const = false;
+    u64 glob_idx = 0, glob_addend = 0;
     for (u32 guard = 0; guard < 4096; ++guard) {
         WasmOp op;
         if (!vr_has(r, 1)) return vr_fail(r);
@@ -129,18 +133,19 @@ bool read_const(Ld* l, VmReader* r, ConstVal* out) {
         if (op.op == 0x0B) {
             if (constant && sp == 1 && kind == WINIT_CONST) { out->kind = WINIT_CONST; if (!v128) out->v = st[0]; }
             else if (ops == 1 && (kind == WINIT_GLOBAL || kind == WINIT_REF_NULL || kind == WINIT_REF_FUNC)) out->kind = kind;
+            else if (allow_glob_addend && glob_plus_const && sp == 1) { out->kind = WINIT_GLOBAL; out->v = glob_idx; out->hi = glob_addend; }
             else out->kind = ops ? (u8)WINIT_EXPR : (u8)WINIT_NONE;
             return true;
         }
         ++ops;
         switch (op.op) {
             case 0x41: case 0x42: case 0x43: case 0x44:
-                if (sp < 8) st[sp++] = op.op == 0x41 ? (u64)(u32)op.a : op.a;
+                if (sp < 8) { is_glob[sp] = 0; st[sp++] = op.op == 0x41 ? (u64)(u32)op.a : op.a; }
                 else constant = false;
                 if (kind == WINIT_NONE) kind = WINIT_CONST;
                 break;
             case WOP_FD + 12:                           // v128.const
-                if (sp < 8) st[sp++] = 0;
+                if (sp < 8) { is_glob[sp] = 0; st[sp++] = 0; }
                 if (op.vec_off + 16 <= op.len) {
                     memcpy(&out->v, r->p + r->pos - op.len + op.vec_off, 8);
                     memcpy(&out->hi, r->p + r->pos - op.len + op.vec_off + 8, 8);
@@ -149,8 +154,21 @@ bool read_const(Ld* l, VmReader* r, ConstVal* out) {
                 v128 = true;                            // value kept in out->v / hi, not on the stack
                 break;
             case 0x6A: case 0x6B: case 0x6C: case 0x7C: case 0x7D: case 0x7E: {
-                if (sp < 2) { constant = false; break; }
-                const u64 b = st[--sp], a = st[sp - 1];
+                if (sp < 2) { constant = false; glob_plus_const = false; break; }
+                const u8 gb = is_glob[--sp], ga = is_glob[sp - 1];
+                const u64 b = st[sp], a = st[sp - 1];
+                if ((ga ^ gb) && (op.op == 0x6A || op.op == 0x7C)) {
+                    // (global.get g) + const (dynamic PIC __memory_base + offset)
+                    glob_idx = ga ? a : b;
+                    glob_addend = ga ? b : a;
+                    if (op.op == 0x6A) glob_addend = (u32)glob_addend;
+                    glob_plus_const = true;
+                    is_glob[sp - 1] = 1;
+                    st[sp - 1] = glob_idx;
+                    constant = false;
+                    break;
+                }
+                if (ga || gb) { constant = false; glob_plus_const = false; break; }
                 u64 v = op.op == 0x6A || op.op == 0x7C ? a + b : op.op == 0x6B || op.op == 0x7D ? a - b : a * b;
                 if (op.op <= 0x6C) v = (u32)v;
                 st[sp - 1] = v;
@@ -160,17 +178,18 @@ bool read_const(Ld* l, VmReader* r, ConstVal* out) {
                 const u64 g = op.a;
                 if (g < l->globals.count && l->globals.data[g].ref == VM_NONE && l->globals.data[g].init_kind == WINIT_CONST &&
                     !l->globals.data[g].mut) {
-                    if (sp < 8) st[sp++] = l->globals.data[g].init;
+                    if (sp < 8) { is_glob[sp] = 0; st[sp++] = l->globals.data[g].init; }
                     if (kind == WINIT_NONE) kind = WINIT_CONST;
                 } else {
                     constant = false;
+                    if (sp < 8) { is_glob[sp] = 1; st[sp++] = g; }
                     if (kind == WINIT_NONE) { kind = WINIT_GLOBAL; out->v = g; }
                 }
                 break;
             }
             case 0xD0: constant = false; if (kind == WINIT_NONE) { kind = WINIT_REF_NULL; out->v = op.a; } break;
             case 0xD2: constant = false; if (kind == WINIT_NONE) { kind = WINIT_REF_FUNC; out->v = op.a; } break;
-            default: constant = false; kind = WINIT_EXPR; break;
+            default: constant = false; glob_plus_const = false; kind = WINIT_EXPR; break;
         }
     }
     return vr_fail(r);
@@ -509,7 +528,7 @@ void sec_element(Ld* l, VmReader* r, Vec<WasmElem>* out) {
             if (e.exprs) {
                 ConstVal cv;
                 if (!read_const(l, r, &cv)) break;
-                if (cv.kind == WINIT_REF_FUNC) vec_push(&l->elem_funcs, (u32)cv.v);
+                vec_push(&l->elem_funcs, cv.kind == WINIT_REF_FUNC ? (u32)cv.v : VM_NONE);
             } else {
                 vec_push(&l->elem_funcs, vr_uleb32(r));
             }
@@ -531,9 +550,10 @@ void sec_data(Ld* l, VmReader* r, Vec<WasmData>* out) {
         d.mode = flags == 1 ? WSEG_PASSIVE : WSEG_ACTIVE;
         if (flags != 1) {
             ConstVal cv;
-            if (!read_const(l, r, &cv)) break;
+            if (!read_const(l, r, &cv, true)) break;
             d.off_kind = cv.kind;
             d.offset = cv.v;
+            d.off_addend = cv.kind == WINIT_GLOBAL ? cv.hi : 0;
         }
         d.size = vr_uleb32(r);
         d.off = (u32)r->pos;
@@ -715,65 +735,254 @@ u32 wasm_display(const VmModule* m, u8 what, u32 id, char* buf, u32 cap) {
     return (u32)strlen(buf);
 }
 
-// C strings inside the placed data segments become literals (the generic ASCII scan doesn't run on bytecode images).
-void add_strings(Ld* l, const WasmInfo* w) {
-    const u8* mem = l->d();
-    u32 added = 0;
-    for (u32 i = 0; i < w->data_by_off_count && added < MAX_STRINGS; ++i) {
-        const WasmData& d = w->datas[w->data_by_off[i]];
-        const Rva start = d.rva, end = d.rva + d.size;
-        Rva s = start;
-        for (Rva p = start; p < end && added < MAX_STRINGS; ++p) {
-            const u8 b = mem[p];
-            const bool text = (b >= 0x20 && b < 0x7F) || b == '\t' || b == '\n' || b == '\r' || b >= 0x80;
-            if (text) continue;
-            if (b == 0 && p - s >= 4) {
-                bool ok = true;                                     // valid UTF-8, mostly printable
-                u32 printable = 0;
-                for (Rva q = s; q < p && ok;) {
-                    const u8 c = mem[q];
-                    u32 k = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-                    if (!k || q + k > p) { ok = false; break; }
-                    for (u32 j = 1; j < k; ++j) ok &= (mem[q + j] & 0xC0) == 0x80;
-                    printable += c >= 0x20;
-                    q += k;
-                }
-                if (ok && printable * 4 >= (p - s) * 3) {
-                    vm_add_string(l->m, VmString{ s, p - s, VSE_UTF8 });
-                    ++added;
-                }
+// C strings inside a placed data segment become literals (the generic ASCII scan doesn't run on bytecode images).
+void scan_data_strings(Ld* l, const u8* mem, Rva start, u32 size, u32* added) {
+    const Rva end = start + size;
+    Rva s = start;
+    for (Rva p = start; p < end && *added < MAX_STRINGS; ++p) {
+        const u8 b = mem[p];
+        const bool text = (b >= 0x20 && b < 0x7F) || b == '\t' || b == '\n' || b == '\r' || b >= 0x80;
+        if (text) continue;
+        if (b == 0 && p - s >= 4) {
+            bool ok = true;                                     // valid UTF-8, mostly printable
+            u32 printable = 0;
+            for (Rva q = s; q < p && ok;) {
+                const u8 c = mem[q];
+                u32 k = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+                if (!k || q + k > p) { ok = false; break; }
+                for (u32 j = 1; j < k; ++j) ok &= (mem[q + j] & 0xC0) == 0x80;
+                printable += c >= 0x20;
+                q += k;
             }
-            s = p + 1;
+            if (ok && printable * 4 >= (p - s) * 3) {
+                vm_add_string(l->m, VmString{ s, p - s, VSE_UTF8 });
+                ++*added;
+            }
         }
+        s = p + 1;
     }
 }
 
-// The linear memory image of memory 0 + the .globals segment + symbols for globals / data segments.
-// Shared memories (threads) make wasm-ld emit passive data segments that the start function (__wasm_init_memory)
-// copies with `i32.const dst; i32.const 0; i32.const size; memory.init seg 0`: those constant copies place the segment.
-void place_passive(Ld* l, WasmInfo* w) {
-    bool any = false;
-    for (u32 i = 0; i < w->data_count; ++i) any |= w->datas[i].mode == WSEG_PASSIVE && w->datas[i].memory == 0;
-    if (!any || w->start == VM_NONE || w->start >= w->func_count) return;
-    const WasmFunc& f = w->funcs[w->start];
-    if (!f.blk_count || w->blks[f.first_blk].end == RVA_NONE) return;
+void add_strings(Ld* l, const WasmInfo* w) {
+    const u8* mem = l->d();
+    u32 added = 0;
+    if (w->mem_maps) {
+        for (u32 mi = 0; mi < w->mem_count && added < MAX_STRINGS; ++mi) {
+            const WasmMemMap& mm = w->mem_maps[mi];
+            for (u32 i = 0; i < mm.data_by_off_count && added < MAX_STRINGS; ++i) {
+                const WasmData& d = w->datas[mm.data_by_off[i]];
+                if (d.rva != RVA_NONE && d.size && (u64)d.rva + d.size <= l->c->img->mem_size)
+                    scan_data_strings(l, mem, d.rva, d.size, &added);
+            }
+        }
+    }
+    for (u32 i = 0; i < w->data_count && added < MAX_STRINGS; ++i) {
+        const WasmData& d = w->datas[i];
+        if (d.mode == WSEG_PASSIVE && !d.init_placed && d.rva != RVA_NONE && d.size &&
+            (u64)d.rva + d.size <= l->c->img->mem_size)
+            scan_data_strings(l, mem, d.rva, d.size, &added);
+    }
+}
+
+// Materializes active constant-offset element segments into a dense (table, slot) -> func_index map (capped at 64K).
+void build_table_maps(Ld* l, WasmInfo* w) {
+    if (!w->table_count || !w->elem_count) return;
+    u32* counts = (u32*)calloc(w->table_count, sizeof(u32));
+    if (!counts) return;
+    for (u32 i = 0; i < w->elem_count; ++i) {
+        const WasmElem& e = w->elems[i];
+        if (e.mode != WSEG_ACTIVE || e.off_kind != WINIT_CONST || e.table >= w->table_count || !e.func_count) continue;
+        if (e.offset >= TABLE_MAP_CAP) continue;
+        u64 end = e.offset + e.func_count;
+        if (end > TABLE_MAP_CAP) end = TABLE_MAP_CAP;
+        if ((u32)end > counts[e.table]) counts[e.table] = (u32)end;
+    }
+    u32 total = 0;
+    for (u32 t = 0; t < w->table_count; ++t) {
+        if (counts[t] > TABLE_MAP_CAP - total) counts[t] = TABLE_MAP_CAP - total;
+        total += counts[t];
+    }
+    if (!total) { free(counts); return; }
+    WasmTableMap* maps = arena_push_array<WasmTableMap>(l->arena, w->table_count);
+    u32* funcs = arena_push_array<u32>(l->arena, total);
+    if (!maps || !funcs) { free(counts); return; }
+    for (u32 i = 0; i < total; ++i) funcs[i] = VM_NONE;
+    u32 cur = 0;
+    for (u32 t = 0; t < w->table_count; ++t) {
+        maps[t] = { cur, counts[t] };
+        cur += counts[t];
+    }
+    free(counts);
+    for (u32 i = 0; i < w->elem_count; ++i) {
+        const WasmElem& e = w->elems[i];
+        if (e.mode != WSEG_ACTIVE || e.off_kind != WINIT_CONST || e.table >= w->table_count) continue;
+        const WasmTableMap& tm = maps[e.table];
+        if (e.offset >= tm.count) continue;
+        for (u32 k = 0; k < e.func_count && e.first_func + k < w->elem_func_count; ++k) {
+            if (e.offset + k >= tm.count) break;
+            const u32 fi = w->elem_funcs[e.first_func + k];
+            funcs[tm.first + (u32)e.offset + k] = fi < w->func_count ? fi : VM_NONE;
+        }
+    }
+    w->table_maps = maps;
+    w->table_funcs = funcs;
+    w->table_func_count = total;
+}
+
+// Detects the shadow stack pointer global (`__stack_pointer`): explicit name/export first, else heuristic scoring
+// over defined functions for prologue sub+set / epilogue add+set patterns (including clang -O0 multi-local form).
+void detect_sp_global(Ld* l, WasmInfo* w) {
+    w->sp_global = VM_NONE;
+    for (u32 g = 0; g < w->global_count; ++g) {
+        if (w->globals[g].name && !strcmp(vm_str(l->m, w->globals[g].name), "__stack_pointer")) {
+            w->sp_global = g;
+            return;
+        }
+    }
+    for (u32 i = 0; i < w->export_count; ++i) {
+        const WasmExport& ex = w->exports[i];
+        if (ex.kind == WEXT_GLOBAL && ex.index < w->global_count && !strcmp(vm_str(l->m, ex.name), "__stack_pointer")) {
+            w->sp_global = ex.index;
+            return;
+        }
+    }
+    if (w->global_count <= w->global_imports) return;
+    const u8 ptr_code = w->mem_count && (w->mems[0].lim.flags & 4) ? 0x7E : 0x7F;
+    u32 cand[16];
+    u32 scores[16] = {};
+    u32 ncand = 0;
+    for (u32 g = w->global_imports; g < w->global_count && ncand < ARRAY_COUNT(cand); ++g) {
+        const WasmGlobal& x = w->globals[g];
+        if (!x.mut || wv_code(x.type) != ptr_code || x.init_kind != WINIT_CONST) continue;
+        const u64 init = ptr_code == 0x7F ? (u32)x.init : x.init;
+        if (init == 0 || (init & 15) != 0) continue;
+        cand[ncand++] = g;
+    }
+    if (!ncand) return;
+    auto cand_slot = [&](u64 g) -> i32 {
+        for (u32 i = 0; i < ncand; ++i)
+            if (cand[i] == g) return (i32)i;
+        return -1;
+    };
+    enum SpK : u8 { SK_NONE, SK_SP, SK_CONST, SK_SP_SUB, SK_SP_ADD };
+    struct SpEnt { u8 k; u8 ci; u64 val; };
+    const u8* mem = l->d();
+    const u32 max_funcs = w->func_count - w->func_imports < 2048 ? w->func_count : w->func_imports + 2048;
+    for (u32 fi = w->func_imports; fi < max_funcs; ++fi) {
+        const WasmFunc& f = w->funcs[fi];
+        if (!f.blk_count || f.first_blk >= w->blk_count || w->blks[f.first_blk].end == RVA_NONE) continue;
+        const Rva start = w->blks[f.first_blk].start;
+        const Rva end = w->blks[f.first_blk].end + 1;
+        if (start >= l->n || end > l->n || end <= start) continue;
+        SpEnt loc[128] = {};
+        SpEnt st[16] = {};
+        u32 sp = 0;
+        u8 has_pro[16] = {}, has_epi[16] = {};
+        u64 pro_k[16] = {};
+        for (Rva r = start; r < end;) {
+            WasmOp op;
+            if (!wasm_decode_op(mem + r, end - r, &op)) break;
+            r += op.len;
+            switch (op.op) {
+                case 0x23: {                            // global.get
+                    const i32 ci = cand_slot(op.a);
+                    SpEnt e = ci >= 0 ? SpEnt{ SK_SP, (u8)ci, 0 } : SpEnt{ SK_NONE, 0, 0 };
+                    if (sp < ARRAY_COUNT(st)) st[sp++] = e;
+                    break;
+                }
+                case 0x41: case 0x42: {                 // i32 / i64.const
+                    const u64 v = op.op == 0x41 ? (u64)(u32)op.a : op.a;
+                    if (sp < ARRAY_COUNT(st)) st[sp++] = { SK_CONST, 0, v };
+                    break;
+                }
+                case 0x20: {                            // local.get
+                    SpEnt e = op.a < ARRAY_COUNT(loc) ? loc[op.a] : SpEnt{ SK_NONE, 0, 0 };
+                    if (sp < ARRAY_COUNT(st)) st[sp++] = e;
+                    break;
+                }
+                case 0x21: case 0x22: {                 // local.set / local.tee
+                    SpEnt e = sp ? st[sp - 1] : SpEnt{ SK_NONE, 0, 0 };
+                    if (op.op == 0x21 && sp) --sp;
+                    if (op.a < ARRAY_COUNT(loc)) loc[op.a] = e;
+                    break;
+                }
+                case 0x6B: case 0x7D: {                 // i32 / i64.sub
+                    SpEnt b = sp ? st[--sp] : SpEnt{ SK_NONE, 0, 0 };
+                    SpEnt a = sp ? st[--sp] : SpEnt{ SK_NONE, 0, 0 };
+                    SpEnt res = { SK_NONE, 0, 0 };
+                    if (a.k == SK_SP && b.k == SK_CONST && b.val > 0 && b.val <= 0x100000 && (b.val & 7) == 0)
+                        res = { SK_SP_SUB, a.ci, b.val };
+                    if (sp < ARRAY_COUNT(st)) st[sp++] = res;
+                    break;
+                }
+                case 0x6A: case 0x7C: {                 // i32 / i64.add
+                    SpEnt b = sp ? st[--sp] : SpEnt{ SK_NONE, 0, 0 };
+                    SpEnt a = sp ? st[--sp] : SpEnt{ SK_NONE, 0, 0 };
+                    SpEnt res = { SK_NONE, 0, 0 };
+                    if ((a.k == SK_SP || a.k == SK_SP_SUB) && b.k == SK_CONST && b.val > 0 && b.val <= 0x100000 && (b.val & 7) == 0)
+                        res = { SK_SP_ADD, a.ci, b.val };
+                    else if ((b.k == SK_SP || b.k == SK_SP_SUB) && a.k == SK_CONST && a.val > 0 && a.val <= 0x100000 && (a.val & 7) == 0)
+                        res = { SK_SP_ADD, b.ci, a.val };
+                    if (sp < ARRAY_COUNT(st)) st[sp++] = res;
+                    break;
+                }
+                case 0x24: {                            // global.set
+                    SpEnt v = sp ? st[--sp] : SpEnt{ SK_NONE, 0, 0 };
+                    const i32 ci = cand_slot(op.a);
+                    if (ci >= 0 && v.ci == (u8)ci) {
+                        if (v.k == SK_SP_SUB) { has_pro[ci] = 1; pro_k[ci] = v.val; }
+                        else if (v.k == SK_SP_ADD) { has_epi[ci] = 1; if (pro_k[ci] && pro_k[ci] == v.val) has_epi[ci] = 2; }
+                    }
+                    break;
+                }
+                case 0x05: case 0x07: case 0x0B: case 0x0C: case 0x0E: case 0x0F: case 0x18: case 0x19:
+                    sp = 0;
+                    break;
+                default:
+                    sp = 0;
+                    break;
+            }
+        }
+        for (u32 i = 0; i < ncand; ++i) {
+            if (has_pro[i] && has_epi[i]) scores[i] += has_epi[i] == 2 ? 6u : 4u;
+            else if (has_pro[i]) scores[i] += 1u;
+        }
+    }
+    u32 best = VM_NONE, best_score = 3;                 // require at least one paired prologue + epilogue (>= 4)
+    for (u32 i = 0; i < ncand; ++i)
+        if (scores[i] > best_score) { best_score = scores[i]; best = cand[i]; }
+    w->sp_global = best;
+}
+
+// Scans one init function (following 1-level direct calls) for constant `memory.init seg mem` placing passive segments.
+void scan_passive_func(Ld* l, WasmInfo* w, u32 fidx, u32 depth, u32* visited, u32* nvis) {
+    if (fidx >= w->func_count || fidx < w->func_imports) return;
+    for (u32 i = 0; i < *nvis; ++i)
+        if (visited[i] == fidx) return;
+    if (*nvis < 64) visited[(*nvis)++] = fidx;
+    const WasmFunc& f = w->funcs[fidx];
+    if (!f.blk_count || f.first_blk >= w->blk_count || w->blks[f.first_blk].end == RVA_NONE) return;
     const u8* mem = l->d();
     u64 k[3] = {};
     u32 known = 0;
-    for (Rva r = w->blks[f.first_blk].start, end = w->blks[f.first_blk].end + 1; r < end;) {
+    for (Rva r = w->blks[f.first_blk].start, end = w->blks[f.first_blk].end + 1; r < end && end <= l->n;) {
         WasmOp op;
         if (!wasm_decode_op(mem + r, end - r, &op)) break;
         if (op.op == 0x41 || op.op == 0x42) {
             k[0] = k[1]; k[1] = k[2];
             k[2] = op.op == 0x41 ? (u64)(u32)op.a : op.a;
             if (known < 3) ++known;
-        } else if (op.op == WOP_FC + 8 && known == 3 && op.a < w->data_count && op.b == 0) {
+        } else if (op.op == WOP_FC + 8 && known == 3 && op.a < w->data_count && op.b < w->mem_count) {
             WasmData& d = w->datas[op.a];
-            if (d.mode == WSEG_PASSIVE && d.memory == 0 && k[1] == 0 && k[2] == d.size && !d.init_placed) {
+            if (d.mode == WSEG_PASSIVE && k[1] == 0 && k[2] == d.size && !d.init_placed) {
+                d.memory = (u32)op.b;
                 d.offset = k[0];
                 d.off_kind = WINIT_CONST;
                 d.init_placed = 1;
             }
+            known = 0;
+        } else if (op.op == 0x10 && depth < 1) {
+            scan_passive_func(l, w, (u32)op.a, depth + 1, visited, nvis);
             known = 0;
         } else {
             known = 0;
@@ -782,68 +991,198 @@ void place_passive(Ld* l, WasmInfo* w) {
     }
 }
 
+void place_passive(Ld* l, WasmInfo* w) {
+    bool any = false;
+    for (u32 i = 0; i < w->data_count; ++i) any |= w->datas[i].mode == WSEG_PASSIVE;
+    if (!any) return;
+    u32 visited[64];
+    u32 nvis = 0;
+    if (w->start != VM_NONE && w->start < w->func_count) scan_passive_func(l, w, w->start, 0, visited, &nvis);
+    static const char* const INIT_NAMES[] = { "_initialize", "__wasm_init_memory", "__wasm_call_ctors" };
+    for (u32 i = 0; i < w->export_count; ++i) {
+        const WasmExport& ex = w->exports[i];
+        if (ex.kind != WEXT_FUNC || ex.index >= w->func_count) continue;
+        const char* nm = vm_str(l->m, ex.name);
+        for (const char* s : INIT_NAMES)
+            if (!strcmp(nm, s)) { scan_passive_func(l, w, ex.index, 0, visited, &nvis); break; }
+    }
+    for (u32 i = w->func_imports; i < w->func_count; ++i) {
+        if (!w->funcs[i].name) continue;
+        const char* nm = vm_str(l->m, w->funcs[i].name);
+        for (const char* s : INIT_NAMES)
+            if (!strcmp(nm, s)) { scan_passive_func(l, w, i, 0, visited, &nvis); break; }
+    }
+}
+
+// Constant global value for __heap_base / __data_end (export or global name), 0 if absent.
+u64 find_mem0_sym_end(Ld* l, const WasmInfo* w, bool addr64) {
+    auto val_of = [&](const char* target) -> u64 {
+        for (u32 i = 0; i < w->export_count; ++i) {
+            const WasmExport& ex = w->exports[i];
+            if (ex.kind == WEXT_GLOBAL && ex.index < w->global_count && !strcmp(vm_str(l->m, ex.name), target)) {
+                const WasmGlobal& g = w->globals[ex.index];
+                if (g.init_kind == WINIT_CONST) return addr64 ? g.init : (u64)(u32)g.init;
+            }
+        }
+        for (u32 i = w->global_imports; i < w->global_count; ++i) {
+            const WasmGlobal& g = w->globals[i];
+            if (g.name && !strcmp(vm_str(l->m, g.name), target) && g.init_kind == WINIT_CONST)
+                return addr64 ? g.init : (u64)(u32)g.init;
+        }
+        return 0;
+    };
+    if (const u64 hb = val_of("__heap_base")) return hb;
+    return val_of("__data_end");
+}
+
 void map_memory(Ld* l, WasmInfo* w) {
     place_passive(l, w);
     w->mem_base = RVA_NONE;
+    w->mem_mapped = 0;
+    w->passive_rva = RVA_NONE;
+    w->passive_size = 0;
     w->globals_rva = RVA_NONE;
     w->data_low = ~0ull;
-    if (w->mem_count) {
-        const WasmMemory& m0 = w->mems[0];
-        w->addr64 = (m0.lim.flags & 4) != 0;
-        u64 data_end = 0;
-        for (u32 i = 0; i < w->data_count; ++i) {
-            const WasmData& d = w->datas[i];
-            if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
-            const u64 off = w->addr64 ? d.offset : (u32)d.offset;
-            if (off > MEM_MAP_CAP || d.size > MEM_MAP_CAP - off) continue;
-            if (off + d.size > data_end) data_end = off + d.size;
+    // Dynamic modules using `__memory_base`: assume base 0 with a warning so active segments place into .memory.
+    bool warned_mem_base = false;
+    for (u32 i = 0; i < w->data_count; ++i) {
+        WasmData& d = w->datas[i];
+        if (d.mode != WSEG_ACTIVE || d.off_kind != WINIT_GLOBAL || d.offset >= w->global_count) continue;
+        const WasmGlobal& g = w->globals[d.offset];
+        if (g.name && !strcmp(vm_str(l->m, g.name), "__memory_base")) {
+            d.offset = d.off_addend;
+            d.off_kind = WINIT_CONST;
+            if (!warned_mem_base) {
+                vm_warn(l->c, "wasm: assuming __memory_base = 0 for active data segments");
+                warned_mem_base = true;
+            }
         }
-        if (data_end) {
-            const u64 page = 1ull << m0.lim.page_log2;
-            const u64 initial = m0.lim.min > MEM_MAP_CAP / page ? MEM_MAP_CAP : m0.lim.min * page;
-            u64 mapped = data_end + MEM_EXTRA < initial ? data_end + MEM_EXTRA : initial;
-            if (mapped < data_end) mapped = data_end;
-            mapped = (mapped + 15) & ~15ull;
-            if (mapped > MEM_MAP_CAP) mapped = MEM_MAP_CAP;
-            const Rva base = vm_add_segment(l->c, ".memory", "linear memory 0", (u32)mapped, SEG_READ | SEG_WRITE | SEG_IDATA);
-            if (base == RVA_NONE) {
-                vm_warn(l->c, "wasm: linear memory (%llu bytes) doesn't fit the image", (unsigned long long)mapped);
-            } else {
-                w->mem_base = base;
-                w->mem_mapped = mapped;
-                u8* mem = l->c->img->mem;
+    }
+
+    u64 total_mapped = 0;
+    if (w->mem_count) {
+        w->mem_maps = arena_push_array<WasmMemMap>(l->arena, w->mem_count);
+        if (w->mem_maps) {
+            for (u32 mi = 0; mi < w->mem_count; ++mi) {
+                WasmMemMap& mm = w->mem_maps[mi];
+                mm = {};
+                mm.base = RVA_NONE;
+                mm.data_low = ~0ull;
+                mm.addr64 = (w->mems[mi].lim.flags & 4) != 0;
+            }
+            w->addr64 = w->mem_maps[0].addr64;
+            for (u32 mi = 0; mi < w->mem_count; ++mi) {
+                const WasmMemory& mem_desc = w->mems[mi];
+                WasmMemMap& mm = w->mem_maps[mi];
+                u64 data_end = 0;
+                for (u32 i = 0; i < w->data_count; ++i) {
+                    const WasmData& d = w->datas[i];
+                    if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != mi || d.off_kind != WINIT_CONST) continue;
+                    const u64 off = mm.addr64 ? d.offset : (u32)d.offset;
+                    if (off > MEM_MAP_CAP || d.size > MEM_MAP_CAP - off) continue;
+                    if (off + d.size > data_end) data_end = off + d.size;
+                }
+                const u64 sym_end = mi == 0 ? find_mem0_sym_end(l, w, mm.addr64 != 0) : 0;
+                if (!data_end && !sym_end) continue;
+                const u64 rem = total_mapped < MEM_MAP_CAP ? MEM_MAP_CAP - total_mapped : 0;
+                if (!rem) {
+                    vm_warn(l->c, "wasm: linear memory %u exceeds mapping cap", mi);
+                    continue;
+                }
+                const u64 page = 1ull << mem_desc.lim.page_log2;
+                const u64 initial = mem_desc.lim.min > MEM_MAP_CAP / page ? MEM_MAP_CAP : mem_desc.lim.min * page;
+                u64 mapped = 0;
+                if (sym_end && sym_end <= MEM_MAP_CAP) {
+                    mapped = sym_end > data_end ? sym_end : data_end;
+                } else {
+                    mapped = data_end + MEM_EXTRA < initial ? data_end + MEM_EXTRA : initial;
+                    if (mapped < data_end) mapped = data_end;
+                }
+                mapped = (mapped + 15) & ~15ull;
+                if (mapped > rem) mapped = rem & ~15ull;
+                if (!mapped) continue;
+                char sname[32], slong[48];
+                if (mi == 0) { snprintf(sname, sizeof(sname), ".memory"); snprintf(slong, sizeof(slong), "linear memory 0"); }
+                else { snprintf(sname, sizeof(sname), ".memory_%u", mi); snprintf(slong, sizeof(slong), "linear memory %u", mi); }
+                const Rva base = vm_add_segment(l->c, sname, slong, (u32)mapped, SEG_READ | SEG_WRITE | SEG_IDATA);
+                if (base == RVA_NONE) {
+                    vm_warn(l->c, "wasm: linear memory %u (%llu bytes) doesn't fit the image", mi, (unsigned long long)mapped);
+                    continue;
+                }
+                total_mapped += mapped;
+                mm.base = base;
+                mm.mapped = mapped;
+                u8* mem = l->c->img->mem;                   // re-read after vm_add_segment
                 u32 placed = 0;
                 for (u32 i = 0; i < w->data_count; ++i) {
                     WasmData& d = w->datas[i];
-                    if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != 0 || d.off_kind != WINIT_CONST) continue;
-                    const u64 off = w->addr64 ? d.offset : (u32)d.offset;
+                    if ((d.mode != WSEG_ACTIVE && !d.init_placed) || d.memory != mi || d.off_kind != WINIT_CONST) continue;
+                    const u64 off = mm.addr64 ? d.offset : (u32)d.offset;
                     if (off > mapped || d.size > mapped - off || (u64)d.off + d.size > l->n) continue;
                     memcpy(mem + base + off, mem + d.off, d.size);  // in order: later segments win
                     d.rva = base + (Rva)off;
                     d.offset = off;
                     ++placed;
-                    if (off < w->data_low) w->data_low = off;
+                    if (off < mm.data_low) mm.data_low = off;
                 }
-                w->data_by_off = arena_push_array<u32>(l->arena, placed ? placed : 1);
-                if (w->data_by_off) {
+                mm.data_by_off = arena_push_array<u32>(l->arena, placed ? placed : 1);
+                if (mm.data_by_off) {
                     for (u32 i = 0; i < w->data_count; ++i)
-                        if (w->datas[i].rva != RVA_NONE && w->datas[i].size) w->data_by_off[w->data_by_off_count++] = i;
-                    qsort_s(w->data_by_off, w->data_by_off_count, sizeof(u32), [](void* ctx, const void* a, const void* b) {
+                        if (w->datas[i].memory == mi && w->datas[i].rva != RVA_NONE && w->datas[i].size &&
+                            (w->datas[i].mode == WSEG_ACTIVE || w->datas[i].init_placed))
+                            mm.data_by_off[mm.data_by_off_count++] = i;
+                    qsort_s(mm.data_by_off, mm.data_by_off_count, sizeof(u32), [](void* ctx, const void* a, const void* b) {
                         const WasmData* ds = (const WasmData*)ctx;
                         const u64 x = ds[*(const u32*)a].offset, y = ds[*(const u32*)b].offset;
                         return x < y ? -1 : x > y;
                     }, w->datas);
                 }
             }
+            // Memory-0 aliases on WasmInfo.
+            w->mem_base = w->mem_maps[0].base;
+            w->mem_mapped = w->mem_maps[0].mapped;
+            w->data_low = w->mem_maps[0].data_low;
+            w->data_by_off = w->mem_maps[0].data_by_off;
+            w->data_by_off_count = w->mem_maps[0].data_by_off_count;
         }
     }
+
+    // Remaining passive data segments -> `.passive_data` so strings and xrefs can reference them.
+    u64 ptotal = 0;
+    const u64 pcap = total_mapped < MEM_MAP_CAP ? MEM_MAP_CAP - total_mapped : 0;
+    for (u32 i = 0; i < w->data_count; ++i) {
+        const WasmData& d = w->datas[i];
+        if (d.mode != WSEG_PASSIVE || d.init_placed || !d.size || (u64)d.off + d.size > l->n) continue;
+        const u64 sz = ((u64)d.size + 15) & ~15ull;
+        if (sz > pcap - ptotal) break;
+        ptotal += sz;
+    }
+    if (ptotal) {
+        const Rva pbase = vm_add_segment(l->c, ".passive_data", "wasm passive data", (u32)ptotal, SEG_READ | SEG_IDATA);
+        if (pbase != RVA_NONE) {
+            w->passive_rva = pbase;
+            w->passive_size = (u32)ptotal;
+            u8* mem = l->c->img->mem;                       // re-read after vm_add_segment
+            u64 cur = 0;
+            for (u32 i = 0; i < w->data_count; ++i) {
+                WasmData& d = w->datas[i];
+                if (d.mode != WSEG_PASSIVE || d.init_placed || !d.size || (u64)d.off + d.size > l->n) continue;
+                const u64 sz = ((u64)d.size + 15) & ~15ull;
+                if (sz > ptotal - cur) break;
+                memcpy(mem + pbase + cur, mem + d.off, d.size);
+                d.rva = pbase + (Rva)cur;
+                cur += sz;
+            }
+        }
+    }
+
     u32 defined = 0;
     for (u32 i = w->global_imports; i < w->global_count; ++i) defined += wv_code(w->globals[i].type) == 0x7B ? 2 : 1;
     if (defined) {
         const Rva g = vm_add_segment(l->c, ".globals", "wasm globals", defined * 8, SEG_READ | SEG_WRITE | SEG_IDATA);
         if (g != RVA_NONE) {
             w->globals_rva = g;
-            u8* mem = l->c->img->mem;
+            u8* mem = l->c->img->mem;                       // re-read after vm_add_segment
             Rva at = g;
             for (u32 i = w->global_imports; i < w->global_count; ++i) {
                 WasmGlobal& x = w->globals[i];
@@ -928,9 +1267,9 @@ void add_exports(Ld* l, WasmInfo* w) {
         } else if (x.kind == WEXT_GLOBAL && x.index < w->global_count) {
             o.rva = w->globals[x.index].slot;
             ref = w->globals[x.index].ref;
-        } else if (x.kind == WEXT_MEMORY && x.index == 0) {
-            o.rva = w->mem_base;
-            if (x.index < w->mem_count) ref = w->mems[x.index].ref;
+        } else if (x.kind == WEXT_MEMORY && x.index < w->mem_count) {
+            o.rva = w->mem_maps ? w->mem_maps[x.index].base : (x.index == 0 ? w->mem_base : RVA_NONE);
+            ref = w->mems[x.index].ref;
         }
         if (ref != VM_NONE) {                       // re-export of an import: a forwarder "module.field"
             char buf[256];
@@ -1076,8 +1415,10 @@ bool wasm_load(VmLoadCtx* c, Rva base, u32 size) {
     c->mod->user = w;
     c->mod->display = wasm_display;
     w->start = VM_NONE;
+    w->sp_global = VM_NONE;
     w->datacount = VM_NONE;
     w->mem_base = RVA_NONE;
+    w->passive_rva = RVA_NONE;
     w->globals_rva = RVA_NONE;
     c->mod->entry_method = VM_NONE;
     const u8* d = c->img->mem;
@@ -1250,6 +1591,8 @@ bool wasm_load(VmLoadCtx* c, Rva base, u32 size) {
         if (!strcmp(vm_str(l.m, p.field), "processed-by")) break;
     }
 
+    build_table_maps(&l, w);
+    detect_sp_global(&l, w);
     map_memory(&l, w);
     add_strings(&l, w);
     add_symbols(&l, w);
@@ -1304,6 +1647,24 @@ const char* wasm_func_name(const VmModule* m, u32 func, char* buf, u32 cap) {
     return buf;
 }
 
+u32 wasm_table_func(const WasmInfo* w, u32 table, u64 slot) {
+    if (!w || !w->table_maps || table >= w->table_count) return VM_NONE;
+    const WasmTableMap& tm = w->table_maps[table];
+    if (slot >= tm.count || tm.first + slot >= w->table_func_count) return VM_NONE;
+    return w->table_funcs[tm.first + (u32)slot];
+}
+
+bool wasm_types_equal(const WasmInfo* w, u32 t1, u32 t2) {
+    if (t1 == t2) return w && t1 < w->type_count && w->types[t1].form == WTF_FUNC;
+    if (!w || t1 >= w->type_count || t2 >= w->type_count) return false;
+    const WasmType& a = w->types[t1];
+    const WasmType& b = w->types[t2];
+    if (a.form != WTF_FUNC || b.form != WTF_FUNC || a.params != b.params || a.results != b.results) return false;
+    const u32 n = (u32)a.params + a.results;
+    if ((u64)a.first + n > w->val_count || (u64)b.first + n > w->val_count) return false;
+    return !n || !memcmp(w->vals + a.first, w->vals + b.first, (size_t)n * sizeof(WasmVal));
+}
+
 bool wasm_dwarf_sections(const Image* img, DwarfSections* out) {
     *out = {};
     const WasmInfo* w = wasm_info_of(img);
@@ -1323,6 +1684,56 @@ bool wasm_dwarf_sections(const Image* img, DwarfSections* out) {
             d.size = s.size;
             d.file_off = s.off;
             any = true;
+            break;
+        }
+    }
+    return any;
+}
+
+bool wasm_dwarf_sections_from_buf(const u8* data, u64 size, DwarfSections* out, Arena* a) {
+    (void)a;
+    *out = {};
+    if (!data || size < 8 || memcmp(data, "\0asm", 4)) return false;
+    const u32 ver = (u32)data[4] | (u32)data[5] << 8 | (u32)data[6] << 16 | (u32)data[7] << 24;
+    if (ver != 1) return false;
+    out->container = DWC_NONE;
+    out->addr_size = 4;
+    VmReader r = vr_make(data, size, 8);
+    bool any = false;
+    while (vr_left(&r) && !r.bad) {
+        const u8 id = vr_u8(&r);
+        const u32 sz = vr_uleb32(&r);
+        if (r.bad || sz > vr_left(&r)) break;
+        const u64 sec_off = r.pos;
+        r.pos += sz;
+        if (id == WSEC_MEMORY) {
+            VmReader mr = vr_make(data, sec_off + sz, sec_off);
+            const u32 n = vr_uleb32(&mr);
+            if (!mr.bad && n > 0) {
+                WasmLimits lim;
+                if (read_limits(&mr, &lim) && (lim.flags & 4)) out->addr_size = 8;
+            }
+            continue;
+        }
+        if (id != WSEC_CUSTOM) continue;
+        VmReader cr = vr_make(data, sec_off + sz, sec_off);
+        const u32 nlen = vr_uleb32(&cr);
+        const u8* nbytes = vr_bytes(&cr, nlen);
+        if (cr.bad || !nbytes || nlen >= 64) continue;
+        char name[64];
+        memcpy(name, nbytes, nlen);
+        name[nlen] = 0;
+        const u64 payload_off = cr.pos;
+        const u64 payload_sz = sec_off + sz - payload_off;
+        for (u32 k = 0; k < DWS_COUNT; ++k) {
+            if (strcmp(name, dwarf_section_name(k))) continue;
+            if (!out->sec[k].data) {
+                DwSection& d = out->sec[k];
+                d.data = data + payload_off;
+                d.size = payload_sz;
+                d.file_off = payload_off;
+                any = true;
+            }
             break;
         }
     }

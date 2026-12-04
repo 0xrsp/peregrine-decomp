@@ -101,7 +101,8 @@ static const InName s_names[] = {
     { ZYDIS_MNEMONIC_INVALID, ZYDIS_MNEMONIC_VPERMPS, "_mm256_permutevar8x32_ps", IN_PLAIN },
     // scalar / system
     IP(RDTSC, "__rdtsc"), IP(CPUID, "__cpuid"), IP(PAUSE, "_mm_pause"), IP(XGETBV, "_xgetbv"),
-    IP(SYSCALL, "__syscall"), IP(RDRAND, "_rdrand"), IP(BSF, "_BitScanForward"), IP(BSR, "_BitScanReverse"),
+    IP(SYSCALL, "__syscall"), IP(RDRAND, "_rdrand32_step"), IP(BSF, "_BitScanForward"), IP(BSR, "_BitScanReverse"),
+    IP(FLDCW, "__fldcw"), IP(FNSTCW, "__fnstcw"), IP(CMPXCHG16B, "_InterlockedCompareExchange128"),
     IP(MFENCE, "_mm_mfence"), IP(STMXCSR, "_mm_getcsr"), IP(LDMXCSR, "_mm_setcsr"),
     { ZYDIS_MNEMONIC_INVALID, ZYDIS_MNEMONIC_VSTMXCSR, "_mm_getcsr", IN_PLAIN },
     { ZYDIS_MNEMONIC_INVALID, ZYDIS_MNEMONIC_VLDMXCSR, "_mm_setcsr", IN_PLAIN },
@@ -160,6 +161,10 @@ static const char* sized_suffix(u32 bits) {
 
 const char* x86_intrin_name(const DInsn* d, char* buf, u32 cap) {
     const ZydisMnemonic m = d->in.mnemonic;
+    if (m == ZYDIS_MNEMONIC_RDRAND && d->in.operand_count_visible >= 1) {
+        const u32 bits = d->op[0].size;
+        return bits == 64 ? "_rdrand64_step" : bits == 16 ? "_rdrand16_step" : "_rdrand32_step";
+    }
     const InName* n = nullptr;
     for (const InName& e : s_names)
         if (e.legacy == m || e.vex == m) { n = &e; break; }

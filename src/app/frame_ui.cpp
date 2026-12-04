@@ -70,7 +70,7 @@ void frame_view_draw() {
     const Frame* fr = an_frame_of(a, f);
     if (!fr) { ImGui::TextDisabled("No frame information for this function."); ImGui::End(); return; }
     const Rva func = a->funcs[f].start;
-    const bool x64 = s->prog.img.arch == ARCH_X64;
+    const bool x64 = arch_is_64(s->prog.img.arch);
     if ((s_fr.an != a || s_fr.func != func || s_fr.db_version != s->db.version) && !ImGui::IsAnyItemActive()) load_rows(s, fr, func);
 
     char name[256], rb[8];

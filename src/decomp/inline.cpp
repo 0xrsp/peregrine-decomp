@@ -71,8 +71,7 @@ static void classify(Decompiler* d, u32 func, DcInlineBody* b) {
     const DecompOut* o = &b->out;
     const Rva start = d->an->funcs[func].start;
     if (o->structs.count || an_eh_of(d->an, start)) return;
-    DecompProto p;
-    if (decomp_proto(d, start, &p) && p.variadic) return;
+    if (const DecompProto* p = decomp_proto_ref(d, start); p && p->variadic) return;
     const FuncSummary* s = decomp_summary(d, func);
     if (s && s->variadic) return;
     // the body: between the first line that is only "{" and the last line that is only "}"

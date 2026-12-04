@@ -323,7 +323,7 @@ static const ArgDesc s_open_args[] = {
     { "no_db", ARG_BOOL, 0, "Don't load the database saved next to the binary" },
     { "member", ARG_STRING, 0, "Archive / container member or fat slice to open (name, path or #index)" },
     { "format", ARG_STRING, 0, "Force the format: pe, te, elf, macho, coff, raw" },
-    { "arch", ARG_STRING, 0, "Architecture for raw files: x86-16, x86, x64" },
+    { "arch", ARG_STRING, 0, "Architecture for raw files: x86-16, x86, x64, arm32, thumb, arm64" },
     { "base", ARG_STRING, 0, "Base address (hex) for raw files / objects" },
     { "entry", ARG_STRING, 0, "Entry point (hex VA) for raw files" },
     { "no_debug_info", ARG_BOOL, 0, "Don't load PDB / DWARF / separate debug files" },

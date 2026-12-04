@@ -1,6 +1,8 @@
 // BinExport2 writer: hand-written protobuf wire format following google/binexport binexport2.proto (proto2).
 // Field numbers are listed next to each write. Repeated scalars are unpacked, like the .proto declares them.
 #include "export/export.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "arch/zyd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -233,6 +235,141 @@ static i32 operand_exprs(BxState* st, const ZydisDecodedInstruction& in, const Z
     return add_operand(st, ids, n);
 }
 
+static const char* a64_reg_str(u8 reg_class, u8 reg) {
+    static const char* const xregs[32] = {
+        "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10","x11","x12","x13","x14","x15",
+        "x16","x17","x18","x19","x20","x21","x22","x23","x24","x25","x26","x27","x28","x29","x30","xzr"
+    };
+    static const char* const wregs[32] = {
+        "w0","w1","w2","w3","w4","w5","w6","w7","w8","w9","w10","w11","w12","w13","w14","w15",
+        "w16","w17","w18","w19","w20","w21","w22","w23","w24","w25","w26","w27","w28","w29","w30","wzr"
+    };
+    static const char* const dregs[32] = {
+        "d0","d1","d2","d3","d4","d5","d6","d7","d8","d9","d10","d11","d12","d13","d14","d15",
+        "d16","d17","d18","d19","d20","d21","d22","d23","d24","d25","d26","d27","d28","d29","d30","d31"
+    };
+    static const char* const sregs[32] = {
+        "s0","s1","s2","s3","s4","s5","s6","s7","s8","s9","s10","s11","s12","s13","s14","s15",
+        "s16","s17","s18","s19","s20","s21","s22","s23","s24","s25","s26","s27","s28","s29","s30","s31"
+    };
+    static const char* const vregs[32] = {
+        "v0","v1","v2","v3","v4","v5","v6","v7","v8","v9","v10","v11","v12","v13","v14","v15",
+        "v16","v17","v18","v19","v20","v21","v22","v23","v24","v25","v26","v27","v28","v29","v30","v31"
+    };
+    const u8 r = reg & 31u;
+    switch (reg_class) {
+        case A64R_X:   return xregs[r];
+        case A64R_W:   return wregs[r];
+        case A64R_SP:  return "sp";
+        case A64R_WSP: return "wsp";
+        case A64R_D:   return dregs[r];
+        case A64R_S:   return sregs[r];
+        case A64R_B: case A64R_H: case A64R_Q: case A64R_V: return vregs[r];
+        default:       return "sys";
+    }
+}
+
+static const char* a32_reg_str(u8 reg_class, u8 reg) {
+    static const char* const gprs[16] = {
+        "r0","r1","r2","r3","r4","r5","r6","r7","r8","r9","r10","r11","r12","sp","lr","pc"
+    };
+    static const char* const dregs[32] = {
+        "d0","d1","d2","d3","d4","d5","d6","d7","d8","d9","d10","d11","d12","d13","d14","d15",
+        "d16","d17","d18","d19","d20","d21","d22","d23","d24","d25","d26","d27","d28","d29","d30","d31"
+    };
+    static const char* const sregs[32] = {
+        "s0","s1","s2","s3","s4","s5","s6","s7","s8","s9","s10","s11","s12","s13","s14","s15",
+        "s16","s17","s18","s19","s20","s21","s22","s23","s24","s25","s26","s27","s28","s29","s30","s31"
+    };
+    switch (reg_class) {
+        case A32R_GPR: return gprs[reg & 15u];
+        case A32R_D:   return dregs[reg & 31u];
+        case A32R_S:   return sregs[reg & 31u];
+        case A32R_Q:   return dregs[(reg & 15u) * 2u];
+        default:       return "cpsr";
+    }
+}
+
+static i32 operand_exprs_arm64(BxState* st, const Arm64Insn& ai, const Arm64Operand& op) {
+    u32 ids[12];
+    u32 n = 0;
+    const u32 sz = op.kind == A64O_MEM ? (ai.mem_size ? ai.mem_size : 8u)
+                 : op.kind == A64O_REG ? (op.reg_class == A64R_W || op.reg_class == A64R_WSP || op.reg_class == A64R_S ? 4u : 8u)
+                 : (ai.size ? ai.size : 8u);
+    const i32 root = add_expr(st, EX_SIZE, size_prefix(sz), 0, -1);
+    ids[n++] = (u32)root;
+    switch (op.kind) {
+        case A64O_REG:
+            ids[n++] = (u32)add_expr(st, EX_REGISTER, a64_reg_str(op.reg_class, op.reg), 0, root);
+            break;
+        case A64O_IMM: case A64O_ADDR: case A64O_COND: case A64O_SYSREG:
+            ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, root);
+            break;
+        case A64O_FIMM:
+            ids[n++] = (u32)add_expr(st, EX_IMM_FLOAT, nullptr, (u64)op.imm, root);
+            break;
+        case A64O_MEM: {
+            const i32 deref = add_expr(st, EX_DEREF, OP_DEREF, 0, root);
+            ids[n++] = (u32)deref;
+            if (op.addr_mode == A64M_LITERAL) {
+                ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, deref);
+            } else {
+                const bool has_idx = op.idx_reg != 0xFF;
+                const bool has_disp = !has_idx && op.imm != 0;
+                i32 p = deref;
+                if (has_idx || has_disp) {
+                    p = add_expr(st, EX_OPERATOR, OP_PLUS, 0, deref);
+                    ids[n++] = (u32)p;
+                }
+                ids[n++] = (u32)add_expr(st, EX_REGISTER, a64_reg_str(op.reg_class, op.reg), 0, p);
+                if (has_idx) ids[n++] = (u32)add_expr(st, EX_REGISTER, a64_reg_str(op.idx_class, op.idx_reg), 0, p);
+                if (has_disp) ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, p);
+            }
+            break;
+        }
+        default: break;
+    }
+    return add_operand(st, ids, n);
+}
+
+static i32 operand_exprs_arm32(BxState* st, const Arm32Insn& ai, const Arm32Operand& op) {
+    u32 ids[12];
+    u32 n = 0;
+    const u32 sz = op.kind == A32O_MEM ? (ai.mem_size ? ai.mem_size : 4u)
+                 : (op.kind == A32O_REG && op.reg_class == A32R_D ? 8u : 4u);
+    const i32 root = add_expr(st, EX_SIZE, size_prefix(sz), 0, -1);
+    ids[n++] = (u32)root;
+    switch (op.kind) {
+        case A32O_REG:
+            ids[n++] = (u32)add_expr(st, EX_REGISTER, a32_reg_str(op.reg_class, op.reg), 0, root);
+            break;
+        case A32O_IMM: case A32O_ADDR: case A32O_REGLIST:
+            ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, root);
+            break;
+        case A32O_MEM: {
+            const i32 deref = add_expr(st, EX_DEREF, OP_DEREF, 0, root);
+            ids[n++] = (u32)deref;
+            if (op.addr_mode == A32M_LITERAL) {
+                ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, deref);
+            } else {
+                const bool has_idx = op.idx_reg != 0xFF;
+                const bool has_disp = !has_idx && op.imm != 0;
+                i32 p = deref;
+                if (has_idx || has_disp) {
+                    p = add_expr(st, EX_OPERATOR, OP_PLUS, 0, deref);
+                    ids[n++] = (u32)p;
+                }
+                ids[n++] = (u32)add_expr(st, EX_REGISTER, a32_reg_str(op.reg_class, op.reg), 0, p);
+                if (has_idx) ids[n++] = (u32)add_expr(st, EX_REGISTER, a32_reg_str(A32R_GPR, op.idx_reg), 0, p);
+                if (has_disp) ids[n++] = (u32)add_expr(st, EX_IMM_INT, nullptr, (u64)op.imm, p);
+            }
+            break;
+        }
+        default: break;
+    }
+    return add_operand(st, ids, n);
+}
+
 static const char* basename_of(const char* path) {
     const char* b = path;
     for (const char* s = path; *s; ++s)
@@ -249,40 +386,74 @@ bool export_binexport(const Analysis* a, OutBuf* out, char* err, u32 err_cap) {
     Vec<i32> mn_index = {};
     Vec<u16> mn_list = {};
     Pb insns = {};
-    bool ok = vec_reserve(&mn_index, ZYDIS_MNEMONIC_MAX_VALUE + 1);
+    const bool is_arm = arch_is_arm(img->arch);
+    const u32 max_mn = is_arm ? (img->arch == ARCH_ARM64 ? (u32)A64_COUNT : (u32)A32_COUNT) : (u32)ZYDIS_MNEMONIC_MAX_VALUE;
+    bool ok = vec_reserve(&mn_index, max_mn + 1);
     if (ok) {
-        mn_index.count = ZYDIS_MNEMONIC_MAX_VALUE + 1;
+        mn_index.count = max_mn + 1;
         for (u32 i = 0; i < mn_index.count; ++i) mn_index.data[i] = -1;
     }
 
     // Meta (1): executable_name 1, architecture_name 3, timestamp 4.
     pb_str(&m, 1, basename_of(prog->path));
-    pb_str(&m, 3, img->arch == ARCH_X64 ? "x86-64" : img->arch == ARCH_X86_16 ? "x86-16" : "x86-32");
+    const char* arch_str = img->arch == ARCH_X64 ? "x86-64"
+                         : img->arch == ARCH_X86_16 ? "x86-16"
+                         : img->arch == ARCH_ARM64 ? "AArch64"
+                         : img->arch == ARCH_ARM32 ? "ARM"
+                         : "x86-32";
+    pb_str(&m, 3, arch_str);
     pb_u64(&m, 4, (u64)time(nullptr));
     pb_msg(&top, 1, &m);
 
     // Instructions (5): address 1 (only when not following the previous one), call_target 2, mnemonic_index 3,
     // operand_index 4, raw_bytes 5. Built first because they fill the expression / operand / mnemonic tables.
     ZydisDecoder dec;
-    zyd_decoder(&dec, img->arch);
+    if (!is_arm) zyd_decoder(&dec, img->arch);
     ZydisDecodedInstruction in;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     u64 next_va = ~0ull;
     for (u32 i = 0; i < a->insn_count && ok; ++i) {
         const Insn& ins = a->insns[i];
         const u64 va = base + ins.rva;
-        const u32 avail = ins.rva < img->mem_size ? (img->mem_size - ins.rva < 15 ? img->mem_size - ins.rva : 15) : 0;
-        const bool decoded = avail && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail, &in, ops));
-        const u16 mn = decoded ? (u16)in.mnemonic : (u16)ZYDIS_MNEMONIC_INVALID;
-        if (mn_index.data[mn] < 0) {
-            mn_index.data[mn] = (i32)mn_list.count;
-            vec_push(&mn_list, mn);
+        u16 mn = 0;
+        if (is_arm) {
+            const u32 avail = ins.rva < img->mem_size ? (img->mem_size - ins.rva < 4 ? img->mem_size - ins.rva : 4) : 0;
+            if (img->arch == ARCH_ARM64) {
+                Arm64Insn ai = {};
+                const bool decoded = avail && arm64_decode_full(img->mem + ins.rva, avail, va, &ai);
+                mn = decoded && ai.op < max_mn ? ai.op : (u16)A64_INVALID;
+                if (mn_index.data[mn] < 0) { mn_index.data[mn] = (i32)mn_list.count; vec_push(&mn_list, mn); }
+                if (va != next_va) pb_u64(&m, 1, va);
+                if (ins.flow == FLOW_CALL && ins.target != RVA_NONE) pb_u64(&m, 2, base + ins.target);
+                if (mn_index.data[mn]) pb_i32(&m, 3, mn_index.data[mn]);
+                if (decoded)
+                    for (u32 k = 0; k < ai.nops; ++k) pb_i32(&m, 4, operand_exprs_arm64(&st, ai, ai.ops[k]));
+            } else {
+                Arm32Insn ai = {};
+                const bool thumb = an_isa_at(a, ins.rva) == ISA_THUMB;
+                const bool decoded = avail && arm32_decode_full(img->mem + ins.rva, avail, va, thumb, &ai);
+                mn = decoded && ai.op < max_mn ? ai.op : (u16)A32_INVALID;
+                if (mn_index.data[mn] < 0) { mn_index.data[mn] = (i32)mn_list.count; vec_push(&mn_list, mn); }
+                if (va != next_va) pb_u64(&m, 1, va);
+                if (ins.flow == FLOW_CALL && ins.target != RVA_NONE) pb_u64(&m, 2, base + ins.target);
+                if (mn_index.data[mn]) pb_i32(&m, 3, mn_index.data[mn]);
+                if (decoded)
+                    for (u32 k = 0; k < ai.nops; ++k) pb_i32(&m, 4, operand_exprs_arm32(&st, ai, ai.ops[k]));
+            }
+        } else {
+            const u32 avail = ins.rva < img->mem_size ? (img->mem_size - ins.rva < 15 ? img->mem_size - ins.rva : 15) : 0;
+            const bool decoded = avail && ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, img->mem + ins.rva, avail, &in, ops));
+            mn = decoded ? (u16)in.mnemonic : (u16)ZYDIS_MNEMONIC_INVALID;
+            if (mn_index.data[mn] < 0) {
+                mn_index.data[mn] = (i32)mn_list.count;
+                vec_push(&mn_list, mn);
+            }
+            if (va != next_va) pb_u64(&m, 1, va);
+            if (ins.flow == FLOW_CALL && ins.target != RVA_NONE) pb_u64(&m, 2, base + ins.target);
+            if (mn_index.data[mn]) pb_i32(&m, 3, mn_index.data[mn]);
+            if (decoded)
+                for (u32 k = 0; k < in.operand_count_visible; ++k) pb_i32(&m, 4, operand_exprs(&st, in, ops[k], va));
         }
-        if (va != next_va) pb_u64(&m, 1, va);
-        if (ins.flow == FLOW_CALL && ins.target != RVA_NONE) pb_u64(&m, 2, base + ins.target);
-        if (mn_index.data[mn]) pb_i32(&m, 3, mn_index.data[mn]);
-        if (decoded)
-            for (u32 k = 0; k < in.operand_count_visible; ++k) pb_i32(&m, 4, operand_exprs(&st, in, ops[k], va));
         const u32 len = ins.len && ins.rva <= img->mem_size && ins.len <= img->mem_size - ins.rva ? ins.len : 0;
         pb_bytes(&m, 5, len ? img->mem + ins.rva : nullptr, len);
         pb_msg(&insns, 5, &m);
@@ -307,7 +478,10 @@ bool export_binexport(const Analysis* a, OutBuf* out, char* err, u32 err_cap) {
     }
     // Mnemonics (4): name 1.
     for (u32 i = 0; i < mn_list.count && ok; ++i) {
-        const char* s = mn_list.data[i] ? ZydisMnemonicGetString((ZydisMnemonic)mn_list.data[i]) : "invalid";
+        const char* s = nullptr;
+        if (img->arch == ARCH_ARM64) s = mn_list.data[i] ? arm64_mnemonic_name(mn_list.data[i]) : "invalid";
+        else if (img->arch == ARCH_ARM32) s = mn_list.data[i] ? arm32_mnemonic_name(mn_list.data[i]) : "invalid";
+        else s = mn_list.data[i] ? ZydisMnemonicGetString((ZydisMnemonic)mn_list.data[i]) : "invalid";
         pb_str(&m, 1, s ? s : "invalid");
         pb_msg(&top, 4, &m);
     }

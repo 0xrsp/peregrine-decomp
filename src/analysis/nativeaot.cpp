@@ -9,7 +9,9 @@
 #include "core/sort.h"
 #include "core/vec.h"
 #include "fmt/image.h"
+#include "types/convert.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -477,7 +479,55 @@ void sort_mts(Vec<NaoMethodTable>* v) {
     v->count = k;
 }
 
-// Adds r (and, transitively, its related type and interfaces) when it reads as a MethodTable.
+// Probes the optional trailing fields of a generic MethodTable for (GenericDefinition, GenericComposition).
+// GenericDefinition is a 4-byte relative pointer to a KIND==3 (GenericTypeDef) MethodTable whose base_size is
+// the generic arity (1..16); GenericComposition immediately follows (+4) and is either the single argument MT
+// (arity == 1) or an array of `arity` 4-byte relative pointers to argument MTs.
+bool read_generic_parts(const Ctx* c, const NaoMethodTable& mt, Rva* def_out, Rva args_out[16], u32* arity_out) {
+    if (!(mt.flags & NAO_MT_IS_GENERIC) || (mt.flags & NAO_MT_KIND_MASK) != 0) return false;
+    const Mem& m = c->m;
+    const u64 after = (u64)mt.rva + mt_header(m) + ((u64)mt.slots + mt.ifaces) * m.ptr;
+    for (u32 off = 0; off <= 24; off += 4) {
+        if (after + off + 8 > m.size) break;
+        const Rva def_rva = rdrel(m, (Rva)(after + off));
+        if (def_rva == RVA_NONE) continue;
+        NaoMethodTable def_mt;
+        if (!read_mt(c, def_rva, false, &def_mt)) continue;
+        if ((def_mt.flags & NAO_MT_KIND_MASK) != 0x00030000u) continue;
+        // .NET 9/10 stores generic arity in base_size; .NET 8 stores it in component size (flags & 0xFFFF).
+        const u32 arity = def_mt.base_size
+                              ? def_mt.base_size
+                              : ((def_mt.flags & NAO_MT_HAS_COMPONENT_SIZE) ? (def_mt.flags & 0xFFFFu) : 0u);
+        if (arity < 1 || arity > 16) continue;
+        const Rva comp_rva = rdrel(m, (Rva)(after + off + 4));
+        if (comp_rva == RVA_NONE) continue;
+        if (arity == 1) {
+            NaoMethodTable arg_mt;
+            if (read_mt(c, comp_rva, false, &arg_mt)) {
+                args_out[0] = comp_rva;
+            } else {
+                const Rva indirect = rdrel(m, comp_rva);
+                if (indirect == RVA_NONE || !read_mt(c, indirect, false, &arg_mt)) continue;
+                args_out[0] = indirect;
+            }
+        } else {
+            bool ok = true;
+            for (u32 k = 0; k < arity; ++k) {
+                const Rva ar = rdrel(m, comp_rva + k * 4);
+                NaoMethodTable arg_mt;
+                if (ar == RVA_NONE || !read_mt(c, ar, false, &arg_mt)) { ok = false; break; }
+                args_out[k] = ar;
+            }
+            if (!ok) continue;
+        }
+        *def_out = def_rva;
+        *arity_out = arity;
+        return true;
+    }
+    return false;
+}
+
+// Adds r (and, transitively, its related type, interfaces and generic definition/arguments) when it reads as a MethodTable.
 void add_mt_closure(Ctx* c, Vec<NaoMethodTable>* known, HashMap* seen, Rva r) {
     Vec<Rva> work = {};
     vec_push(&work, r);
@@ -492,6 +542,14 @@ void add_mt_closure(Ctx* c, Vec<NaoMethodTable>* known, HashMap* seen, Rva r) {
         if (mt.related != RVA_NONE) vec_push(&work, mt.related);
         const Rva vt = x + mt_header(c->m) + mt.slots * c->m.ptr;
         for (u32 i = 0; i < mt.ifaces; ++i) vec_push(&work, rdptr(c->m, vt + i * c->m.ptr));
+        if ((mt.flags & NAO_MT_IS_GENERIC) && (mt.flags & NAO_MT_KIND_MASK) == 0) {
+            Rva def_rva = RVA_NONE, args[16];
+            u32 arity = 0;
+            if (read_generic_parts(c, mt, &def_rva, args, &arity)) {
+                vec_push(&work, def_rva);
+                for (u32 k = 0; k < arity; ++k) vec_push(&work, args[k]);
+            }
+        }
     }
     vec_free(&work);
 }
@@ -554,35 +612,33 @@ void frozen_objects(Ctx* c, Vec<NaoString>* strs) {
     c->n->string_mt = string_mt;
 }
 
-// ---- reflection metadata: TypeMap ----
+// ---- reflection metadata: NativeHashtable, TypeMap, GenericsHashtable, InvokeMap ----
 
-void read_type_map(Ctx* c) {
-    const NaoSection* t = nao_section(c->n, nao_blob_section(NAO_BLOB_TYPE_MAP));
-    const NaoSection* x = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
-    if (!t || !x || t->size < 2 || !x->size) return;
-    const Mem& m = c->m;
-    if ((u64)t->start + t->size > m.size || (u64)x->start + x->size > m.size) return;
-    const u8* p = m.mem + t->start;
-    const u8* pend = p + t->size;
+template <typename Fn>
+bool walk_native_hashtable(const Mem& m, const NaoSection* tbl, Fn&& on_entry) {
+    if (!tbl || tbl->size < 2 || (u64)tbl->start + tbl->size > m.size) return false;
+    const u8* p = m.mem + tbl->start;
+    const u8* pend = p + tbl->size;
     const u32 header = p[0];
     const u32 shift = header >> 2, esize = header & 3;
-    if (shift > 24 || esize > 2) { warn(c->n, "malformed type map"); return; }
+    if (shift > 24 || esize > 2) return false;
     const u32 buckets = 1u << shift, isz = 1u << esize;
     const u8* base = p + 1;
     const u64 limit = (u64)(pend - base);
-    if ((u64)(buckets + 1) * isz > limit) { warn(c->n, "malformed type map"); return; }
+    if ((u64)(buckets + 1) * isz > limit) return false;
     auto bucket = [&](u32 i) -> u32 {
         u32 v = 0;
         memcpy(&v, base + (u64)i * isz, isz);
         return v;
     };
     u64 prev_e = 0;
-    for (u32 b = 0; b < buckets && c->map.count < t->size; ++b) {
+    u32 visited = 0;
+    for (u32 b = 0; b < buckets && visited < tbl->size; ++b) {
         u64 q = bucket(b);
         const u64 e = bucket(b + 1);
         if (q < prev_e || e < q || e > limit) break;
         prev_e = e;
-        while (q < e && c->map.count < t->size) {
+        while (q < e && visited < tbl->size) {
             ++q;                                    // low byte of the hash code
             const u8* at = base + q;
             i32 delta;
@@ -590,15 +646,53 @@ void read_type_map(Ctx* c) {
             if (!n) break;
             q += n;
             const i64 entry = (at - p) + (i64)delta;
-            if (entry <= 0 || entry >= (i64)t->size) continue;
-            u32 idx, tok;
-            const u8* ep = p + entry;
+            if (entry <= 0 || entry >= (i64)tbl->size) continue;
+            ++visited;
+            on_entry(p + entry, pend);
+        }
+    }
+    return true;
+}
+
+void read_type_map(Ctx* c) {
+    const NaoSection* t = nao_section(c->n, nao_blob_section(NAO_BLOB_TYPE_MAP));
+    const NaoSection* x = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
+    if (!t || !x || t->size < 2 || !x->size) return;
+    if ((u64)t->start + t->size > c->m.size || (u64)x->start + x->size > c->m.size) return;
+    if (!walk_native_hashtable(c->m, t, [&](const u8* ep, const u8* pend) {
+            u32 idx = 0, tok = 0;
             const u32 n1 = nao_read_unsigned(ep, pend, &idx);
             const u32 n2 = n1 ? nao_read_unsigned(ep + n1, pend, &tok) : 0;
-            if (!n2 || (u64)idx * 4 + 4 > x->size) continue;
-            const Rva mt = rdrel(m, x->start + idx * 4);
+            if (!n2 || (u64)idx * 4 + 4 > x->size) return;
+            const Rva mt = rdrel(c->m, x->start + idx * 4);
             if (mt != RVA_NONE) vec_push(&c->map, MapEntry{ mt, tok });
-        }
+        })) {
+        warn(c->n, "malformed type map");
+    }
+}
+
+// Seeds MethodTables of instantiated generic types from GenericsHashtable (blob 32 -> NativeReferences blob 31)
+// and TypeTemplateMap (blob 21 -> CommonFixups blob 8).
+void read_generics_tables(Ctx* c, Vec<NaoMethodTable>* mts, HashMap* seen) {
+    const NaoSection* gh = nao_section(c->n, nao_blob_section(NAO_BLOB_GENERICS_HASHTABLE));
+    const NaoSection* nr = nao_section(c->n, nao_blob_section(NAO_BLOB_NATIVE_REFERENCES));
+    if (gh && nr && gh->size >= 2 && nr->size >= 4 && (u64)nr->start + nr->size <= c->m.size) {
+        walk_native_hashtable(c->m, gh, [&](const u8* ep, const u8* pend) {
+            u32 ref_idx = 0;
+            if (!nao_read_unsigned(ep, pend, &ref_idx) || (u64)ref_idx * 4 + 4 > nr->size) return;
+            const Rva mt = rdrel(c->m, nr->start + ref_idx * 4);
+            if (mt != RVA_NONE) add_mt_closure(c, mts, seen, mt);
+        });
+    }
+    const NaoSection* tm = nao_section(c->n, nao_blob_section(NAO_BLOB_TYPE_TEMPLATE_MAP));
+    const NaoSection* fx = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
+    if (tm && fx && tm->size >= 2 && fx->size >= 4 && (u64)fx->start + fx->size <= c->m.size) {
+        walk_native_hashtable(c->m, tm, [&](const u8* ep, const u8* pend) {
+            u32 fixup_idx = 0;
+            if (!nao_read_unsigned(ep, pend, &fixup_idx) || (u64)fixup_idx * 4 + 4 > fx->size) return;
+            const Rva mt = rdrel(c->m, fx->start + fixup_idx * 4);
+            if (mt != RVA_NONE) add_mt_closure(c, mts, seen, mt);
+        });
     }
 }
 
@@ -636,18 +730,178 @@ void name_types(Ctx* c, Vec<NaoMethodTable>* mts) {
         md_type(&c->md, type, off, &s, 0, &budget);
         if (s.n && !strchr(s.buf, '?')) mts->data[k].name = keep(c, s.buf);
     }
-    // Arrays: the element type's name + "[]" (two rounds cover arrays of arrays).
-    for (u32 round = 0; round < 2; ++round)
+    // Fixpoint rounds: recursively name generic instantiations (`List`1<MyApp.Item>`) and arrays (`T[]`).
+    for (u32 round = 0; round < 6; ++round) {
+        u32 added = 0;
         for (u32 i = 0; i < mts->count; ++i) {
             NaoMethodTable& mt = mts->data[i];
+            if (mt.name) continue;
+            if ((mt.flags & NAO_MT_IS_GENERIC) && (mt.flags & NAO_MT_KIND_MASK) == 0) {
+                Rva def_rva = RVA_NONE, args[16];
+                u32 arity = 0;
+                if (!read_generic_parts(c, mt, &def_rva, args, &arity)) continue;
+                const int def_idx = find_mt(*mts, def_rva);
+                if (def_idx < 0 || !mts->data[def_idx].name) continue;
+                bool all_named = true;
+                for (u32 k = 0; k < arity; ++k) {
+                    const int ai = find_mt(*mts, args[k]);
+                    if (ai < 0 || !mts->data[ai].name) { all_named = false; break; }
+                }
+                if (!all_named) continue;
+                Sb s = {};
+                sb_str(&s, mts->data[def_idx].name);
+                sb_put(&s, "<", 1);
+                for (u32 k = 0; k < arity; ++k) {
+                    if (k) sb_put(&s, ",", 1);
+                    const int ai = find_mt(*mts, args[k]);
+                    sb_str(&s, mts->data[ai].name);
+                }
+                sb_put(&s, ">", 1);
+                if (s.n) {
+                    mt.name = keep(c, s.buf);
+                    ++c->n->generic_named_types;
+                    ++added;
+                }
+                continue;
+            }
             const u32 et = (mt.flags & NAO_MT_ELEMENT_TYPE_MASK) >> 26;
-            if (mt.name || (mt.flags & NAO_MT_KIND_MASK) != 0x00020000 || (et != 0x17 && et != 0x18)) continue;
-            const int e = find_mt(*mts, mt.related);
-            if (e < 0 || !mts->data[e].name) continue;
-            char buf[MAX_NAME];
-            snprintf(buf, sizeof(buf), "%s[]", mts->data[e].name);
-            mt.name = keep(c, buf);
+            if ((mt.flags & NAO_MT_KIND_MASK) == 0x00020000 && (et == 0x17 || et == 0x18)) {
+                const int e = find_mt(*mts, mt.related);
+                if (e < 0 || !mts->data[e].name) continue;
+                char buf[MAX_NAME];
+                snprintf(buf, sizeof(buf), "%s[]", mts->data[e].name);
+                mt.name = keep(c, buf);
+                ++added;
+            }
         }
+        if (!added) break;
+    }
+}
+
+bool valid_method_name(const char* s, u32 n) {
+    if (!n || n > 200) return false;
+    for (u32 i = 0; i < n; ++i) {
+        const u8 ch = (u8)s[i];
+        if (ch < 0x21 || ch >= 0x7F) return false;
+    }
+    return true;
+}
+
+// Reads a NativeFormat Method record's name (flags, implFlags, name ConstantStringValue) from EmbeddedMetadata.
+bool md_method_name(const Md* m, u32 off, Sb* out) {
+    if (!off || off >= m->size) return false;
+    u32 o = off;
+    md_u(m, &o);                // flags
+    md_u(m, &o);                // implFlags
+    const u32 name_off = md_u(m, &o);
+    if (!name_off || name_off >= m->size) return false;
+    const u32 before = out->n;
+    md_string(m, name_off, out);
+    return valid_method_name(out->buf + before, out->n - before);
+}
+
+// Reads a length-prefixed UTF-8 method name from NativeLayoutInfo (blob 30).
+bool nli_method_name(const u8* p, u32 size, u32 off, Sb* out) {
+    if (off >= size) return false;
+    u32 len = 0;
+    const u32 n = nao_read_unsigned(p + off, p + size, &len);
+    if (!n || !len || len > 200 || (u64)off + n + len > size) return false;
+    const char* s = (const char*)p + off + n;
+    if (!valid_method_name(s, len)) return false;
+    sb_put(out, s, len);
+    return true;
+}
+
+// InvokeMap (blob 6): reflection-enabled methods missing from StackTraceMap (works even in stripped builds).
+// Entry layout (.NET 8/9/10): flags, methodHandle (or nameAndSig in .NET 8/9 when !(flags & 0x04)),
+// declaringTypeIdx (CommonFixups), [if flags & 0x20: entrypointIdx (CommonFixups)], ...
+void read_invoke_map(Ctx* c, Vec<NaoMethod>* out) {
+    const NaoSection* tbl = nao_section(c->n, nao_blob_section(NAO_BLOB_INVOKE_MAP));
+    const NaoSection* fx = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
+    if (!tbl || !fx || tbl->size < 2 || fx->size < 4) return;
+    if ((u64)tbl->start + tbl->size > c->m.size || (u64)fx->start + fx->size > c->m.size) return;
+    const NaoSection* nli = nao_section(c->n, nao_blob_section(NAO_BLOB_NATIVE_LAYOUT_INFO));
+    const u8* nli_p = nli && nli->size && (u64)nli->start + nli->size <= c->m.size ? c->m.mem + nli->start : nullptr;
+    const u32 nli_sz = nli_p ? nli->size : 0;
+
+    walk_native_hashtable(c->m, tbl, [&](const u8* ep, const u8* pend) {
+        u32 flags = 0, mh = 0, decl_idx = 0, ep_idx = 0;
+        u32 n = nao_read_unsigned(ep, pend, &flags);
+        if (!n || !(flags & 0x20u)) return;         // 0x20 = HasEntrypoint
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &mh);
+        if (!n) return;
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &decl_idx);
+        if (!n) return;
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &ep_idx);
+        if (!n) return;
+        if ((u64)decl_idx * 4 + 4 > fx->size || (u64)ep_idx * 4 + 4 > fx->size) return;
+        const Rva decl_mt = rdrel(c->m, fx->start + decl_idx * 4);
+        const Rva target = rdrel(c->m, fx->start + ep_idx * 4);
+        if (decl_mt == RVA_NONE || target == RVA_NONE || !image_is_exec(c->img, target)) return;
+        const int mi = find_mt(c->mts, decl_mt);
+        if (mi < 0 || !c->mts.data[mi].name) return;
+        Sb mname = {};
+        bool got_name = false;
+        const bool try_md = c->have_md && ((flags & 0x04u) || c->n->rtr_major >= 16 || c->n->rtr_major == 0);
+        if (try_md) got_name = md_method_name(&c->md, mh, &mname);
+        if (!got_name && nli_p && !(flags & 0x04u)) {
+            mname = {};
+            got_name = nli_method_name(nli_p, nli_sz, mh, &mname);
+        }
+        if (!got_name) return;
+        Sb full = {};
+        sb_str(&full, c->mts.data[mi].name);
+        sb_str(&full, "::");
+        sb_put(&full, mname.buf, mname.n);
+        vec_push(out, NaoMethod{ target, keep(c, full.buf) });
+    });
+}
+
+// VirtualInvokeMap (blob 7): declaringTypeIdx (CommonFixups), nameAndSig (NativeLayoutInfo), flags, slot.
+void read_virtual_invoke_map(Ctx* c, Vec<NaoMethod>* methods_out, Vec<NaoVSlot>* slots_out) {
+    const NaoSection* tbl = nao_section(c->n, nao_blob_section(NAO_BLOB_VIRTUAL_INVOKE_MAP));
+    const NaoSection* fx = nao_section(c->n, nao_blob_section(NAO_BLOB_COMMON_FIXUPS));
+    const NaoSection* nli = nao_section(c->n, nao_blob_section(NAO_BLOB_NATIVE_LAYOUT_INFO));
+    if (!tbl || !fx || !nli || tbl->size < 2 || fx->size < 4 || !nli->size) return;
+    if ((u64)tbl->start + tbl->size > c->m.size || (u64)fx->start + fx->size > c->m.size ||
+        (u64)nli->start + nli->size > c->m.size)
+        return;
+    const u8* nli_p = c->m.mem + nli->start;
+
+    walk_native_hashtable(c->m, tbl, [&](const u8* ep, const u8* pend) {
+        u32 decl_idx = 0, name_off = 0, flags = 0, slot = 0;
+        u32 n = nao_read_unsigned(ep, pend, &decl_idx);
+        if (!n) return;
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &name_off);
+        if (!n) return;
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &flags);
+        if (!n) return;
+        (void)flags;
+        ep += n;
+        n = nao_read_unsigned(ep, pend, &slot);
+        if (!n || (u64)decl_idx * 4 + 4 > fx->size) return;
+        const Rva decl_mt = rdrel(c->m, fx->start + decl_idx * 4);
+        if (decl_mt == RVA_NONE) return;
+        const int mi = find_mt(c->mts, decl_mt);
+        if (mi < 0 || slot >= c->mts.data[mi].slots) return;
+        Sb mname = {};
+        if (!nli_method_name(nli_p, nli->size, name_off, &mname)) return;
+        const char* short_name = keep(c, mname.buf);
+        vec_push(slots_out, NaoVSlot{ decl_mt, (u16)slot, 0, short_name });
+        const Rva target = rdptr(c->m, decl_mt + mt_header(c->m) + slot * c->m.ptr);
+        if (target != RVA_NONE && image_is_exec(c->img, target) && c->mts.data[mi].name) {
+            Sb full = {};
+            sb_str(&full, c->mts.data[mi].name);
+            sb_str(&full, "::");
+            sb_put(&full, mname.buf, mname.n);
+            vec_push(methods_out, NaoMethod{ target, keep(c, full.buf) });
+        }
+    });
 }
 
 // ---- stack-trace metadata ----
@@ -826,6 +1080,200 @@ const NaoMethodTable* nao_mt_at(const NaoInfo* n, Rva rva) {
     return lo < n->mt_count && n->mts[lo].rva == rva ? &n->mts[lo] : nullptr;
 }
 
+const char* nao_vslot_name(const NaoInfo* n, Rva mt, u16 slot) {
+    if (!n || !n->vslot_count) return nullptr;
+    const u64 key = ((u64)mt << 16) | slot;
+    u32 lo = 0, hi = n->vslot_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        const u64 mk = ((u64)n->vslots[mid].mt << 16) | n->vslots[mid].slot;
+        if (mk < key) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n->vslot_count && n->vslots[lo].mt == mt && n->vslots[lo].slot == slot ? n->vslots[lo].name : nullptr;
+}
+
+namespace {
+
+void nao_sanitize_ident(const char* src, char* dst, u32 cap) {
+    u32 k = 0;
+    for (const char* p = src; p && *p && k + 1 < cap; ++p) {
+        const char ch = *p;
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') {
+            dst[k++] = ch;
+        } else if (k && dst[k - 1] != '_') {
+            dst[k++] = '_';
+        }
+    }
+    while (k && dst[k - 1] == '_') --k;
+    if (!k) {
+        dst[0] = '_';
+        k = 1;
+    } else if (dst[0] >= '0' && dst[0] <= '9' && k + 1 < cap) {
+        memmove(dst + 1, dst, k);
+        dst[0] = '_';
+        ++k;
+    }
+    dst[k] = 0;
+}
+
+const NaoMethod* nao_find_method(const NaoMethod* list, u32 count, Rva rva) {
+    u32 lo = 0, hi = count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (list[mid].rva < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < count && list[lo].rva == rva ? &list[lo] : nullptr;
+}
+
+void sort_dedupe_methods(Vec<NaoMethod>* v) {
+    if (v->count < 2) return;
+    NaoMethod* tmp = (NaoMethod*)malloc((size_t)v->count * sizeof(NaoMethod));
+    if (tmp) radix_sort(v->data, tmp, v->count, [](const NaoMethod& x) { return x.rva; });
+    free(tmp);
+    u32 k = 0;
+    for (u32 i = 0; i < v->count; ++i)
+        if (!k || v->data[k - 1].rva != v->data[i].rva) v->data[k++] = v->data[i];
+    v->count = k;
+}
+
+void sort_dedupe_vslots(Vec<NaoVSlot>* v) {
+    if (v->count < 2) return;
+    NaoVSlot* tmp = (NaoVSlot*)malloc((size_t)v->count * sizeof(NaoVSlot));
+    if (tmp) radix_sort(v->data, tmp, v->count, [](const NaoVSlot& x) { return ((u64)x.mt << 16) | x.slot; });
+    free(tmp);
+    u32 k = 0;
+    for (u32 i = 0; i < v->count; ++i)
+        if (!k || v->data[k - 1].mt != v->data[i].mt || v->data[k - 1].slot != v->data[i].slot)
+            v->data[k++] = v->data[i];
+    v->count = k;
+}
+
+}  // namespace
+
+bool nao_types_build(TypeTable* t, const NaoInfo* n, const Image* img, DebugTypes* out) {
+    if (!t || !n || !img || !n->mt_count) return false;
+    const u32 ps = image_ptr_size(img);
+    const u32 hdr = 16 + ps;
+    const u32 void_ptr = types_pointer(t, T_VOID);
+    static const char* const obj_slots[] = { "ToString", "Equals", "GetHashCode" };
+
+    Vec<Member> members = {};
+    Vec<u32> used_names = {};
+    u32 built = 0;
+    for (u32 i = 0; i < n->mt_count; ++i) {
+        const NaoMethodTable& mt = n->mts[i];
+        if (!mt.name || (mt.flags & NAO_MT_KIND_MASK) != 0) continue;
+
+        char cname[240];
+        nao_sanitize_ident(mt.name, cname, sizeof(cname));
+        if (types_find_tag(t, cname)) {
+            char dis[260];
+            snprintf(dis, sizeof(dis), "%s_%X", cname, mt.rva);
+            memcpy(cname, dis, sizeof(cname) - 1);
+            cname[sizeof(cname) - 1] = 0;
+        }
+        char vt_name[260];
+        snprintf(vt_name, sizeof(vt_name), "%s_vtable", cname);
+
+        const u32 obj_id = types_tag(t, TK_STRUCT, cname);
+        const u32 vt_id = types_tag(t, TK_STRUCT, vt_name);
+        if (!obj_id || !vt_id) continue;
+
+        const u32 self_ptr = types_pointer(t, obj_id);
+        Param self_p = {};
+        self_p.type = self_ptr;
+        self_p.name = types_intern(t, "__this", 6);
+        const u32 slot_fn_ptr = types_pointer(t, types_func(t, T_VOID, &self_p, 1, CC_DEFAULT, 0));
+
+        members.count = 0;
+        used_names.count = 0;
+        auto push_m = [&](const char* nm, u32 ty, u32 off) {
+            Member m = {};
+            m.name = types_intern(t, nm, (u32)strlen(nm));
+            m.type = ty;
+            m.offset = off;
+            vec_push(&members, m);
+        };
+        push_m("flags", T_UINT, 0);
+        push_m("base_size", T_UINT, 4);
+        push_m("related", void_ptr, 8);
+        push_m("slots", T_USHORT, 8 + ps);
+        push_m("ifaces", T_USHORT, 10 + ps);
+
+        const u32 slot_cap = mt.slots < 512 ? mt.slots : 512;
+        for (u32 s = 0; s < slot_cap; ++s) {
+            const char* raw_slot = nullptr;
+            // Walk base chain for VirtualInvokeMap slot names (capped against crafted cycles).
+            u32 depth = 0;
+            for (const NaoMethodTable* cur = &mt; cur && !raw_slot && depth < 64; ++depth) {
+                raw_slot = nao_vslot_name(n, cur->rva, (u16)s);
+                if (raw_slot) break;
+                cur = cur->related != RVA_NONE && (cur->flags & NAO_MT_KIND_MASK) == 0 ? nao_mt_at(n, cur->related) : nullptr;
+            }
+            if (!raw_slot && img->mem) {
+                const u64 at = (u64)mt.rva + hdr + (u64)s * ps;
+                if (at + ps <= img->mem_size) {
+                    u64 va = 0;
+                    memcpy(&va, img->mem + at, ps);
+                    const Rva target = image_rva(img, va);
+                    if (target != RVA_NONE) {
+                        const NaoMethod* m = nao_find_method(n->methods, n->method_count, target);
+                        if (!m) m = nao_find_method(n->invoke_methods, n->invoke_method_count, target);
+                        if (m && m->name) {
+                            const char* col = strstr(m->name, "::");
+                            raw_slot = col ? col + 2 : m->name;
+                        }
+                    }
+                }
+            }
+            char mname[160];
+            if (raw_slot && raw_slot[0]) {
+                nao_sanitize_ident(raw_slot, mname, sizeof(mname));
+            } else if (s < 3) {
+                snprintf(mname, sizeof(mname), "%s", obj_slots[s]);
+            } else {
+                snprintf(mname, sizeof(mname), "vslot_%u", s);
+            }
+            u32 nm_id = types_intern(t, mname, (u32)strlen(mname));
+            bool dup = false;
+            for (u32 u = 0; u < used_names.count; ++u)
+                if (used_names.data[u] == nm_id) { dup = true; break; }
+            if (dup) {
+                char alt[180];
+                snprintf(alt, sizeof(alt), "%s_%u", mname, s);
+                nm_id = types_intern(t, alt, (u32)strlen(alt));
+            }
+            vec_push(&used_names, nm_id);
+            Member m = {};
+            m.name = nm_id;
+            m.type = slot_fn_ptr;
+            m.offset = hdr + s * ps;
+            vec_push(&members, m);
+        }
+        const u32 vt_size = hdr + slot_cap * ps;
+        types_define_record_explicit(t, vt_id, members.data, members.count, vt_size, ps);
+
+        Member obj_m = {};
+        obj_m.name = types_intern(t, "__mt", 4);
+        obj_m.type = types_pointer(t, vt_id);
+        obj_m.offset = 0;
+        u32 obj_size = mt.base_size >= ps ? mt.base_size : ps;
+        if (obj_size > (1u << 20)) obj_size = ps;
+        types_define_record_explicit(t, obj_id, &obj_m, 1, obj_size, ps);
+        ++built;
+        if (out) {
+            out->stats.records += 2;
+            vec_push(&out->data, DebugTyped{ mt.rva, vt_id });
+        }
+    }
+    vec_free(&members);
+    vec_free(&used_names);
+    if (out && out->data.count) debug_typed_sort(&out->data);
+    return built != 0;
+}
+
 const char* nao_section_name(i32 id) {
     switch (id) {
         case 200: return "StringTable";
@@ -858,7 +1306,7 @@ bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
     *n = {};
     n->debug_header = n->rtr = n->hydrated = n->string_mt = RVA_NONE;
     if ((img->format != FMT_PE && img->format != FMT_ELF && img->format != FMT_MACHO) ||
-        (img->arch != ARCH_X64 && img->arch != ARCH_X86) || !img->mem) return false;
+        (img->arch != ARCH_X64 && img->arch != ARCH_X86 && img->arch != ARCH_ARM64 && img->arch != ARCH_ARM32) || !img->mem) return false;
     Ctx c = {};
     c.n = n;
     c.arena = arena;
@@ -887,25 +1335,44 @@ bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
     frozen_objects(&c, &strs);
     read_type_map(&c);
     setup_metadata(&c);
-    // MethodTables: frozen objects' types, the type map, their bases / interfaces, then the strict scan.
+    // MethodTables: frozen objects' types, the type map, generics tables, their bases / interfaces / generic args,
+    // then the strict scan (and generic closures of newly discovered generic MTs).
     HashMap seen_mts = {};
     if (n->string_mt != RVA_NONE) add_mt_closure(&c, &c.mts, &seen_mts, n->string_mt);
     for (u32 i = 0; i < c.map.count; ++i) add_mt_closure(&c, &c.mts, &seen_mts, c.map.data[i].mt);
-    hm_free(&seen_mts);
+    read_generics_tables(&c, &c.mts, &seen_mts);
     sort_mts(&c.mts);
+    const u32 before_scan = c.mts.count;
     scan_mts(&c, &c.mts);
+    if (c.mts.count > before_scan) {
+        const u32 snap = c.mts.count;
+        for (u32 i = 0; i < snap; ++i) {
+            const NaoMethodTable mt = c.mts.data[i];
+            if ((mt.flags & NAO_MT_IS_GENERIC) && (mt.flags & NAO_MT_KIND_MASK) == 0) {
+                Rva def_rva = RVA_NONE, args[16];
+                u32 arity = 0;
+                if (read_generic_parts(&c, mt, &def_rva, args, &arity)) {
+                    add_mt_closure(&c, &c.mts, &seen_mts, def_rva);
+                    for (u32 k = 0; k < arity; ++k) add_mt_closure(&c, &c.mts, &seen_mts, args[k]);
+                }
+            }
+        }
+        sort_mts(&c.mts);
+    }
+    hm_free(&seen_mts);
     name_types(&c, &c.mts);
+
     Vec<NaoMethod> methods = {};
     read_stack_trace_map(&c, &methods);
-    if (methods.count > 1) {
-        NaoMethod* tmp = (NaoMethod*)malloc((size_t)methods.count * sizeof(NaoMethod));
-        if (tmp) radix_sort(methods.data, tmp, methods.count, [](const NaoMethod& x) { return x.rva; });
-        free(tmp);
-        u32 k = 0;
-        for (u32 i = 0; i < methods.count; ++i)
-            if (!k || methods.data[k - 1].rva != methods.data[i].rva) methods.data[k++] = methods.data[i];
-        methods.count = k;
-    }
+    sort_dedupe_methods(&methods);
+
+    Vec<NaoMethod> invoke_methods = {};
+    Vec<NaoVSlot> vslots = {};
+    read_invoke_map(&c, &invoke_methods);
+    read_virtual_invoke_map(&c, &invoke_methods, &vslots);
+    sort_dedupe_methods(&invoke_methods);
+    sort_dedupe_vslots(&vslots);
+
     n->mts = c.mts.count ? arena_push_array<NaoMethodTable>(arena, c.mts.count) : nullptr;
     if (n->mts) {
         memcpy(n->mts, c.mts.data, (size_t)c.mts.count * sizeof(NaoMethodTable));
@@ -922,8 +1389,20 @@ bool nao_open(NaoInfo* n, Arena* arena, Image* img) {
         memcpy(n->methods, methods.data, (size_t)methods.count * sizeof(NaoMethod));
         n->method_count = methods.count;
     }
+    n->invoke_methods = invoke_methods.count ? arena_push_array<NaoMethod>(arena, invoke_methods.count) : nullptr;
+    if (n->invoke_methods) {
+        memcpy(n->invoke_methods, invoke_methods.data, (size_t)invoke_methods.count * sizeof(NaoMethod));
+        n->invoke_method_count = invoke_methods.count;
+    }
+    n->vslots = vslots.count ? arena_push_array<NaoVSlot>(arena, vslots.count) : nullptr;
+    if (n->vslots) {
+        memcpy(n->vslots, vslots.data, (size_t)vslots.count * sizeof(NaoVSlot));
+        n->vslot_count = vslots.count;
+    }
     vec_free(&strs);
     vec_free(&methods);
+    vec_free(&invoke_methods);
+    vec_free(&vslots);
     vec_free(&c.mts);
     vec_free(&c.map);
     return true;

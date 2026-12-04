@@ -5,6 +5,7 @@
 #include "analysis/crypto.h"
 #include "analysis/dynimport.h"
 #include "analysis/objc.h"
+#include "arch/arch.h"
 #include "core/sort.h"
 #include "core/jobs.h"
 #include "core/profile.h"
@@ -122,7 +123,9 @@ static void free_builder(Builder* b) {
     vec_free(&b->work);
     vec_free(&b->call_work);
     vec_free(&b->work_cs);
+    vec_free(&b->work_isa);
     vec_free(&b->seg_runs);
+    vec_free(&b->isa_runs);
     vec_free(&b->insns);
     vec_free(&b->insns_spare);
     for (u32 i = 0; i < ARRAY_COUNT(b->slice_insns); ++i) {
@@ -138,6 +141,7 @@ static void free_builder(Builder* b) {
     vec_free(&b->edges);
     vec_free(&b->funcs);
     vec_free(&b->xrefs);
+    vec_free(&b->vsa_xrefs);
     vec_free(&b->xrefs_from);
     vec_free(&b->strings);
     vec_free(&b->cases);
@@ -228,6 +232,8 @@ static bool snapshot_round(const Builder* b, Analysis* pv) {
     pv->sig_hit_count = b->sig_hits.count;
     pv->seg_runs = copy_out(&plan, b->seg_runs);
     pv->seg_run_count = pv->seg_runs ? b->seg_runs.count : 0;
+    pv->isa_runs = b->isa_runs.count ? copy_out(&plan, b->isa_runs) : nullptr;
+    pv->isa_run_count = pv->isa_runs ? b->isa_runs.count : 0;
     pv->overlaps = b->overlaps.count ? copy_out(&plan, b->overlaps) : nullptr;
     pv->overlap_count = pv->overlaps ? b->overlaps.count : 0;
     const DepthState& d = b->d;
@@ -242,7 +248,7 @@ static bool snapshot_round(const Builder* b, Analysis* pv) {
     pv->labels = copy_out(&plan, d.labels);
     pv->label_count = d.labels.count;
     bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
-              pv->strings && pv->sig_hits && pv->seg_runs && (!b->overlaps.count || pv->overlaps) && pv->switches &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!b->isa_runs.count || pv->isa_runs) && (!b->overlaps.count || pv->overlaps) && pv->switches &&
               pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
               pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables && pv->labels;
     if (!ok) { analysis_free(pv); return false; }
@@ -306,6 +312,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
     pv->strings = copy_raw(&plan, src->strings, src->string_count);
     pv->sig_hits = copy_raw(&plan, src->sig_hits, src->sig_hit_count);
     pv->seg_runs = copy_raw(&plan, src->seg_runs, src->seg_run_count);
+    pv->isa_runs = src->isa_run_count ? copy_raw(&plan, src->isa_runs, src->isa_run_count) : nullptr;
     pv->overlaps = src->overlap_count ? copy_raw(&plan, src->overlaps, src->overlap_count) : nullptr;
     pv->switches = copy_raw(&plan, src->switches, src->switch_count);
     pv->eh = { copy_raw(&plan, src->eh.funcs, src->eh.func_count), src->eh.func_count,
@@ -324,7 +331,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
                    src->frames.slot_count };
     pv->labels = copy_raw(&plan, src->labels, src->label_count);
     bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
-              pv->strings && pv->sig_hits && pv->seg_runs && (!src->overlap_count || pv->overlaps) && pv->switches &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!src->isa_run_count || pv->isa_runs) && (!src->overlap_count || pv->overlaps) && pv->switches &&
               pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
               pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables &&
               (!src->frames.frames || pv->frames.frames) && (!src->frames.slots || pv->frames.slots) && pv->labels;
@@ -338,6 +345,7 @@ static bool snapshot_analysis(const Analysis* src, Analysis* pv) {
     pv->string_count = src->string_count;
     pv->sig_hit_count = src->sig_hit_count;
     pv->seg_run_count = src->seg_run_count;
+    pv->isa_run_count = src->isa_run_count;
     pv->overlap_count = src->overlap_count;
     pv->switch_count = src->switch_count;
     pv->label_count = src->label_count;
@@ -356,9 +364,9 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
     if (!arena_init(&a->arena, ARENA_RESERVE)) return false;
     a->bytes = arena_push_array<u8>(&a->arena, p->img.mem_size ? p->img.mem_size : 1);
     if (!a->bytes) { analysis_free(a); return false; }
-    if (!isa_is_x86(p->img.isa)) {          // bytecode only (class / dex / wasm / pyc / bundles): no x86 pipeline
+    if (!isa_is_native(p->img.isa)) {        // bytecode only (class / dex / wasm / pyc / bundles): no native pipeline
         if (progress) progress->phase.store(AP_CFG, std::memory_order_relaxed);
-        bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a);
+        bool vm_ok = vm_empty_tables(a) && crypto_scan(a, nullptr) && vm_analyze(a, opts);
         if (!vm_ok) { analysis_free(a); return false; }
         a->stats.rounds = 1;
         a->stats.ms_total = (timer_now() - t0) * 1000.0;
@@ -415,6 +423,29 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.ms_discover += (t2 - t1) * 1000.0;
         a->stats.ms_cfg += (timer_now() - t2) * 1000.0;
         a->stats.rounds = round + 1;
+        if (!ok) break;
+        // VSA feedback: resolve indirect jumps / calls missed by pattern switch matching (bounded to 2 rounds).
+        for (u32 vr = 0; ok && vr < 2 && !cancelled(&b); ++vr) {
+            ProfScope ps("an:vsa");
+            if (!resolve_vsa(&b)) break;
+            set_phase(&b, AP_DISCOVER);
+            const f64 tv1 = timer_now();
+            ok = run_worklist(&b);
+            if (ok) {
+                for (u32 si = 0; si < 16 && ok; ++si) {
+                    const f64 ts = timer_now();
+                    const u32 sn = resolve_switches(&b);
+                    pass_time(&b, PASS_SWITCHES, ts);
+                    if (!sn) break;
+                    ok = run_worklist(&b);
+                }
+            }
+            const f64 tv2 = timer_now();
+            set_phase(&b, AP_CFG);
+            ok = ok && build_cfg(&b);
+            a->stats.ms_discover += (tv2 - tv1) * 1000.0;
+            a->stats.ms_cfg += (timer_now() - tv2) * 1000.0;
+        }
         if (!ok) break;
         const f64 t5 = timer_now();
         {
@@ -515,7 +546,10 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.sig_matches = b.sig_hits.count;
         a->seg_runs = copy_out(&plan, b.seg_runs);
         a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
-        ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
+        a->isa_runs = b.isa_runs.count ? copy_out(&plan, b.isa_runs) : nullptr;
+        a->isa_run_count = a->isa_runs ? b.isa_runs.count : 0;
+        ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings &&
+             (!b.isa_runs.count || a->isa_runs);
         const DepthState& d = b.d;
         a->switches = copy_out(&plan, d.switches);
         a->switch_count = d.switches.count;
@@ -590,7 +624,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
                     syscall_collect(s);
                     ((Analysis*)s->a)->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - t) * 1000.0;
                 }, &sys);
-            ok = vm_analyze(a);
+            ok = vm_analyze(a, opts);
             tp = timer_now();
             ok = ok && dynimport_scan(a);
             a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
@@ -605,7 +639,7 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
             tp = timer_now();
             ok = ok && syscall_scan(a);             // system call numbers / names (lowlevel.h)
             a->stats.ms_pass[PASS_SYSCALLS] = (timer_now() - tp) * 1000.0;
-            ok = ok && vm_analyze(a);               // bytecode methods of mixed images (.NET IL next to x86), Func.isa
+            ok = ok && vm_analyze(a, opts);         // bytecode methods of mixed images (.NET IL next to x86), Func.isa
             tp = timer_now();
             ok = ok && dynimport_scan(a);           // GetProcAddress / dlsym / API hashes (dynimport.h); keeps func ids: after vm
             a->stats.ms_pass[PASS_DYNIMPORTS] = (timer_now() - tp) * 1000.0;
@@ -656,7 +690,7 @@ void an_build_dynimport_lookup(Analysis* a) {
     u32 valid = 0;
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
-        if (d.slot != RVA_NONE && (d.name || d.kind == DI_MODULE)) ++valid;
+        if (d.slot != RVA_NONE && (d.name || (d.flags & DIF_ORDINAL) || d.kind == DI_MODULE)) ++valid;
     }
     if (!valid) { L->dyn_slots = nullptr; L->dyn_slot_mask = 0; return; }
     u32 cap = 16;
@@ -667,7 +701,7 @@ void an_build_dynimport_lookup(Analysis* a) {
     const u32 mask = cap - 1;
     for (u32 i = 0; i < a->dynimport_count; ++i) {
         const DynImport& d = a->dynimports[i];
-        if (d.slot == RVA_NONE || (!d.name && d.kind != DI_MODULE)) continue;
+        if (d.slot == RVA_NONE || (!d.name && !(d.flags & DIF_ORDINAL) && d.kind != DI_MODULE)) continue;
         u32 s = (d.slot * 2654435761u) & mask;
         while (tbl[s].slot != RVA_NONE && tbl[s].slot != d.slot) s = (s + 1) & mask;
         if (tbl[s].slot == RVA_NONE) tbl[s] = { d.slot, i };     // first match wins (matches linear scan)
@@ -834,6 +868,22 @@ u64 an_cs_base(const Analysis* a, Rva rva) {
     return cs == NO_CS ? X86_CS_UNKNOWN : cs;
 }
 
+u8 an_isa_at(const Analysis* a, Rva rva) {
+    if (a && a->isa_run_count) {
+        u32 lo = 0, hi = a->isa_run_count;
+        while (lo < hi) {
+            const u32 mid = (lo + hi) / 2;
+            if (a->isa_runs[mid].rva <= rva) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo) {
+            const IsaRange& r = a->isa_runs[lo - 1];
+            if (rva - r.rva < r.size) return r.isa;
+        }
+    }
+    return a && a->prog ? image_isa_at(&a->prog->img, rva) : ISA_X64;
+}
+
 u32 an_string_at(const Analysis* a, Rva rva) {
     u32 lo = 0, hi = a->string_count;
     while (lo < hi) {
@@ -938,15 +988,24 @@ const char* an_name_at(const Analysis* a, Rva rva, char* buf, u32 cap) {
         if (const char* label = an_label_at(a, rva)) return label;
     if ((flags & BF_XREF_TO) && a->dynimport_count)
         if (const DynImport* d = an_dynimport_slot(a, rva)) {     // pointer global filled by GetProcAddress & co.
-            if (d->kind == DI_MODULE || !d->name) {
+            if (d->kind == DI_MODULE) {
                 const char* lib = d->lib ? d->lib : "lib";
                 const char* leaf = lib;
                 for (const char* p = lib; *p; ++p)
                     if (*p == '\\' || *p == '/') leaf = p + 1;
                 const char* dot = strrchr(leaf, '.');
                 snprintf(buf, cap, "hmod_%.*s", dot ? (int)(dot - leaf) : (int)strlen(leaf), leaf);
-            } else {
+            } else if (d->name) {
                 snprintf(buf, cap, "dyn_%s", d->name);
+            } else if (d->flags & DIF_ORDINAL) {
+                snprintf(buf, cap, "dyn_ord_%u", (unsigned)d->ordinal);
+            } else {
+                const char* lib = d->lib ? d->lib : "lib";
+                const char* leaf = lib;
+                for (const char* p = lib; *p; ++p)
+                    if (*p == '\\' || *p == '/') leaf = p + 1;
+                const char* dot = strrchr(leaf, '.');
+                snprintf(buf, cap, "hmod_%.*s", dot ? (int)(dot - leaf) : (int)strlen(leaf), leaf);
             }
             return buf;
         }
@@ -996,6 +1055,9 @@ u32 an_format_insn(const Analysis* a, Rva rva, char* buf, u32 cap) {
         return isa_format_text(&c, isa, rva, buf, cap, an_symbolize, (void*)a);
     }
     const u32 left = img->mem_size - rva;
+    const u8 isa = an_isa_at(a, rva);
+    if (isa_is_arm(isa))
+        return arch_format(isa, img->mem + rva, left < 4 ? left : 4, img->base + rva, buf, cap, an_symbolize, (void*)a);
     return x86_format_cs(img->arch, img->mem + rva, left < 15 ? left : 15, img->base + rva, an_cs_base(a, rva), buf, cap,
                          an_symbolize, (void*)a);
 }

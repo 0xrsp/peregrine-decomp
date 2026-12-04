@@ -23,6 +23,7 @@ enum Kind : u8 {
     K_DARKSIDE, K_CARBANAK, K_ZLOADER, K_SMOKE, K_CHROL8, K_ADDROR4, K_SHIFTXOR, K_SMT, K_XORSHR8, K_SHR1SHL7,
     K_BRC4, K_BLISTER, K_BABBLE, K_DEEDRAT, K_LOCKBIT4, K_SW2, K_OBF2,
     K_MSF, K_MSF_IV, K_LOCKBIT3_MOD,    // module + function
+    K_CHRYSALIS, K_MARU, K_DANABOT, K_SINGLE_CAMPER, K_MURMUR2, K_CRC64,
 };
 enum Op : u8 { OP_ADD, OP_XOR };
 enum Fin : u8 { FIN_NONE, FIN_ROT, FIN_ADD, FIN_XOR, FIN_NOT, FIN_MASK, FIN_MUL };
@@ -173,6 +174,15 @@ const Row ROWS[] = {
     // ---- libraries ----
     { "syswhispers", K_SW2, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0x832E83AB, 0, { H_ROT(8), H_ROT(24) } },
     { "obfusheader", K_OBF2, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { Hint{ HN_OBF2, 0 } } },
+    // ---- appended HashDB rows (never reorder above: row ids are stored in .pgcache) ----
+    { "chrysalis", K_CHRYSALIS, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0x01000193, 0x811C9DC5, 0, { H_IMM(0x85EBCA6B), H_IMM(0xC2B2AE35) } },
+    { "d0nut", K_MARU, 64, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_ROT(8), H_ROT(29), H_IMM(27) } },
+    { "danabot", K_DANABOT, 32, FO_NONE, 0, 0, 0, FIN_NONE, 0, 0, 0, 0, 0, { H_IMM(0x20), H_SHL(5) } },
+    { "single_camper", K_SINGLE_CAMPER, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0, 0x5381, 0, { H_ROT(13), H_IMM(0x5381), H_IMM(0x9E3779B9) } },
+    { "murmur2_lummas", K_MURMUR2, 32, FO_NONE, RF_SEEDED, 0, 0, FIN_NONE, 0, 0, 0x5BD1E995, 0x595462D8, 0, { H_IMM(0x5BD1E995) } },
+    { "crc64", K_CRC64, 64, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0xC96C5795D7870F42ull, ~0ull, 0, { H_IMM(0xC96C5795D7870F42ull), H_IMM(0x42F0E1EBA9EA3693ull) } },
+    { "crc64_iso", K_CRC64, 64, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0xD800000000000000ull, ~0ull, 0, { H_IMM(0xD800000000000000ull) } },
+    { "crc64_jones", K_CRC64, 64, FO_NONE, 0, 0, 0, FIN_NOT, 0, 0, 0x95AC9329AC4BC9B5ull, ~0ull, 0, { H_IMM(0x95AC9329AC4BC9B5ull), H_IMM(0xAD93D23594C935A9ull) } },
 };
 
 #undef H_IMM
@@ -184,6 +194,7 @@ constexpr u32 ROW_COUNT = ARRAY_COUNT(ROWS);
 static_assert(ROW_COUNT <= 128, "rows are u8 ids and fit ApiHashSeed.rows");
 
 inline u32 ror32(u32 v, u32 r) { r &= 31; return r ? (v >> r) | (v << (32 - r)) : v; }
+inline u32 rol32(u32 v, u32 r) { r &= 31; return r ? (v << r) | (v >> (32 - r)) : v; }
 
 constexpr u32 fold_byte(u8 f, u32 c) {
     switch (f) {
@@ -268,6 +279,78 @@ u32 murmur2a(const u8* p, u32 n, u32 seed) {
     mmix(h, t);
     mmix(h, n);
     h ^= h >> 13; h *= m; h ^= h >> 15;
+    return h;
+}
+
+u32 murmur2_32(const u8* p, u32 n, u32 seed) {
+    const u32 m = 0x5BD1E995u;
+    u32 h = seed ^ n;
+    u32 i = 0;
+    for (; i + 4 <= n; i += 4) {
+        u32 k;
+        memcpy(&k, p + i, 4);
+        k *= m; k ^= k >> 24; k *= m;
+        h *= m; h ^= k;
+    }
+    switch (n & 3) {
+    case 3: h ^= (u32)p[i + 2] << 16; [[fallthrough]];
+    case 2: h ^= (u32)p[i + 1] << 8; [[fallthrough]];
+    case 1: h ^= p[i]; h *= m;
+    }
+    h ^= h >> 13; h *= m; h ^= h >> 15;
+    return h;
+}
+
+// Speck 64/128 (27 rounds) + Davies-Meyer compression: Donut's Maru 64-bit string hash.
+u64 speck64_128(const u32 mk[4], u64 p) {
+    u32 x0 = (u32)p, x1 = (u32)(p >> 32);
+    u32 k0 = mk[0], k1 = mk[1], k2 = mk[2], k3 = mk[3];
+    for (u32 i = 0; i < 27; ++i) {
+        x0 = (ror32(x0, 8) + x1) ^ k0;
+        x1 = rol32(x1, 3) ^ x0;
+        const u32 nl = (ror32(k1, 8) + k0) ^ i;
+        k0 = rol32(k0, 3) ^ nl;
+        k1 = k2;
+        k2 = k3;
+        k3 = nl;
+    }
+    return (u64)x0 | ((u64)x1 << 32);
+}
+
+u64 maru_hash(const u8* p, u32 n, u64 iv) {
+    constexpr u32 BLK = 16;
+    u8 m[BLK];
+    u64 h = iv;
+    u32 pos = 0;
+    while (pos + BLK <= n) {
+        u32 mk[4];
+        memcpy(mk, p + pos, BLK);
+        h ^= speck64_128(mk, h);
+        pos += BLK;
+    }
+    const u32 rem = n - pos;
+    memset(m, 0, BLK);
+    if (rem) memcpy(m, p + pos, rem);
+    m[rem] = 0x80;
+    if (rem >= BLK - 4) {
+        u32 mk[4];
+        memcpy(mk, m, BLK);
+        h ^= speck64_128(mk, h);
+        memset(m, 0, BLK);
+    }
+    const u32 bits = n * 8u;
+    memcpy(m + BLK - 4, &bits, 4);
+    u32 mk[4];
+    memcpy(mk, m, BLK);
+    h ^= speck64_128(mk, h);
+    return h;
+}
+
+u64 crc64_reflected(const u8* p, u32 n, u64 poly, u64 h) {
+    for (u32 i = 0; i < n; ++i) {
+        h ^= p[i];
+        for (u32 b = 0; b < 8; ++b) h = (h & 1) ? (h >> 1) ^ poly : h >> 1;
+    }
     return h;
 }
 
@@ -520,6 +603,40 @@ u64 hash_bytes(const Row& r, const u8* p, u32 n, u64 seed) {
         h = (x ^ salt) * apihash_obf2_mul(salt, 3);
         break;
     }
+    case K_CHRYSALIS: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) x = (x ^ fl[p[i]]) * (u32)r.k;
+        x ^= x >> 16; x *= 0x85EBCA6Bu;
+        x ^= x >> 13; x *= 0xC2B2AE35u;
+        x ^= x >> 16;
+        h = x;
+        break;
+    }
+    case K_MARU: h = maru_hash(p, n, h); break;
+    case K_DANABOT: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            const u32 ch = p[i];
+            const u32 ch1 = (i + 1 == n) ? p[0] : p[n - 2 - i];
+            const u32 uc_ch = (ch >= 'a' && ch <= 'z') ? ch - 32 : ch;
+            const u32 uc_ch1 = (ch1 >= 'a' && ch1 <= 'z') ? ch1 - 32 : ch1;
+            x += ((ch ^ n) * (ch1 ^ n)) * (uc_ch ^ n);
+            x ^= (uc_ch1 ^ n);
+        }
+        h = x;
+        break;
+    }
+    case K_SINGLE_CAMPER: {
+        u32 x = (u32)h;
+        for (u32 i = 0; i < n; ++i) {
+            x = ror32(x, 13) + (p[i] | 0x20u);
+            x ^= x >> 7;
+        }
+        h = x;
+        break;
+    }
+    case K_MURMUR2: h = murmur2_32(p, n, (u32)h); break;
+    case K_CRC64: h = crc64_reflected(p, n, r.k, h); break;
     default: return 0;
     }
     h = finish(r, h);
@@ -760,10 +877,10 @@ void formed_free(FormedNames* F) {
 }
 
 // One piece of the search: a row x seed x form over the dictionary's names (or, `modules`, its module spellings
-// alone), with schemes base .. base + nk - 1 (XOR key k - 1 for k > 0).
+// alone), with schemes base .. base + nk - 1 (XOR key index k0 + j; 0 = no key, > 0 = keys[ki - 1]).
 struct CrackUnit {
     u64 seed;
-    u32 base, nk;
+    u32 base, k0, nk;
     u8 row, form;
     bool modules, custom;
 };
@@ -792,18 +909,19 @@ struct Cracker {
         return false;
     }
 
-    // h under the scheme at scheme_base (+ k for XOR key k): candidates it equals, when the seed (custom_seed) and the
-    // key belong to their group.
-    void probe(Vec<Hit>* out, u64 h, u8 width, u32 scheme_base, const char* name, const char* lib, bool module, u32 nkeys,
+    // h under the schemes at scheme_base + [0..nk) (XOR key index k0 + j): candidates it equals, when the seed
+    // (custom_seed) and the key belong to their group.
+    void probe(Vec<Hit>* out, u64 h, u8 width, u32 scheme_base, const char* name, const char* lib, bool module, u32 k0, u32 nk,
                bool custom_seed, u64 seed) const {
         const Lookup& L = width == 64 ? l64 : l32;
-        for (u32 k = 0; k < nkeys; ++k) {
-            const u64 v = k ? h ^ keys[k - 1] : h;
+        for (u32 j = 0; j < nk; ++j) {
+            const u32 ki = k0 + j;
+            const u64 v = ki ? h ^ keys[ki - 1] : h;
             for (u32 e = L.find(v); e != NONE && e < L.ents.count && L.ents.data[e].v == v; ++e) {
                 const u32 ci = L.ents.data[e].cand;
                 if (custom_seed && !applies(seeds, seed_count, seed, c[ci].group)) continue;
-                if (k && !applies(kents, kent_count, keys[k - 1], c[ci].group)) continue;
-                vec_push(out, Hit{ v, ci, scheme_base + k, name, lib, module });
+                if (ki && !applies(kents, kent_count, keys[ki - 1], c[ci].group)) continue;
+                vec_push(out, Hit{ v, ci, scheme_base + j, name, lib, module });
             }
         }
     }
@@ -816,21 +934,21 @@ struct Cracker {
             for (u32 m = 0; m < D->mod_count; ++m) {
                 const u32 len = apihash_form(D->mods[m], u.form, buf, sizeof(buf));
                 if (!len) continue;
-                probe(out, hash_bytes(r, buf, len, u.seed), r.width, u.base, nullptr, D->mods[m], true, u.nk, u.custom, u.seed);
+                probe(out, hash_bytes(r, buf, len, u.seed), r.width, u.base, nullptr, D->mods[m], true, u.k0, u.nk, u.custom, u.seed);
             }
             return;
         }
         if (module_kind(r.kind)) {
             for (u32 d = 0; d < D->name_count; ++d)
                 probe(out, module_hash(r, D->names[d].name, D->names[d].lib, u.seed), r.width, u.base, D->names[d].name,
-                      D->names[d].lib, false, u.nk, u.custom, u.seed);
+                      D->names[d].lib, false, u.k0, u.nk, u.custom, u.seed);
             return;
         }
         const FormedNames& F = formed[(u.form | r.form0) & 63];
         for (u32 d = 0; d < D->name_count; ++d) {
             if (!F.len[d]) continue;
             probe(out, hash_bytes(r, F.bytes + F.off[d], F.len[d], u.seed), r.width, u.base, D->names[d].name, D->names[d].lib,
-                  false, u.nk, u.custom, u.seed);
+                  false, u.k0, u.nk, u.custom, u.seed);
         }
     }
 };
@@ -984,11 +1102,12 @@ void scheme_odds(const Cracker* K, const CrackUnit* units, u32 unit_count, Odds*
         const Row& r = ROWS[u.row];
         const u32 w = r.width == 64;
         const double scale = (u.modules ? K->dict->mod_count : K->dict->name_count) / (w ? 18446744073709551616.0 : 4294967296.0);
-        for (u32 k = 0; k < u.nk; ++k) {
+        for (u32 j = 0; j < u.nk; ++j) {
+            const u32 ki = u.k0 + j;
             double v = all[w], st = all_strong[w];
-            if (k) v = meets(K->kents, K->kent_count, K->keys[k - 1], w, &st);
+            if (ki) v = meets(K->kents, K->kent_count, K->keys[ki - 1], w, &st);
             else if (u.custom) v = meets(K->seeds, K->seed_count, u.seed, w, &st);
-            out[u.base + k] = Odds{ v * scale, st * scale };
+            out[u.base + j] = Odds{ v * scale, st * scale };
         }
     }
     vec_free(&gv);
@@ -1114,6 +1233,14 @@ bool apihash_algo_module(u8 algo) { return algo < ROW_COUNT && module_kind(ROWS[
 
 u32 apihash_obf2_salt(u32 time_sum) { return (time_sum * 0x9E3779B9u) ^ 0x5BF03635u; }
 u32 apihash_obf2_mul(u32 salt, u32 k) { return (u32)((obf2_draw(salt, k) | 0x81800001ull) & 0xFFFDFFFFull); }
+
+u64 apihash_donut(const char* name, const char* mod, u64 iv) {
+    if (!name || !mod) return 0;
+    u8 mb[160];
+    const u32 nm = apihash_form(mod, AHN_LOWER, mb, sizeof(mb));
+    if (!nm) return 0;
+    return maru_hash((const u8*)name, (u32)strlen(name), iv) ^ maru_hash(mb, nm, iv);
+}
 
 u32 apihash_form(const char* name, u8 form, u8* out, u32 cap) {
     if (!name) return 0;
@@ -1266,51 +1393,88 @@ u32 apihash_crack(const ApiHashFeatures* f, const ApiHashSeed* seeds, u32 seed_c
     K.keys = keys.data;
     K.key_count = keys.count;
     K.dict = D;
-    // The units in scheme order (scheme ids are what ties are decided by), then the work.
+    // The units in prioritized scheme order, capped at MAX_SCHEMES so huge binaries with many hinted rows / seeds
+    // never blow up memory or runtime: (1) standard seeds (no XOR key) across all rows, (2) custom seeds (common
+    // families first), (3) XOR keys with standard seeds (common families first).
+    constexpr u32 MAX_SCHEMES = 65536;
     Vec<CrackUnit> units = {};
-    Vec<u64> sl = {};
-    for (u32 ri = 0; ri < nrows; ++ri) {
-        const Row& r = ROWS[rows[ri]];
-        const Lookup& L = r.width == 64 ? K.l64 : K.l32;
-        if (!L.ents.count) continue;
-        // Seeds: the standard one, then (seeded rows) the hash functions' constants; obfusheader: every build salt.
-        sl.count = 0;
-        if (r.kind == K_OBF2) {
-            for (u32 s = OBF2_FIRST; s <= OBF2_LAST; ++s) vec_push(&sl, (u64)s);
-        } else {
-            vec_push(&sl, r.init);
-            const u8 id = rows[ri];
-            if (r.flags & RF_SEEDED)
-                for (u32 i = 0; i < uniq.count; ++i) {
-                    const Uniq& u = uniq.data[i];
-                    if (u.v != r.init && (r.width == 64 || u.v <= M32) && (u.rows[id >> 6] >> (id & 63) & 1)) vec_push(&sl, u.v);
-                }
+    auto add_unit = [&](u8 row, u64 seed, u8 form, u32 k0, u32 nk, bool modules, bool custom) {
+        if (!nk || K.schemes.count >= MAX_SCHEMES) return;
+        const u32 room = MAX_SCHEMES - K.schemes.count;
+        if (nk > room) nk = room;
+        vec_push(&units, CrackUnit{ seed, K.schemes.count, k0, nk, row, form, modules, custom });
+        for (u32 j = 0; j < nk; ++j) {
+            const u32 ki = k0 + j;
+            vec_push(&K.schemes, ApiHashScheme{ row, form, seed, ki ? keys.data[ki - 1] : 0u });
         }
-        const bool mod_row = module_kind(r.kind);
-        const bool folded = mod_row || r.fold != FO_NONE || r.form0;
-        for (u32 si = 0; si < sl.count; ++si) {
-            const bool custom = r.kind != K_OBF2 && si > 0;
-            // XOR keys only with the standard seed (seed and key both custom is too wide a search).
-            const u32 nk = si == 0 && r.kind != K_OBF2 ? 1 + keys.count : 1;
-            const u8* forms = mod_row ? FOLDED_FORMS : custom ? SEEDED_FORMS : folded ? FOLDED_FORMS : NAME_FORMS;
-            const u32 nforms = mod_row ? 1
-                               : custom ? (folded ? 1 : ARRAY_COUNT(SEEDED_FORMS))
-                               : folded ? ARRAY_COUNT(FOLDED_FORMS) : ARRAY_COUNT(NAME_FORMS);
-            for (u32 fi = 0; fi < nforms; ++fi) {
-                vec_push(&units, CrackUnit{ sl.data[si], K.schemes.count, nk, rows[ri], forms[fi], false, custom });
-                for (u32 k = 0; k < nk; ++k)
-                    vec_push(&K.schemes, ApiHashScheme{ rows[ri], forms[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
-            }
-            // Module names alone (LI_MODULE, ReflectiveLoader's KERNEL32DLL_HASH), once per row and seed.
-            if (mod_row) continue;
-            for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) {
-                vec_push(&units, CrackUnit{ sl.data[si], K.schemes.count, nk, rows[ri], MODULE_FORMS[fi], true, custom });
-                for (u32 k = 0; k < nk; ++k)
-                    vec_push(&K.schemes, ApiHashScheme{ rows[ri], MODULE_FORMS[fi], sl.data[si], k ? keys.data[k - 1] : 0u });
+    };
+    auto is_common_row = [](const Row& r) {
+        return r.kind == K_MSF || r.kind == K_MSF_IV || r.kind == K_SW2 || r.kind == K_OBF2 || r.kind == K_CRC ||
+               r.kind == K_MURMUR2A || r.kind == K_MURMUR3 || r.kind == K_MURMUR2 || r.kind == K_MARU ||
+               r.kind == K_CHRYSALIS || r.kind == K_CRC64 || (r.flags & RF_SEEDED) != 0;
+    };
+    // Phase 1: standard seeds (and obfusheader build salts), no XOR keys, all hinted rows.
+    for (u32 pass = 0; pass < 2 && K.schemes.count < MAX_SCHEMES; ++pass) {
+        for (u32 ri = 0; ri < nrows && K.schemes.count < MAX_SCHEMES; ++ri) {
+            const Row& r = ROWS[rows[ri]];
+            if (is_common_row(r) != (pass == 0)) continue;
+            const Lookup& L = r.width == 64 ? K.l64 : K.l32;
+            if (!L.ents.count) continue;
+            const bool mod_row = module_kind(r.kind);
+            const bool folded = mod_row || r.fold != FO_NONE || r.form0;
+            const u8* forms = mod_row ? FOLDED_FORMS : folded ? FOLDED_FORMS : NAME_FORMS;
+            const u32 nforms = mod_row ? 1 : folded ? ARRAY_COUNT(FOLDED_FORMS) : ARRAY_COUNT(NAME_FORMS);
+            if (r.kind == K_OBF2) {
+                for (u32 s = OBF2_FIRST; s <= OBF2_LAST && K.schemes.count < MAX_SCHEMES; ++s) {
+                    for (u32 fi = 0; fi < nforms; ++fi) add_unit(rows[ri], s, forms[fi], 0, 1, false, false);
+                    for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) add_unit(rows[ri], s, MODULE_FORMS[fi], 0, 1, true, false);
+                }
+            } else {
+                for (u32 fi = 0; fi < nforms; ++fi) add_unit(rows[ri], r.init, forms[fi], 0, 1, false, false);
+                if (!mod_row)
+                    for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) add_unit(rows[ri], r.init, MODULE_FORMS[fi], 0, 1, true, false);
             }
         }
     }
-    vec_free(&sl);
+    // Phase 2: custom seeds (RF_SEEDED rows, common families first).
+    for (u32 pass = 0; pass < 2 && K.schemes.count < MAX_SCHEMES; ++pass) {
+        for (u32 ri = 0; ri < nrows && K.schemes.count < MAX_SCHEMES; ++ri) {
+            const Row& r = ROWS[rows[ri]];
+            if (!(r.flags & RF_SEEDED) || is_common_row(r) != (pass == 0)) continue;
+            const Lookup& L = r.width == 64 ? K.l64 : K.l32;
+            if (!L.ents.count) continue;
+            const bool mod_row = module_kind(r.kind);
+            const bool folded = mod_row || r.fold != FO_NONE || r.form0;
+            const u8* forms = mod_row ? FOLDED_FORMS : SEEDED_FORMS;
+            const u32 nforms = mod_row ? 1 : folded ? 1 : ARRAY_COUNT(SEEDED_FORMS);
+            const u8 id = rows[ri];
+            for (u32 i = 0; i < uniq.count && K.schemes.count < MAX_SCHEMES; ++i) {
+                const Uniq& u = uniq.data[i];
+                if (u.v == r.init || (r.width != 64 && u.v > M32) || !(u.rows[id >> 6] >> (id & 63) & 1)) continue;
+                for (u32 fi = 0; fi < nforms; ++fi) add_unit(id, u.v, forms[fi], 0, 1, false, true);
+                if (!mod_row)
+                    for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) add_unit(id, u.v, MODULE_FORMS[fi], 0, 1, true, true);
+            }
+        }
+    }
+    // Phase 3: XOR keys with standard seeds (common families first).
+    if (keys.count) {
+        for (u32 pass = 0; pass < 2 && K.schemes.count < MAX_SCHEMES; ++pass) {
+            for (u32 ri = 0; ri < nrows && K.schemes.count < MAX_SCHEMES; ++ri) {
+                const Row& r = ROWS[rows[ri]];
+                if (r.kind == K_OBF2 || is_common_row(r) != (pass == 0)) continue;
+                const Lookup& L = r.width == 64 ? K.l64 : K.l32;
+                if (!L.ents.count) continue;
+                const bool mod_row = module_kind(r.kind);
+                const bool folded = mod_row || r.fold != FO_NONE || r.form0;
+                const u8* forms = mod_row ? FOLDED_FORMS : folded ? FOLDED_FORMS : NAME_FORMS;
+                const u32 nforms = mod_row ? 1 : folded ? ARRAY_COUNT(FOLDED_FORMS) : ARRAY_COUNT(NAME_FORMS);
+                for (u32 fi = 0; fi < nforms; ++fi) add_unit(rows[ri], r.init, forms[fi], 1, keys.count, false, false);
+                if (!mod_row)
+                    for (u32 fi = 0; fi < ARRAY_COUNT(MODULE_FORMS); ++fi) add_unit(rows[ri], r.init, MODULE_FORMS[fi], 1, keys.count, true, false);
+            }
+        }
+    }
     vec_free(&uniq);
     crack_units(&K, D, units.data, units.count, &K.hits);
     Score* sc = (Score*)calloc(K.schemes.count ? K.schemes.count : 1, sizeof(Score));

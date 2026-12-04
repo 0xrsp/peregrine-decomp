@@ -5,17 +5,29 @@
 // expressions are token runs (ctree.h); the readability passes, declaration placement and the printer run on it.
 // Calls of inlinable callees print the callee's text with the arguments substituted (inline.cpp prepares callees).
 #include "decomp/internal.h"
+#include "decomp/cil_idioms.h"
 #include "decomp/ctree.h"
+#include "decomp/java_idioms.h"
 #include "decomp/order.h"
+#include "ir/vl.h"
 #include "ir/x86_code.h"
 #include "analysis/depth.h"
 #include "analysis/dynimport.h"
+#include "analysis/graalvm.h"
 #include "analysis/objc.h"
+#include "dbg/dwarf/dwarf.h"
+#include "fmt/il2cpp/il2.h"
 #include "fmt/vm/module.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool is_float_reg(Arch arch, u16 reg) {
+    if (arch == ARCH_ARM64) return reg >= A64_V0 && reg < A64_V0 + 32;
+    if (arch == ARCH_ARM32) return reg >= A32_D0 && reg < A32_D0 + 32;
+    return reg >= AR_XMM0 && reg < AR_XMM0 + 32;
+}
 
 enum VarKind : u8 { VK_LOCAL, VK_PARAM, VK_STACK, VK_INPUT, VK_TEMP, VK_ESC };
 
@@ -65,15 +77,20 @@ enum TryKind : u8 { TRY_EXCEPT, TRY_FINALLY, TRY_CXX, TRY_ITANIUM, TRY_VM /* byt
 struct VmHandler {                  // one clause of a bytecode try region (TRY_VM)
     u32 block;                      // PIR block of the handler entry, NONE
     u32 filter;                     // PIR block of the filter, NONE
+    u32 hstart, hend;               // order range where this handler was first emitted (NONE if shared / not yet)
+    u32 var;                        // caught exception variable (saved for multi-run TRY_VM)
+    u8 var_inl;                     // caught exception was printed inline as `ex`
+    u8 saved;                       // hstart / hend / var already recorded from first emission
     u8 kind;                        // VmEhKind
     char type[64];                  // caught type (short name), "" = any
 };
 
 struct TryReg {                     // guarded region from the EH metadata, printed as try / __try blocks
     Rva lo, hi;                     // address range (SEH scopes, Itanium call sites), or
-    Rva xlo[8], xhi[8];             // more ranges of the same SEH __try (cold code laid out apart: one scope each)
+    Rva xlo[23], xhi[23];           // more ranges of the same __try / Dalvik try (cold code / d8 split ranges)
     u8 nx;
     i32 state_lo, state_hi;         // C++ try state range (lo == RVA_NONE)
+    i32 seh_level;                  // x86 SEH3/SEH4 try level (OutState.seh_mask bit), -1 if not x86 try-level
     Rva handler, filter;
     i32 filter_const;
     u32 first_catch, catch_count;   // a->eh.catches
@@ -131,6 +148,7 @@ struct OutState {
     Vec<SProp> sprops;
     Vec<TryReg> tries;              // EH regions of the function (collect_tries)
     Vec<VmHandler> vmh;             // TRY_VM handlers
+    Vec<u64> seh_mask;              // per PIR block: active x86 SEH3/SEH4 scope bitmask (including enclosing)
     Rva line_lo, line_hi;           // instruction range of the statement being built
     u32 insn_hint;                  // analysis instruction of the last note_addr (a guess for the next one)
     Vec<u64> live_in, live_out, live_up, live_df;
@@ -142,6 +160,7 @@ struct OutState {
     u32 nparams;
     u32 param_var[32];
     u32 dll_reason_var;             // DllMain / _DllMainCRTStartup fdwReason parameter var id, NONE otherwise
+    bool variadic;                  // function takes `...` (prototype or summary)
     u32 ntemp, nlocal, nflag;       // temporaries, v<n> and fl<n> names handed out
     Vec<u8> role;                   // per web root: VarRole (local_roles)
     u32 fold;                       // DecompFold bits that are on
@@ -159,6 +178,7 @@ struct OutState {
     const char* deref_ty;           // next deref() falling back to `*(T *)p` loads this pointer type instead (pointer
     char deref_buf[64];             // variable assigned from memory: `v = *(struct struct_1 **)p`), nullptr = by size
     char ret_ty[sizeof(DecompProto::ret_type)];    // value_type_text: a prototype's return type
+    char ret_enum[sizeof(DecompProto::ret_type)];  // declared IL2CPP enum return type ("" if none)
     // Reusable emit_function scratch (avoids per-function heap allocs).
     Vec<u32> ef_work, ef_group, ef_key;
     Vec<u8> ef_live;
@@ -172,7 +192,7 @@ void out_free(OutState* o) {
     vec_free(&o->width); vec_free(&o->inl); vec_free(&o->isf); vec_free(&o->sign); vec_free(&o->pos);
     vec_free(&o->callout); vec_free(&o->vars); vec_free(&o->names); vec_free(&o->vnhash); vec_free(&o->copies); vec_free(&o->cand);
     vec_free(&o->cand_of); vec_free(&o->loc_names); vec_free(&o->sfields); vec_free(&o->sprops); vec_free(&o->tries);
-    vec_free(&o->vmh); vec_free(&o->live); vec_free(&o->last_member); vec_free(&o->inputs); vec_free(&o->slots); vec_free(&o->es_size); vec_free(&o->es_ause); vec_free(&o->es_bad);
+    vec_free(&o->vmh); vec_free(&o->seh_mask); vec_free(&o->live); vec_free(&o->last_member); vec_free(&o->inputs); vec_free(&o->slots); vec_free(&o->es_size); vec_free(&o->es_ause); vec_free(&o->es_bad);
     vec_free(&o->es_uns); vec_free(&o->es_isf); vec_free(&o->has_stmts); vec_free(&o->flow); vec_free(&o->alive); vec_free(&o->addr_only); vec_free(&o->term);
     vec_free(&o->cbranch); vec_free(&o->copy_first);
     vec_free(&o->live_in); vec_free(&o->live_out); vec_free(&o->live_up); vec_free(&o->live_df); vec_free(&o->need_label); vec_free(&o->order);
@@ -431,6 +451,90 @@ static void prepare(OutState* O) {
                 if (x != NONE && x < nv) O->isf.data[x] = 1;
             }
         }
+    // Seed scalar float on XMM inputs read at <= 8 bytes unless used in integer bit-ops / vector ops,
+    // and propagate float across P_CALL arguments typed ARGK_FLOAT (prototype or positional callee summary).
+    if (!f->vm) {
+        Vec<u8> xmm_bad = {};
+        Vec<u8> xmm_maxw = {};
+        if (vresize(&xmm_bad, nv, 0) && vresize(&xmm_maxw, nv, 0)) {
+            auto is_xmm_in = [&](u32 v) -> bool {
+                if (v >= nv) return false;
+                const PirVal& x = f->vals.data[v];
+                if (x.kind != V_SSA || x.def != NONE || !x.uses || x.loc == NONE) return false;
+                const PirLoc& l = f->locs.data[x.loc];
+                return l.space == LS_REG && is_float_reg(f->arch, l.reg);
+            };
+            auto is_int_bitop = [](const PirOp& op) -> bool {
+                if ((op.kind >= P_ADD && op.kind <= P_NOT) || (op.kind >= P_ULT && op.kind <= P_SGE) ||
+                    op.kind == P_I2F || op.kind == P_SEXT || op.kind == P_INSERT || op.kind == P_CONCAT)
+                    return true;
+                if (op.kind == P_INTRIN) return true;
+                return false;
+            };
+            for (u32 li = 0; li < O->live.count; ++li) {
+                const PirOp& op = f->ops.data[O->live.data[li]];
+                const u32* s = pir_srcs(f, &op);
+                if (op.kind == P_CALL && op.nsrc >= 2) {
+                    Rva target = RVA_NONE;
+                    if (pir_is_int(f, s[0])) target = image_rva(&f->prog->img, f->vals.data[s[0]].c);
+                    else if (const PirOp* ld = pir_def(f, s[0]); ld && ld->kind == P_LOAD && pir_is_int(f, ld->src[0]))
+                        target = image_rva(&f->prog->img, f->vals.data[ld->src[0]].c);
+                    if (target != RVA_NONE) {
+                        if (const DecompProto* p = decomp_proto_ref(O->dc, target); p && p->nargs != 0xFF) {
+                            for (u32 k = 0; k + 2 < op.nsrc && k < p->nargs && k < 16; ++k)
+                                if (p->arg_kind[k] == ARGK_FLOAT && s[2 + k] != NONE && s[2 + k] < nv)
+                                    O->isf.data[s[2 + k]] = 1;
+                        } else if (f->cc->positional) {
+                            const u32 fn = an_func_at(f->an, target);
+                            const FuncSummary* cs = fn != NONE ? decomp_summary(O->dc, fn) : nullptr;
+                            if (cs && cs->state == 2 && cs->float_mask) {
+                                for (u32 k = 0; k + 2 < op.nsrc && k < 8; ++k)
+                                    if (((cs->float_mask >> k) & 1) && s[2 + k] != NONE && s[2 + k] < nv &&
+                                        (vsz(O, s[2 + k]) == 4 || vsz(O, s[2 + k]) == 8))
+                                        O->isf.data[s[2 + k]] = 1;
+                            }
+                        }
+                    }
+                }
+                for (u32 k = 0; k < op.nsrc; ++k) {
+                    const u32 sv = s[k];
+                    if (sv == NONE || sv >= nv) continue;
+                    // Direct use of XMM input or low TRUNC of XMM input
+                    u32 root_in = NONE;
+                    u32 use_w = vsz(O, sv);
+                    if (is_xmm_in(sv)) {
+                        root_in = sv;
+                        if (op.kind == P_TRUNC && op.aux2 == 0) {
+                            if (op.size > xmm_maxw.data[root_in]) xmm_maxw.data[root_in] = (u8)(op.size > 255 ? 255 : op.size);
+                            continue;
+                        }
+                    } else if (const PirOp* d = pir_def(f, sv); d && d->kind == P_TRUNC && d->aux2 == 0 && is_xmm_in(d->src[0])) {
+                        root_in = d->src[0];
+                        use_w = d->size;
+                    }
+                    if (root_in == NONE) continue;
+                    if (use_w > xmm_maxw.data[root_in]) xmm_maxw.data[root_in] = (u8)(use_w > 255 ? 255 : use_w);
+                    const bool fma_ok = op.kind == P_INTRIN && op.aux2 < f->names.count &&
+                                        (!strcmp(f->names.data[op.aux2], "fma") || !strcmp(f->names.data[op.aux2], "fmaf"));
+                    if (!fma_ok && is_int_bitop(op)) xmm_bad.data[root_in] = 1;
+                    if (op.kind == P_LOAD || (op.kind == P_STORE && k == 0)) xmm_bad.data[root_in] = 1;
+                }
+            }
+            for (u32 v = 0; v < nv; ++v) {
+                if (!is_xmm_in(v) || xmm_bad.data[v]) continue;
+                const u32 mw = xmm_maxw.data[v] ? xmm_maxw.data[v] : vsz(O, v);
+                if (mw == 4 || mw == 8) O->isf.data[v] = 1;
+            }
+            for (u32 li = 0; li < O->flow.count; ++li) {
+                const PirOp& op = f->ops.data[O->flow.data[li]];
+                if (op.kind == P_TRUNC && op.aux2 == 0 && (op.size == 4 || op.size == 8) && op.src[0] < nv &&
+                    O->isf.data[op.src[0]] && op.dst < nv)
+                    O->isf.data[op.dst] = 1;
+            }
+        }
+        vec_free(&xmm_bad);
+        vec_free(&xmm_maxw);
+    }
     // float through copies / phis / selects (a sweep that changes nothing ends it: the next would not either)
     for (u32 iter = 0, changed = 1; iter < 3 && changed; ++iter) {
         changed = 0;
@@ -603,6 +707,88 @@ static void liveness(OutState* O) {
 }
 
 static void web_widths(OutState* O);
+static void detect_flag_webs(OutState* O);
+static bool flag_mask(u16 kind, u64 c, u32 size);
+static u32 const_src(const PirFunc* f, const PirOp* op);
+static bool const_va(const OutState* O, u32 v, u64* va);
+
+// Managed bytecode: constant value `v` is a VF_RVA string literal (including empty pool literals "").
+static bool is_vm_string_lit(const OutState* O, u32 v) {
+    const PirFunc* f = O->f;
+    if (!f->vm || !f->vm->managed || v == NONE || !pir_is_int(f, v)) return false;
+    if (!(f->vals.data[v].vf & VF_RVA)) return false;
+    u64 va = 0;
+    if (!const_va(O, v, &va) || va < f->prog->img.base || va - f->prog->img.base >= f->prog->img.mem_size) return false;
+    const Rva rva = (Rva)(va - f->prog->img.base);
+    if (an_string_at(f->an, rva) != NONE) return true;
+    const VmModule* vm = f->prog->img.vm;
+    const u32 si = vm ? vm_string_at(vm, rva) : VM_NONE;
+    return si != VM_NONE && si < vm->string_count && !vm->strings[si].len;
+}
+
+// Managed bytecode: known value type text produced by op `oi` (from vl_call_proto / VIN_VTYPE / P_BOX / __exception).
+static bool vm_op_vtype(const OutState* O, u32 oi, char* buf, u32 cap) {
+    const PirFunc* f = O->f;
+    if (!f->vm || !f->vm->managed || !cap || oi == NONE || oi >= f->ops.count) return false;
+    buf[0] = 0;
+    const PirOp& op = f->ops.data[oi];
+    if (op.kind == P_CALLOUT) {
+        const u32 src_op = f->vals.data[op.src[0]].def;
+        if (src_op == NONE) return false;
+        const PirOp& sop = f->ops.data[src_op];
+        if (sop.kind != P_MCALL && sop.kind != P_NEW) return false;
+        if (sop.addr != RVA_NONE) {
+            DecompProto cp = {};
+            if (vl_call_proto(f, sop.addr, &cp) && cp.nargs != 0xFF && cp.ret_type[0]) {
+                sfmt(buf, cap, "%s", cp.ret_type);
+                return buf[0] != 0;
+            }
+            if (f->vm->insn_name && f->vm->insn_name(f, sop.addr, VIN_VTYPE, buf, cap)) return buf[0] != 0;
+        }
+        return false;
+    }
+    if (op.kind == P_BOX) {
+        sfmt(buf, cap, "%s", f->vm->isa == ISA_CIL ? "object" : "Object");
+        return true;
+    }
+    if (!((op.kind == P_FLOAD || op.kind == P_ALOAD || op.kind == P_UNBOX) && !(op.aux & VFA_ADDR)) &&
+        op.kind != P_CAST && op.kind != P_INSTOF && op.kind != P_INTRIN)
+        return false;
+    if (op.kind == P_INTRIN && op.aux2 < f->names.count && !strcmp(f->names.data[op.aux2], "__exception") &&
+        (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK)) {
+        sfmt(buf, cap, "Throwable");
+        return true;
+    }
+    return f->vm->insn_name && op.addr != RVA_NONE && f->vm->insn_name(f, op.addr, VIN_VTYPE, buf, cap) && buf[0] != 0;
+}
+
+// Known managed VIN_VTYPE / declared type across members of web `root` ("" if unknown, "*" if already mixed).
+static void vm_web_known_vtype(const OutState* O, u32 root, char* buf, u32 cap) {
+    buf[0] = 0;
+    const PirFunc* f = O->f;
+    if (!f->vm || !f->vm->managed || !cap) return;
+    char tb[96];
+    auto add_ty = [&](const char* t) {
+        if (!t || !t[0]) return;
+        if (!buf[0]) sfmt(buf, cap, "%s", t);
+        else if (strcmp(buf, t) != 0) sfmt(buf, cap, "*");
+    };
+    for (u32 m = root; m != NONE && strcmp(buf, "*") != 0; m = O->next_member.data[m]) {
+        const PirVal& mv = f->vals.data[m];
+        if (mv.loc != NONE && mv.loc < f->locs.count) {
+            const PirLoc& l = f->locs.data[mv.loc];
+            if (l.space == LS_VAR && l.off >= 0 && (u32)l.off < f->vm->nvars && f->vm->types && f->vm->types[l.off] &&
+                f->vm->types[l.off][0])
+                add_ty(f->vm->types[l.off]);
+        }
+        if (mv.def != NONE) {
+            const PirOp& d = f->ops.data[mv.def];
+            if (vm_op_vtype(O, mv.def, tb, sizeof(tb))) add_ty(tb);
+            else if (d.kind == P_COPY && d.nsrc >= 1 && is_vm_string_lit(O, d.src[0]))
+                add_ty(f->vm->isa == ISA_CIL ? "string" : "String");
+        }
+    }
+}
 
 // rd's member list appended to ra's; ra stays the root.
 static void link_webs(OutState* O, u32 ra, u32 rd) {
@@ -618,6 +804,11 @@ static bool coalesce_kind(const OutState* O, const PirOp& op) {
     if (op.dst == NONE || op.nsrc < 1 || !is_ssa(O, op.dst) || !is_ssa(O, op.src[0]) || is_mem(O, op.dst)) return false;
     if (op.kind == P_COPY) return vsz(O, op.dst) == vsz(O, op.src[0]);
     return op.kind == P_TRUNC && op.aux2 == 0 && vsz(O, op.src[0]) <= 8;
+}
+
+static bool flag_zext_kind(const OutState* O, const PirOp& op) {
+    return op.kind == P_ZEXT && op.dst != NONE && op.nsrc >= 1 && is_ssa(O, op.dst) && is_ssa(O, op.src[0]) &&
+           !is_mem(O, op.dst) && vsz(O, op.src[0]) <= 4 && op.size <= 8 && !O->isf.data[op.dst];
 }
 
 static void build_webs(OutState* O) {
@@ -644,7 +835,16 @@ static void build_webs(OutState* O) {
     const PirOp* ops = f->ops.data;
     const u32* live = O->live.data;
     const u32 nlive = O->live.count;
-    bool has_phi = false, has_coal = false, has_trunc_coal = false;
+    u32 flag_ops = 0;
+    if (!f->vm && fold_on(O, DFO_NAMES)) {
+        for (u32 li = 0; li < nlive && flag_ops < 2; ++li) {
+            const PirOp& op = ops[live[li]];
+            if (op.kind != P_AND && op.kind != P_OR && op.kind != P_XOR) continue;
+            const u32 ci = const_src(f, &op);
+            if (ci != 2 && flag_mask(op.kind, f->vals.data[pir_srcs(f, &op)[ci]].c, op.size)) ++flag_ops;
+        }
+    }
+    bool has_phi = false, has_coal = false, has_trunc_coal = false, has_flag_zext = false;
     for (u32 li = 0; li < nlive; ++li) {
         const PirOp& op = ops[live[li]];
         if (op.kind == P_PHI) {
@@ -656,6 +856,10 @@ static void build_webs(OutState* O) {
         } else if (coalesce_kind(O, op)) {
             has_coal = true;
             has_trunc_coal |= (op.kind == P_TRUNC);
+            add_cand(op.dst);
+            add_cand(op.src[0]);
+        } else if (flag_ops >= 2 && flag_zext_kind(O, op)) {
+            has_flag_zext = true;
             add_cand(op.dst);
             add_cand(op.src[0]);
         }
@@ -710,6 +914,12 @@ static void build_webs(OutState* O) {
                 for (u32 x = ra; x != NONE && !input; x = O->next_member.data[x]) input = f->vals.data[x].def == NONE;
                 if (input) continue;
             }
+            if (op.kind == P_COPY && f->vm && f->vm->managed) { // avoid coalescing incompatible managed ref/value types
+                char ta[96], td[96];
+                vm_web_known_vtype(O, ra, ta, sizeof(ta));
+                vm_web_known_vtype(O, rd, td, sizeof(td));
+                if (ta[0] && td[0] && strcmp(ta, td) != 0) continue;
+            }
             bool clash = false;
             for (u32 x = ra; x != NONE && !clash; x = O->next_member.data[x])
                 for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
@@ -717,8 +927,42 @@ static void build_webs(OutState* O) {
             if (!clash) link_webs(O, ra, rd);
         }
     }
-    // Edge copies for phi arguments left outside their phi's web.
+    // Unify split-width flag words (`fl1`/`fl2` in x64 /O2 loops): allow non-interfering P_ZEXT / P_TRUNC coalescing
+    // when both webs are flag words (or one is a flag word and the other only carries low flag bits).
+    if (flag_ops >= 2 && (has_flag_zext || has_trunc_coal) && !f->vm && fold_on(O, DFO_NAMES)) {
+        detect_flag_webs(O);
+        for (u32 li = 0; li < nlive; ++li) {
+            const PirOp& op = ops[live[li]];
+            const bool is_zt = flag_zext_kind(O, op) ||
+                               (op.kind == P_TRUNC && op.aux2 == 0 && coalesce_kind(O, op));
+            if (!is_zt) continue;
+            if (O->cand_of.data[op.src[0]] == NONE || O->cand_of.data[op.dst] == NONE) continue;
+            const u32 ra = find(O, op.src[0]), rd = find(O, op.dst);
+            if (ra == rd || O->webn.data[ra] * O->webn.data[rd] > 400) continue;
+            // Neither web may be a function input parameter (keep parameter width/identity intact)
+            bool has_in = false;
+            for (u32 x = ra; x != NONE && !has_in; x = O->next_member.data[x]) has_in = f->vals.data[x].def == NONE;
+            for (u32 y = rd; y != NONE && !has_in; y = O->next_member.data[y]) has_in = f->vals.data[y].def == NONE;
+            if (has_in) continue;
+            const u8 fra = O->role.data[ra], frd = O->role.data[rd];
+            // Both classified as flag words (0x80), or one is VR_FLAGS and the other had flag ops without disqualifiers
+            const bool both_flag = ((fra & 0x80) && (frd & 0x80)) ||
+                                   ((fra & 0x80) && frd != 0x7F && frd >= 1) ||
+                                   ((frd & 0x80) && fra != 0x7F && fra >= 1);
+            if (!both_flag) continue;
+            bool clash = false;
+            for (u32 x = ra; x != NONE && !clash; x = O->next_member.data[x])
+                for (u32 y = rd; y != NONE && !clash; y = O->next_member.data[y])
+                    clash = interferes(O, x, y);
+            if (!clash) {
+                link_webs(O, ra, rd);
+                O->role.data[ra] = 0x80;
+            }
+        }
+    }
+    // Edge copies for phi arguments left outside their phi's web (deduplicated per (pred, succ, dst_root)).
     O->copies.count = 0;
+    vresize(&O->copy_first, f->blocks.count, 0xFF);
     if (has_phi) {
         for (u32 b = 0; b < f->blocks.count; ++b) {
             const PirBlock& B = f->blocks.data[b];
@@ -729,20 +973,29 @@ static void build_webs(OutState* O) {
                 if (!is_phi_prefix(op)) break;
                 if (op.kind != P_PHI || !live_op(O, oi) || is_mem(O, op.dst)) continue;
                 const u32* s = pir_srcs(f, &op);
+                const u32 dr = find(O, op.dst);
                 for (u32 p = 0; p < op.nsrc && p < B.npred; ++p) {
                     const u32 a = s[p];
                     if (a == NONE || a == op.dst) continue;
-                    if (is_ssa(O, a) && find(O, a) == find(O, op.dst)) continue;
-                    vec_push(&O->copies, EdgeCopy{ f->preds.data[B.pred + p], b, find(O, op.dst), a, NONE });
+                    if (is_ssa(O, a) && find(O, a) == dr) continue;
+                    const u32 pred = f->preds.data[B.pred + p];
+                    bool dup = false;
+                    for (u32 ci = O->copy_first.data[pred]; ci != NONE && !dup; ci = O->copies.data[ci].next)
+                        dup = O->copies.data[ci].succ == b && O->copies.data[ci].dst_root == dr;
+                    if (dup) continue;
+                    const u32 idx = O->copies.count;
+                    if (vec_push(&O->copies, EdgeCopy{ pred, b, dr, a, O->copy_first.data[pred] }))
+                        O->copy_first.data[pred] = idx;
                 }
             }
         }
-    }
-    vresize(&O->copy_first, f->blocks.count, 0xFF);
-    for (u32 i = O->copies.count; i-- > 0;) {
-        EdgeCopy& c = O->copies.data[i];
-        c.next = O->copy_first.data[c.pred];
-        O->copy_first.data[c.pred] = i;
+        // Rebuild copy_first in forward order so edge_copies emits in deterministic phi order.
+        vresize(&O->copy_first, f->blocks.count, 0xFF);
+        for (u32 i = O->copies.count; i-- > 0;) {
+            EdgeCopy& c = O->copies.data[i];
+            c.next = O->copy_first.data[c.pred];
+            O->copy_first.data[c.pred] = i;
+        }
     }
 }
 
@@ -1116,6 +1369,21 @@ static void web_widths(OutState* O) {
         u32& w = width[v];
         const u32 full = vals[v].size;
         if (w == 0 || w >= full) w = full;
+        if (f->vm && w < full) {
+            // Bytecode parameters and declared typed locals keep their declared width (no narrowing `char x` -> `sbyte`).
+            bool keep_full = false;
+            for (u32 m = v; m != NONE && !keep_full; m = O->next_member.data[m]) {
+                const PirVal& mv = vals[m];
+                if (mv.loc == NONE || mv.loc >= f->locs.count) continue;
+                const PirLoc& l = f->locs.data[mv.loc];
+                if (l.space != LS_VAR || l.off < 0) continue;
+                const u32 idx = (u32)l.off;
+                if (idx < f->vm->nparams ||
+                    (f->vm->types && idx < f->vm->nvars && f->vm->types[idx] && f->vm->types[idx][0]))
+                    keep_full = true;
+            }
+            if (keep_full) w = full;
+        }
     }
 }
 
@@ -1129,7 +1397,8 @@ static int arg_position(const OutState* O, const PirLoc& l, u32 nreg_x86) {
         if (i >= 0) return i;
         const int fi = abi_float_arg_index(cc, (u8)l.reg);
         if (fi >= 0) return cc->positional ? fi : cc->int_arg_count + fi;
-        if (!cc->int_arg_count && (l.reg == AR_CX || l.reg == AR_DX)) return l.reg == AR_CX ? 0 : 1;   // thiscall / fastcall
+        if (arch_is_x86(O->f->arch) && !cc->int_arg_count && (l.reg == AR_CX || l.reg == AR_DX))
+            return l.reg == AR_CX ? 0 : 1;   // thiscall / fastcall
         return -1;
     }
     if (l.space == LS_STACK && l.off >= cc->stack_arg_offset) {
@@ -1160,7 +1429,7 @@ static const PirVmScope* vm_scope_of(const OutState* O, u32 r, u32 idx) {
     Rva first = RVA_NONE;
     for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
         const u32 d = f->vals.data[m].def;
-        if (d == NONE || f->ops.data[d].kind == P_PHI || f->ops.data[d].addr == RVA_NONE) continue;
+        if (d == NONE || f->ops.data[d].addr == RVA_NONE) continue;
         if (f->ops.data[d].addr < first) first = f->ops.data[d].addr;
     }
     if (first == RVA_NONE) return nullptr;
@@ -1177,11 +1446,58 @@ static const PirVmScope* vm_scope_of(const OutState* O, u32 r, u32 idx) {
     return in ? in : next;
 }
 
+static bool vm_is_prim_type(const char* t) {
+    return !strcmp(t, "boolean") || !strcmp(t, "byte") || !strcmp(t, "char") || !strcmp(t, "short") ||
+           !strcmp(t, "int") || !strcmp(t, "long") || !strcmp(t, "float") || !strcmp(t, "double") || !strcmp(t, "void");
+}
+
+static bool vm_op_is_prim(u16 k) {
+    switch (k) {
+        case P_ADD: case P_SUB: case P_MUL: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM:
+        case P_AND: case P_OR: case P_XOR: case P_SHL: case P_SHR: case P_SAR: case P_ROL: case P_ROR:
+        case P_NEG: case P_NOT: case P_ZEXT: case P_SEXT: case P_TRUNC:
+        case P_ULT: case P_ULE: case P_UGT: case P_UGE: case P_SLT: case P_SLE: case P_SGT: case P_SGE:
+        case P_FADD: case P_FSUB: case P_FMUL: case P_FDIV: case P_FNEG: case P_FABS: case P_FSQRT:
+        case P_FMIN: case P_FMAX: case P_FEQ: case P_FNE: case P_FLT: case P_FLE: case P_FUNORD:
+        case P_I2F: case P_F2I: case P_F2IR: case P_F2F: case P_ALEN:
+            return true;
+        default: return false;
+    }
+}
+
+// True when a JVM/Dalvik web is demonstrably a primitive, so a reference scope_type from a reused slot cannot taint it.
+static bool vm_web_is_primitive(const OutState* O, u32 r) {
+    const PirFunc* f = O->f;
+    if (O->role.data[r] != 0) return true;
+    for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
+        if (O->isf.data[m]) return true;
+        const u32 d = f->vals.data[m].def;
+        if (d == NONE) continue;
+        const PirOp& op = f->ops.data[d];
+        if (vm_op_is_prim(op.kind)) return true;
+        if (op.kind == P_PHI) {
+            const u32* s = pir_srcs(f, &op);
+            for (u32 k = 0; k < op.nsrc; ++k) {
+                const u32 sv = s[k];
+                if (sv != NONE && f->vals.data[sv].kind == V_CONST &&
+                    !(f->vals.data[sv].vf & (VF_NULL | VF_RVA | VF_MEM)) && f->vals.data[sv].c != 0)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
 // ---- variable roles (DESIGN.md §6.6 "Output passes", role names) ----
 //
-// A register local that is only ever combined with bit masks (`v |= 0x10`, `v &= ~4`, `v ^= 1`, `if (v & 8)`) and
-// never counted with, compared in order or used as an address is a word of flags: named fl1, fl2, .. instead of v<n>.
-enum VarRole : u8 { VR_NONE, VR_FLAGS = 0x80 };
+// Locals (and unnamed non-escaped stack slots) classified by use pattern:
+//   VR_FLAGS: word of bit flags (`v |= 0x10`, `v &= ~4`, `v & 8`) -> fl1, fl2, ...
+//   VR_IDX:   counted loop induction variable starting at 0, +1 step -> i, j, k, idx, ...
+//   VR_BOOL:  strictly boolean 0/1 predicate local -> flag, ok, b1, b2, ...
+//   VR_LEN:   length / size from strlen/wcslen/array.length -> len, n, size, ...
+namespace {
+enum VarRole : u8 { VR_NONE = 0, VR_FLAGS = 0x80, VR_IDX = 1, VR_BOOL = 2, VR_LEN = 3 };
+}  // namespace
 
 // The web a source value stands for: through single-use copies / extensions / low truncations (printed inline).
 static u32 role_root(OutState* O, u32 v) {
@@ -1210,8 +1526,8 @@ static bool flag_mask(u16 kind, u64 c, u32 size) {
     return kind != P_AND || !low_mask(~c & m);
 }
 
-// Scores while local_roles runs (O->role): flag operations seen (low 7 bits; RS_BAD: not a flag word), RS_FLAGS once
-// classified. Afterwards O->role holds VR_NONE / VR_FLAGS per web root.
+// Scores while detect_flag_webs runs (O->role): flag operations seen (low 7 bits; RS_BAD: not a flag word), RS_FLAGS
+// once classified. Afterwards local_roles stores VarRole per web root.
 enum : u8 { RS_COUNT = 0x7F, RS_BAD = 0x7F, RS_FLAGS = VR_FLAGS };
 
 static u32 const_src(const PirFunc* f, const PirOp* op) {      // index of a constant source of a 2-source op, 2: none
@@ -1243,12 +1559,11 @@ static bool flagish(OutState* O, u32 v, u32 depth) {
     return any;
 }
 
-// O->role per web root: VR_FLAGS for a web with two or more flag operations and nothing that rules it out, or with one
-// and chosen between flag words.
-static void local_roles(OutState* O) {
+// Computes raw flag-word scores in O->role (low 7 bits = hit count or RS_BAD; RS_FLAGS bit set when classified).
+// Shared by build_webs (split-width flag coalescing) and local_roles.
+static void detect_flag_webs(OutState* O) {
     PirFunc* f = O->f;
     vresize(&O->role, O->nvals, 0);
-    if (O->no_names || !fold_on(O, DFO_NAMES)) return;
     u8* sc = O->role.data;
     auto hit = [&](u32 r) { if (sc[r] < RS_COUNT - 1) ++sc[r]; };
     auto bad = [&](u32 v) { if (is_ssa(O, v)) sc[role_root(O, v)] = RS_BAD; };
@@ -1306,10 +1621,254 @@ static void local_roles(OutState* O) {
         }
     }
     for (u32 v = 0; v < O->nvals; ++v) {
-        bool ok = O->parent.data[v] == v && (sc[v] & RS_FLAGS) && vsz(O, v) <= 8;
-        for (u32 m = v; m != NONE && ok; m = O->next_member.data[m]) ok = !O->isf.data[m];
-        sc[v] = ok ? VR_FLAGS : VR_NONE;
+        if (O->parent.data[v] != v) { sc[v] = 0; continue; }
+        bool flt = vsz(O, v) > 8;
+        for (u32 m = v; m != NONE && !flt; m = O->next_member.data[m]) flt = O->isf.data[m] != 0;
+        if (flt) sc[v] = RS_BAD;
     }
+}
+
+static bool is_len_callee_name(const char* n) {
+    if (!n || !n[0]) return false;
+    if (n[0] == '_') ++n;
+    static const char* const k[] = { "strlen", "wcslen", "strnlen", "wcsnlen", "lstrlenA", "lstrlenW", "mbslen", "tcslen" };
+    for (const char* s : k)
+        if (!strcmp(n, s)) return true;
+    return false;
+}
+
+// O->role per web root: VR_FLAGS, VR_IDX, VR_BOOL, VR_LEN, or VR_NONE.
+static void local_roles(OutState* O) {
+    PirFunc* f = O->f;
+    vresize(&O->role, O->nvals, 0);
+    if (O->no_names || !fold_on(O, DFO_NAMES)) return;
+    detect_flag_webs(O);
+    u8* sc = O->role.data;
+    for (u32 v = 0; v < O->nvals; ++v)
+        sc[v] = (O->parent.data[v] == v && (sc[v] & RS_FLAGS)) ? VR_FLAGS : VR_NONE;
+
+    // Secondary roles (VR_IDX, VR_BOOL, VR_LEN) on unclassified non-float webs.
+    enum : u8 {
+        IR_PTR = 1,          // used directly as a dereferenced base pointer
+        IR_INDEXED = 2,      // used as an array index or loop-compared
+        IR_BAD_BOOL = 4,     // used in arithmetic / ordered compare / non-bool op
+        IR_BOOL_DEF = 8,     // has a boolean producer (compare / logical / cond)
+        IR_LEN_DEF = 16,     // defined by strlen/wcslen/P_ALEN
+    };
+    Vec<u8> info = {};
+    if (!vresize(&info, O->nvals, 0)) return;
+    const PirOp* ops = f->ops.data;
+    const u32* live = O->live.data;
+    const u32 nlive = O->live.count;
+    for (u32 li = 0; li < nlive; ++li) {
+        const PirOp& op = ops[live[li]];
+        const u32* s = pir_srcs(f, &op);
+        switch (op.kind) {
+            case P_LOAD: case P_STORE:
+                if (is_ssa(O, s[0])) {
+                    const u32 r = role_root(O, s[0]);
+                    info.data[r] |= IR_PTR | IR_BAD_BOOL;
+                    // Look through P_ADD(base, idx * stride) or P_ADD(base, idx) for array indexing
+                    if (const PirOp* ad = pir_def(f, s[0]); ad && ad->kind == P_ADD && ad->nsrc == 2) {
+                        for (u32 j = 0; j < 2; ++j) {
+                            u32 idxv = ad->src[j];
+                            if (const PirOp* sd = pir_def(f, idxv); sd && (sd->kind == P_MUL || sd->kind == P_SHL) && sd->nsrc == 2 && pir_is_int(f, sd->src[1]))
+                                idxv = sd->src[0];
+                            if (const PirOp* xd = pir_def(f, idxv); xd && (xd->kind == P_SEXT || xd->kind == P_ZEXT))
+                                idxv = xd->src[0];
+                            if (is_ssa(O, idxv)) info.data[role_root(O, idxv)] |= IR_INDEXED;
+                        }
+                    }
+                }
+                if (op.kind == P_LOAD && is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BAD_BOOL;
+                break;
+            case P_ALOAD: case P_ASTORE:
+                if (op.nsrc > 1 && is_ssa(O, s[1])) info.data[role_root(O, s[1])] |= IR_INDEXED | IR_BAD_BOOL;
+                if (op.kind == P_ALOAD && is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BAD_BOOL;
+                break;
+            case P_ALEN:
+                if (is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_LEN_DEF | IR_BAD_BOOL;
+                break;
+            case P_CALLOUT:
+                if (is_ssa(O, op.dst)) {
+                    const u32 r = find(O, op.dst);
+                    info.data[r] |= IR_BAD_BOOL;
+                    if (op.aux == CO_INT) {
+                        const PirOp* call = pir_def(f, s[0]);
+                        if (call && call->kind == P_CALL && call->nsrc >= 1) {
+                            const u32 ct = pir_srcs(f, call)[0];
+                            Rva trva = RVA_NONE;
+                            if (pir_is_int(f, ct)) trva = image_rva(&f->prog->img, f->vals.data[ct].c);
+                            else if (const PirOp* ld = pir_def(f, ct); ld && ld->kind == P_LOAD && pir_is_int(f, ld->src[0]))
+                                trva = image_rva(&f->prog->img, f->vals.data[ld->src[0]].c);
+                            if (trva != RVA_NONE) {
+                                char nb[128];
+                                const char* cn = decomp_name(O->dc, trva, true, nb, sizeof(nb));
+                                if (!cn) {
+                                    if (const Import* imp = import_at(O->dc, trva)) cn = imp->name;
+                                }
+                                if (is_len_callee_name(cn)) info.data[r] |= IR_LEN_DEF;
+                            }
+                        }
+                    }
+                }
+                break;
+            case P_EQ: case P_NE: case P_ULT: case P_ULE: case P_UGT: case P_UGE:
+            case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_FEQ: case P_FNE: case P_FLT: case P_FLE:
+                if (is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BOOL_DEF;
+                for (u32 k = 0; k < op.nsrc; ++k) {
+                    if (!is_ssa(O, s[k])) continue;
+                    const u32 r = role_root(O, s[k]);
+                    info.data[r] |= IR_INDEXED;
+                    if (op.kind != P_EQ && op.kind != P_NE) info.data[r] |= IR_BAD_BOOL;
+                    else if (op.nsrc == 2 && pir_is_int(f, s[1 - k]) && f->vals.data[s[1 - k]].c > 1) info.data[r] |= IR_BAD_BOOL;
+                }
+                break;
+            case P_LNOT: case P_LAND: case P_LOR: case P_COND:
+                if (is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BOOL_DEF;
+                break;
+            case P_ZEXT:
+                if (is_ssa(O, op.dst) && is_ssa(O, s[0]) && vsz(O, s[0]) == 1) {
+                    if (const PirOp* sd = pir_def(f, s[0]); sd && (pir_is_compare(sd->kind) || sd->kind == P_LNOT || sd->kind == P_LAND || sd->kind == P_LOR || sd->kind == P_COND))
+                        info.data[find(O, op.dst)] |= IR_BOOL_DEF;
+                }
+                break;
+            case P_ADD: case P_SUB: case P_MUL: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM:
+            case P_SHL: case P_SHR: case P_SAR: case P_ROL: case P_ROR: case P_NEG: case P_NOT:
+            case P_I2F: case P_F2I: case P_F2IR: case P_SEXT:
+                if (is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BAD_BOOL;
+                for (u32 k = 0; k < op.nsrc; ++k)
+                    if (is_ssa(O, s[k])) info.data[role_root(O, s[k])] |= IR_BAD_BOOL;
+                break;
+            case P_AND: case P_OR: case P_XOR: {
+                const u32 ci = const_src(f, &op);
+                const bool bool_xor = op.kind == P_XOR && ci != 2 && f->vals.data[s[ci]].c == 1;
+                if (!bool_xor) {
+                    if (is_ssa(O, op.dst)) info.data[find(O, op.dst)] |= IR_BAD_BOOL;
+                    for (u32 k = 0; k < op.nsrc; ++k)
+                        if (is_ssa(O, s[k])) info.data[role_root(O, s[k])] |= IR_BAD_BOOL;
+                }
+                break;
+            }
+            default: break;
+        }
+    }
+
+    // Detect VR_IDX: loop-header P_PHI initialized to 0 and stepped unconditionally by +1 on back-edge(s).
+    auto peel_idx_root = [&](u32 v) -> u32 {
+        for (u32 step = 0; step < 4 && is_ssa(O, v); ++step) {
+            if (find(O, v) == v) {
+                const PirOp* d = pir_def(f, v);
+                if (!d) break;
+                if ((d->kind == P_COPY || d->kind == P_ZEXT || (d->kind == P_TRUNC && d->aux2 == 0)) && is_ssa(O, d->src[0])) {
+                    v = d->src[0];
+                    continue;
+                }
+                break;
+            }
+            const PirOp* d = pir_def(f, v);
+            if (d && (d->kind == P_COPY || d->kind == P_ZEXT || (d->kind == P_TRUNC && d->aux2 == 0)) && is_ssa(O, d->src[0])) {
+                v = d->src[0];
+                continue;
+            }
+            break;
+        }
+        return is_ssa(O, v) ? find(O, v) : NONE;
+    };
+    auto is_step_plus1 = [&](u32 v, u32 r) -> bool {
+        for (u32 step = 0; step < 4 && is_ssa(O, v); ++step) {
+            const PirOp* d = pir_def(f, v);
+            if (!d) return false;
+            if (d->kind == P_COPY || d->kind == P_ZEXT || (d->kind == P_TRUNC && d->aux2 == 0)) { v = d->src[0]; continue; }
+            if ((d->kind == P_ADD || d->kind == P_SUB) && d->nsrc == 2 && pir_is_int(f, d->src[1]) && is_ssa(O, d->src[0])) {
+                const i64 k = pir_sext(f->vals.data[d->src[1]].c, vsz(O, d->src[1]));
+                const i64 delta = d->kind == P_ADD ? k : -k;
+                if (delta == 1 && (role_root(O, d->src[0]) == r || peel_idx_root(d->src[0]) == r)) return true;
+            }
+            return false;
+        }
+        return false;
+    };
+    for (u32 li = 0; li < nlive; ++li) {
+        const PirOp& op = ops[live[li]];
+        if (op.kind != P_PHI || !is_ssa(O, op.dst) || is_mem(O, op.dst)) continue;
+        const u32 r = find(O, op.dst);
+        if (sc[r] != VR_NONE || (info.data[r] & IR_PTR) || !(info.data[r] & IR_INDEXED)) continue;
+        const u32 w = web_width(O, r);
+        if (w != 4 && w != 8) continue;
+        bool flt = false;
+        for (u32 m = r; m != NONE && !flt; m = O->next_member.data[m]) flt = O->isf.data[m] != 0;
+        if (flt) continue;
+        const PirBlock& H = f->blocks.data[op.block];
+        const u32* s = pir_srcs(f, &op);
+        bool has_zero_init = false, has_back_inc = false, bad_back = false;
+        for (u32 p = 0; p < op.nsrc && p < H.npred; ++p) {
+            const u32 pb = f->preds.data[H.pred + p];
+            if (pir_dominates(f, op.block, pb)) {
+                if (is_step_plus1(s[p], r)) has_back_inc = true;
+                else bad_back = true;
+            } else if (pir_is_int(f, s[p]) && f->vals.data[s[p]].c == 0) {
+                has_zero_init = true;
+            }
+        }
+        if (has_zero_init && has_back_inc && !bad_back) sc[r] = VR_IDX;
+    }
+
+    // Detect VR_BOOL and VR_LEN on remaining unclassified webs.
+    for (u32 r = 0; r < O->nvals; ++r) {
+        if (O->parent.data[r] != r || sc[r] != VR_NONE) continue;
+        bool flt = false, has_input = false;
+        for (u32 m = r; m != NONE && !flt; m = O->next_member.data[m]) {
+            flt = O->isf.data[m] != 0;
+            has_input |= f->vals.data[m].def == NONE;
+        }
+        if (flt || has_input) continue;
+        const u32 w = web_width(O, r);
+        if ((info.data[r] & IR_LEN_DEF) && !(info.data[r] & IR_PTR) && (w == 4 || w == 8)) {
+            sc[r] = VR_LEN;
+            continue;
+        }
+        if (!(info.data[r] & IR_BAD_BOOL) && !(info.data[r] & IR_PTR) && w <= 4) {
+            // Every non-phi/copy definition in the web must be strictly boolean (compare/logical/cond or 0/1 const)
+            bool ok = true, any_bool = (info.data[r] & IR_BOOL_DEF) != 0;
+            u32 c01 = 0;
+            for (u32 m = r; m != NONE && ok; m = O->next_member.data[m]) {
+                const PirOp* d = pir_def(f, m);
+                if (!d) { ok = false; break; }
+                if (d->kind == P_PHI) {
+                    const u32* ps = pir_srcs(f, d);
+                    for (u32 k = 0; k < d->nsrc && ok; ++k) {
+                        if (pir_is_int(f, ps[k])) {
+                            if (f->vals.data[ps[k]].c > 1) ok = false;
+                            else ++c01;
+                        } else if (is_ssa(O, ps[k]) && find(O, ps[k]) != r) {
+                            const PirOp* ad = pir_def(f, ps[k]);
+                            if (!ad || !(pir_is_compare(ad->kind) || ad->kind == P_LNOT || ad->kind == P_LAND ||
+                                         ad->kind == P_LOR || ad->kind == P_COND || ad->kind == P_COPY))
+                                ok = false;
+                            else any_bool = true;
+                        }
+                    }
+                } else if (d->kind == P_COPY) {
+                    if (pir_is_int(f, d->src[0])) {
+                        if (f->vals.data[d->src[0]].c > 1) ok = false;
+                        else ++c01;
+                    }
+                } else if (pir_is_compare(d->kind) || d->kind == P_LNOT || d->kind == P_LAND || d->kind == P_LOR ||
+                           d->kind == P_COND || (d->kind == P_ZEXT && (info.data[r] & IR_BOOL_DEF))) {
+                    any_bool = true;
+                } else if (d->kind == P_SELECT && d->nsrc == 3 &&
+                           (!pir_is_int(f, d->src[1]) || f->vals.data[d->src[1]].c <= 1) &&
+                           (!pir_is_int(f, d->src[2]) || f->vals.data[d->src[2]].c <= 1)) {
+                    any_bool = true;
+                } else {
+                    ok = false;
+                }
+            }
+            if (ok && (any_bool || (w == 1 && c01 >= 2))) sc[r] = VR_BOOL;
+        }
+    }
+    vec_free(&info);
 }
 
 static bool is_dll_entry_name(const char* n) {
@@ -1346,7 +1905,7 @@ static void assign_vars(OutState* O) {
     }
     // parameters: function inputs in argument locations
     u32 nreg_x86 = 0;
-    if (!f->cc->int_arg_count) {
+    if (arch_is_x86(f->arch) && !f->cc->int_arg_count) {
         for (u32 ii = 0; ii < O->inputs.count; ++ii) {
             const PirVal& x = f->vals.data[O->inputs.data[ii]];
             if (x.loc == NONE) continue;
@@ -1367,9 +1926,9 @@ static void assign_vars(OutState* O) {
         const int p = arg_position(O, f->locs.data[x.loc], nreg_x86);
         if (p < 0 || p >= 32) continue;
         // Win64 positions are shared by rcx.. and xmm0..: an integer register wins unless only the float one is read
-        const bool is_int = f->locs.data[x.loc].space != LS_REG || f->locs.data[x.loc].reg < 16;
+        const bool is_int = f->locs.data[x.loc].space != LS_REG || !is_float_reg(f->arch, f->locs.data[x.loc].reg);
         if (pv[p] == NONE || (is_int && f->locs.data[f->vals.data[pv[p]].loc].space == LS_REG &&
-                              f->locs.data[f->vals.data[pv[p]].loc].reg >= 16)) {
+                              is_float_reg(f->arch, f->locs.data[f->vals.data[pv[p]].loc].reg))) {
             pv[p] = v;
             psize[p] = f->vm ? f->locs.data[x.loc].size : web_width(O, v);   // bytecode: the declared width
         }
@@ -1409,11 +1968,17 @@ static void assign_vars(OutState* O) {
     if (has_proto && proto->nargs <= 32 && proto->nargs > O->nparams) O->nparams = proto->nargs;
     // Win64: the registers the callers pass (the summary they use) are parameters even when only dead code reads them
     // (`mov [rsp+10h], dl` read by a filter funclet, debugger notification stores), so call sites and the signature
-    // agree; variadic functions keep their own count.
-    const FuncSummary* sum = f->cc->positional && !has_proto ? decomp_summary(O->dc, f->func) : nullptr;
-    if (sum && sum->state == 2 && !sum->variadic) {
+    // agree; variadic functions cap their fixed parameter count and print `...`.
+    const FuncSummary* sum = !f->vm && !has_proto ? decomp_summary(O->dc, f->func) : nullptr;
+    if (f->cc->positional && sum && sum->state == 2 && !sum->variadic) {
         const u32 want = sum->stack_args ? f->cc->int_arg_count + sum->stack_args : sum->int_args;
         if (want > O->nparams && want <= 32) O->nparams = want;
+    }
+    O->variadic = (has_proto && proto->variadic) || (sum && sum->state == 2 && sum->variadic);
+    if (O->variadic) {
+        const u32 fixed = has_proto ? proto->nargs : sum->va_fixed;
+        if (has_proto && fixed <= 32) O->nparams = fixed;
+        else if (!has_proto && fixed > 0 && fixed <= 32 && fixed < O->nparams) O->nparams = fixed;
     }
     // Debug-info names (PDB): parameters in declaration order, locals by their stack slot.
     DebugVar dv[64];
@@ -1431,7 +1996,7 @@ static void assign_vars(OutState* O) {
         else sfmt(buf, sizeof(buf), "a%u", i + 1);
         const u32 size = pv[i] != NONE                                 ? psize[i]
                          : has_proto && i < 16 && proto->arg_size[i]  ? proto->arg_size[i]
-                         : sum && i < 6 && sum->int_width[i]          ? sum->int_width[i]
+                         : sum && i < 8 && sum->int_width[i]          ? sum->int_width[i]
                                                                       : f->ptr;
         char key[16];
         if (!O->no_names) sfmt(key, sizeof(key), "p%u", i);
@@ -1447,11 +2012,26 @@ static void assign_vars(OutState* O) {
     }
     O->dll_reason_var = (O->nparams >= 2 && is_dll_entry_func(O)) ? O->param_var[1] : NONE;
     // everything else that is materialized, in block order
-    u32 nlocal = 0, nflag = 0;
-    // an automatic name: v<n>, or fl<n> by the web's role (local_roles)
+    u32 nlocal = 0, nflag = 0, nidx = 0, nbool = 0, nlen = 0;
+    // an automatic name: v<n>, or role-based (fl<n> / i,j,k,idx / flag,ok,b<n> / len,n,size)
+    auto pick_pool = [&](char* nb, u32 cap, const char* const* pool, u32 npool, u32& cur, const char* fallback) {
+        for (;;) {
+            if (cur < npool) sfmt(nb, cap, "%s", pool[cur++]);
+            else sfmt(nb, cap, "%s%u", fallback, ++cur - npool);
+            if (!vnhash_has(O, nb, str_hash32(nb)) || cur > npool + 100) return;
+        }
+    };
     auto auto_name = [&](char* nb, u32 cap, u32 r) {
-        if (O->role.data[r] == VR_FLAGS) sfmt(nb, cap, "fl%u", ++nflag);
-        else sfmt(nb, cap, "v%u", ++nlocal);
+        static const char* const IDX_NAMES[] = { "i", "j", "k", "idx" };
+        static const char* const BOOL_NAMES[] = { "flag", "ok" };
+        static const char* const LEN_NAMES[] = { "len", "n", "size" };
+        switch (O->role.data[r]) {
+            case VR_FLAGS: sfmt(nb, cap, "fl%u", ++nflag); break;
+            case VR_IDX: pick_pool(nb, cap, IDX_NAMES, ARRAY_COUNT(IDX_NAMES), nidx, "idx"); break;
+            case VR_BOOL: pick_pool(nb, cap, BOOL_NAMES, ARRAY_COUNT(BOOL_NAMES), nbool, "b"); break;
+            case VR_LEN: pick_pool(nb, cap, LEN_NAMES, ARRAY_COUNT(LEN_NAMES), nlen, "len"); break;
+            default: sfmt(nb, cap, "v%u", ++nlocal); break;
+        }
     };
     auto var_for = [&](u32 v) {
         const u32 r = find(O, v);
@@ -1493,16 +2073,29 @@ static void assign_vars(OutState* O) {
             const char* debug = nullptr;                     // the PDB's name for this slot
             for (u32 k = 0; k < ndv && !debug; ++k)
                 if ((dv[k].flags & DV_STACK) && dv[k].frame_off == off && dv[k].name[0]) debug = dv[k].name;
+            bool is_input_web = false;
+            for (u32 m = r; m != NONE && !is_input_web; m = O->next_member.data[m])
+                is_input_web = f->vals.data[m].def == NONE;
+            const bool home_local = off >= 0 && !sp_zone_of(off) &&
+                (!is_input_web || (f->cc->home_space && off < f->cc->stack_arg_offset));
             if (debug) {
                 if (n == 1) sfmt(nb, sizeof(nb), "%s", debug);
                 else sfmt(nb, sizeof(nb), "%s_%u", debug, n);
-            } else stack_slot_name(nb, sizeof(nb), off, n);
+            } else if (O->role.data[r] != VR_NONE && !f->locs.data[loc].escaped) {
+                auto_name(nb, sizeof(nb), r);
+            } else if (home_local) {
+                auto_name(nb, sizeof(nb), r);
+            } else {
+                stack_slot_name(nb, sizeof(nb), off, n);
+            }
             if (n == 1) sfmt(key, sizeof(key), "s%d", off);
             else sfmt(key, sizeof(key), "s%d.%u", off, n);
             kind = VK_STACK;
         } else if (x.def == NONE && loc != NONE) {
             const PirLoc& l = f->locs.data[loc];
-            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            const u32 max_abi = arch_is_arm(f->arch) ? 64u : 48u;
+            const u8 rsz = arch_is_arm(f->arch) ? (u8)(l.size > 255 ? 0 : l.size) : (u8)f->ptr;
+            if (l.space == LS_REG && l.reg < max_abi) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name(f->arch, (u8)l.reg, rsz));
             else sfmt(nb, sizeof(nb), "in_%u", loc);
             sfmt(key, sizeof(key), "in.%u", l.space == LS_REG ? l.reg : loc);
             kind = VK_INPUT;
@@ -1521,7 +2114,11 @@ static void assign_vars(OutState* O) {
         O->vars.data[var].isf = O->isf.data[r];
         O->vars.data[var].off = loc != NONE ? f->locs.data[loc].off : 0;
         O->vars.data[var].vmvar = vmvar;
-        if (scope_type && scope_type[0]) set_type_text(O, var, scope_type, O->vars.data[var].size, false);
+        if (scope_type && scope_type[0]) {
+            const bool vm_ref_mismatch = f->vm && (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK) &&
+                                         !vm_is_prim_type(scope_type) && vm_web_is_primitive(O, r);
+            if (!vm_ref_mismatch) set_type_text(O, var, scope_type, O->vars.data[var].size, false);
+        }
         i32 sg = 0;
         for (u32 m = r; m != NONE; m = O->next_member.data[m]) {
             sg += O->sign.data[m];
@@ -1749,16 +2346,75 @@ static void set_type_text(OutState* O, u32 var, const char* text, u32 size, bool
     OutVar& v = O->vars.data[var];
     if (v.tytext != NONE || v.kind == VK_ESC || v.kind == VK_TEMP || (size && size != v.size)) return;
     const u32 t = add_name(O, text);
-    O->vars.data[var].tytext = t;
-    O->vars.data[var].tyinf = inferred;
+    OutVar& v2 = O->vars.data[var];
+    v2.tytext = t;
+    v2.tyinf = inferred;
+    if (!strcmp(text, "float") || !strcmp(text, "double") || !strcmp(text, "long double")) {
+        v2.isf = 1;
+    } else {
+        const int k = int_type_text(O->f, text);
+        if (k && (u32)(k < 0 ? -k : k) == v2.size) v2.uns = k < 0;
+    }
 }
 
 // Variables passed to (or returned by / declared in) a known prototype take its parameter types.
-static bool const_va(const OutState* O, u32 v, u64* va);
+static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32 cap,
+                        char* ftype = nullptr, u32 ftype_cap = 0);
+
+static bool is_managed_ref_name(const PirFunc* f, const char* t) {
+    if (!t || !t[0] || int_type_text(f, t)) return false;
+    static const char* const PRIM[] = { "float", "double", "bool", "boolean", "char", "wchar_t", "byte", "sbyte",
+                                        "short", "ushort", "int", "uint", "long", "ulong", "__int64", "nint", "nuint", "void" };
+    for (const char* p : PRIM)
+        if (!strcmp(t, p)) return false;
+    return true;
+}
+
+// Resolves authoritative C type text of an address-base expression (materialized variable or inlined load chain).
+static bool expr_authoritative_type(OutState* O, u32 v, char* buf, u32 cap, u32 depth) {
+    PirFunc* f = O->f;
+    if (!cap || depth > 4 || v == NONE) return false;
+    buf[0] = 0;
+    const u32 var = var_of(O, v);
+    if (var != NONE) {
+        const OutVar& ov = O->vars.data[var];
+        if (ov.tytext != NONE && !ov.tyinf && ov.strct == NONE) {
+            sfmt(buf, cap, "%s", O->names.data + ov.tytext);
+            return buf[0] != 0;
+        }
+        return false;
+    }
+    if (!is_ssa(O, v)) return false;
+    const PirOp* d = pir_def(f, v);
+    if (!d) return false;
+    if (d->kind == P_COPY && d->nsrc >= 1) return expr_authoritative_type(O, d->src[0], buf, cap, depth + 1);
+    if (d->kind == P_LOAD && !d->aux) {
+        u64 cva = 0;
+        const DecompGlobalTypeFn gfn = O->dc->opt.data_type;
+        if (gfn && pir_is_int(f, d->src[0]) && const_va(O, d->src[0], &cva)) {
+            const Rva rva = image_rva(&f->prog->img, cva);
+            if (rva != RVA_NONE && gfn(O->dc->opt.user, rva, buf, cap) && buf[0]) return true;
+        }
+        const DecompFieldFn ffn = O->dc->opt.field;
+        if (!ffn) return false;
+        u32 base = d->src[0];
+        i64 off = 0;
+        const PirOp* ad = is_ssa(O, base) ? pir_def(f, base) : nullptr;
+        if (ad && ad->kind == P_ADD && ad->nsrc >= 2 && pir_is_int(f, ad->src[1])) {
+            base = ad->src[0];
+            off = pir_sext(f->vals.data[ad->src[1]].c, vsz(O, ad->src[1]));
+        }
+        if (off < 0 || off >= 0x100000) return false;
+        char bty[sizeof(DecompProto::ret_type)];
+        if (!expr_authoritative_type(O, base, bty, sizeof(bty), depth + 1)) return false;
+        char path[128];
+        return ffn(O->dc->opt.user, bty, (u32)off, d->size, path, sizeof(path), buf, cap) && buf[0];
+    }
+    return false;
+}
 
 static void proto_types(OutState* O) {
     PirFunc* f = O->f;
-    DecompProto p;
     if (f->vm && f->vm->types)                  // bytecode locals: their declared types (CIL local signature, ...)
         for (u32 i = 0; i < O->vars.count; ++i) {
             const i32 k = O->vars.data[i].vmvar;
@@ -1768,60 +2424,104 @@ static void proto_types(OutState* O) {
     if (f->vm && f->vm->isa == ISA_WASM)        // wasm vectors
         for (u32 i = 0; i < O->vars.count; ++i)
             if (O->vars.data[i].size == 16 && O->vars.data[i].tytext == NONE) set_type_text(O, i, "v128_t", 16);
-    if (f->vm && f->vm->insn_name)              // bytecode temporaries: the type of what their instruction produces
-        for (u32 li = 0; li < O->live.count; ++li) {
-            const u32 oi = O->live.data[li];
-            const PirOp& op = f->ops.data[oi];
-            u32 src_op = oi;
-            if (op.kind == P_CALLOUT) {
-                src_op = f->vals.data[op.src[0]].def;
-                if (src_op == NONE || (f->ops.data[src_op].kind != P_MCALL && f->ops.data[src_op].kind != P_NEW)) continue;
-            } else if (!((op.kind == P_FLOAD || op.kind == P_ALOAD || op.kind == P_UNBOX) && !(op.aux & VFA_ADDR)) &&
-                       op.kind != P_CAST && op.kind != P_INSTOF && op.kind != P_INTRIN) {
-                continue;
-            }
-            const u32 var = var_of(O, op.dst);
-            if (var == NONE || O->vars.data[var].tytext != NONE) continue;
-            if (op.kind == P_INTRIN && op.aux2 < f->names.count && !strcmp(f->names.data[op.aux2], "__exception") &&
-                (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK)) {
-                set_type_text(O, var, "Throwable", O->vars.data[var].size);    // (a caught exception, Dalvik's move-exception)
-                continue;
-            }
-            char tb[64];
-            if (!f->vm->insn_name(f, f->ops.data[src_op].addr, VIN_VTYPE, tb, sizeof(tb))) continue;
-            if (!strcmp(tb, "bool") || !strcmp(tb, "boolean")) {        // a register reused for a number afterwards: not bool
-                bool number = false;
-                for (u32 oj = 0; oj < f->ops.count && !number; ++oj) {
-                    const PirOp& o2 = f->ops.data[oj];
-                    if (!op_live_now(f, oj) || o2.dst == NONE || !is_ssa(O, o2.dst) || var_of(O, o2.dst) != var) continue;
-                    number = (o2.kind >= P_ADD && o2.kind <= P_NOT) || o2.kind == P_CALLOUT;
-                    if (o2.kind == P_PHI)
-                        for (u32 k = 0; k < o2.nsrc && !number; ++k)
-                            number = pir_is_int(f, pir_srcs(f, &o2)[k]) && f->vals.data[pir_srcs(f, &o2)[k]].c > 1;
+    // Managed bytecode: collect candidate types across ALL live producers, P_COPY / P_SELECT / P_PHI arms, and
+    // O->copies in each web; propagate "string"/"String" from VF_RVA string literals; widen conflicting non-null
+    // reference types to "object" (CIL) / "Object" (JVM / Dalvik).
+    if (f->vm && f->vm->managed) {
+        const char* str_ty = f->vm->isa == ISA_CIL ? "string" : "String";
+        const char* obj_ty = f->vm->isa == ISA_CIL ? "object" : "Object";
+        struct VmCand {
+            char first[sizeof(DecompProto::ret_type)];
+            u8 count;                           // 0 = none, 1 = unique, 2+ = conflict
+            u8 any_ref;
+            u8 any_prim;
+            u8 bad_bool;                        // arithmetic or non-0/1 integer constant in web
+        };
+        Vec<VmCand> cands = {};
+        if (vresize(&cands, O->vars.count, 0)) {
+            auto add_cand = [&](u32 var, const char* ty) {
+                if (var == NONE || var >= cands.count || !ty || !ty[0]) return;
+                VmCand& c = cands.data[var];
+                if (is_managed_ref_name(f, ty)) c.any_ref = 1;
+                else c.any_prim = 1;
+                if (!c.count) {
+                    sfmt(c.first, sizeof(c.first), "%s", ty);
+                    c.count = 1;
+                } else if (strcmp(c.first, ty) != 0) {
+                    if (c.count < 2) c.count = 2;
                 }
-                if (number) continue;
+            };
+            auto add_val = [&](u32 dst_var, u32 val) {
+                if (dst_var == NONE || dst_var >= cands.count || val == NONE) return;
+                if (is_vm_string_lit(O, val)) { add_cand(dst_var, str_ty); return; }
+                if (pir_is_int(f, val)) {
+                    if (!(f->vals.data[val].vf & VF_NULL) && f->vals.data[val].c > 1) cands.data[dst_var].bad_bool = 1;
+                    return;
+                }
+                if (!is_ssa(O, val)) return;
+                const u32 sv = var_of(O, val);
+                if (sv != NONE && sv != dst_var && O->vars.data[sv].tytext != NONE) {
+                    add_cand(dst_var, O->names.data + O->vars.data[sv].tytext);
+                    return;
+                }
+                const u32 d = f->vals.data[val].def;
+                if (d != NONE) {
+                    char tb[sizeof(DecompProto::ret_type)];
+                    if (vm_op_vtype(O, d, tb, sizeof(tb))) add_cand(dst_var, tb);
+                }
+            };
+            for (u32 pass = 0; pass < 2; ++pass) {
+                memset(cands.data, 0, (size_t)cands.count * sizeof(VmCand));
+                for (u32 li = 0; li < O->live.count; ++li) {
+                    const u32 oi = O->live.data[li];
+                    const PirOp& op = f->ops.data[oi];
+                    if (op.dst == NONE || !is_ssa(O, op.dst)) continue;
+                    const u32 var = var_of(O, op.dst);
+                    if (var == NONE || var >= cands.count) continue;
+                    char tb[sizeof(DecompProto::ret_type)];
+                    if (vm_op_vtype(O, oi, tb, sizeof(tb))) {
+                        add_cand(var, tb);
+                        continue;
+                    }
+                    if ((op.kind >= P_ADD && op.kind <= P_NOT) || op.kind == P_CALLOUT)
+                        cands.data[var].bad_bool = 1;
+                    const u32* s = pir_srcs(f, &op);
+                    if (op.kind == P_COPY && op.nsrc >= 1) {
+                        add_val(var, s[0]);
+                    } else if (op.kind == P_SELECT && op.nsrc >= 3) {
+                        add_val(var, s[1]);
+                        add_val(var, s[2]);
+                    } else if (op.kind == P_PHI && !is_mem(O, op.dst)) {
+                        for (u32 k = 0; k < op.nsrc; ++k) add_val(var, s[k]);
+                    }
+                }
+                for (u32 ci = 0; ci < O->copies.count; ++ci) {
+                    const EdgeCopy& ec = O->copies.data[ci];
+                    const u32 dv = ec.dst_root < O->rootvar.count ? O->rootvar.data[ec.dst_root] : NONE;
+                    if (dv != NONE && dv < cands.count) add_val(dv, ec.src);
+                }
+                bool any_set = false;
+                for (u32 v = 0; v < O->vars.count; ++v) {
+                    if (O->vars.data[v].tytext != NONE || O->vars.data[v].isf) continue;
+                    const VmCand& c = cands.data[v];
+                    if (!c.count) continue;
+                    if (c.count == 1) {
+                        if ((!strcmp(c.first, "bool") || !strcmp(c.first, "boolean")) && c.bad_bool) continue;
+                        set_type_text(O, v, c.first, O->vars.data[v].size);
+                        any_set |= O->vars.data[v].tytext != NONE;
+                    } else if (c.any_ref && !c.any_prim) {
+                        set_type_text(O, v, obj_ty, O->vars.data[v].size);
+                        any_set |= O->vars.data[v].tytext != NONE;
+                    }
+                }
+                if (!any_set) break;
             }
-            set_type_text(O, var, tb, O->vars.data[var].size);
         }
-    // managed code: a variable merging string literals (phi arguments, no typed producer): String
-    if (f->vm && f->vm->managed)
-        for (u32 oi = 0; oi < f->ops.count; ++oi) {
-            const PirOp& op = f->ops.data[oi];
-            if (!op_live_now(f, oi) || op.kind != P_PHI) continue;
-            const u32 var = var_of(O, op.dst);
-            if (var == NONE || O->vars.data[var].tytext != NONE || O->vars.data[var].isf) continue;
-            const u32* s = pir_srcs(f, &op);
-            bool lit = false;
-            for (u32 k = 0; k < op.nsrc && !lit; ++k) {
-                u64 va = 0;
-                lit = s[k] != NONE && pir_is_int(f, s[k]) && (f->vals.data[s[k]].vf & VF_RVA) && const_va(O, s[k], &va) &&
-                      va >= f->prog->img.base && an_string_at(f->an, (Rva)(va - f->prog->img.base)) != NONE;
-            }
-            if (lit) set_type_text(O, var, f->vm->isa == ISA_CIL ? "string" : "String", O->vars.data[var].size);
-        }
-    if (decomp_proto(O->dc, f->an->funcs[f->func].start, &p) && p.nargs != 0xFF)
-        for (u32 i = 0; i < O->nparams && i < 16 && (i < p.nargs || p.arg_type[i][0]); ++i)
-            set_type_text(O, O->param_var[i], p.arg_type[i], p.arg_size[i] ? p.arg_size[i] : f->ptr);
+        vec_free(&cands);
+    }
+    if (const DecompProto* p = decomp_proto_ref(O->dc, f->an->funcs[f->func].start); p && p->nargs != 0xFF)
+        for (u32 i = 0; i < O->nparams && i < 16 && (i < p->nargs || p->arg_type[i][0]); ++i)
+            set_type_text(O, O->param_var[i], p->arg_type[i], p->arg_size[i] ? p->arg_size[i] : f->ptr);
     for (u32 li = 0; li < O->live.count; ++li) {
         const u32 oi = O->live.data[li];
         if (!pir_is_call(f->ops.data[oi].kind)) continue;
@@ -1831,7 +2531,6 @@ static void proto_types(OutState* O) {
         if (pir_is_int(f, s[0])) target = image_rva(&f->prog->img, f->vals.data[s[0]].c);
         else if (const PirOp* d = pir_def(f, s[0]))
             if (d->kind == P_LOAD && pir_is_int(f, d->src[0])) target = image_rva(&f->prog->img, f->vals.data[d->src[0]].c);
-        if (target == RVA_NONE) continue;
         auto arg_var = [&](u32 k) {
             u32 v = s[2 + k];
             if (const PirOp* d = pir_def(f, v))                 // TRUNC alias of a narrower declared variable
@@ -1839,14 +2538,19 @@ static void proto_types(OutState* O) {
             return var_of(O, v);
         };
         const u32 co = O->callout.data[oi];
-        if (decomp_proto(O->dc, target, &p) && p.nargs != 0xFF) {
+        DecompProto cp = {};
+        const DecompProto* p = nullptr;
+        if (f->vm && op.addr != RVA_NONE && vl_call_proto(f, op.addr, &cp) && cp.nargs != 0xFF) p = &cp;
+        else if (target != RVA_NONE) p = decomp_proto_ref(O->dc, target);
+        if (p && p->nargs != 0xFF) {
             const u32 sh = op.kind == P_NEW ? 1 : 0;           // a constructor's `this` is not an argument of `new`
             if (op.kind == P_NEW && op.aux == VNEW_ARRAY) continue;
-            for (u32 k = 0; k + 2 < op.nsrc && k + sh < p.nargs && k + sh < 16; ++k)
-                set_type_text(O, arg_var(k), p.arg_type[k + sh], p.arg_size[k + sh] ? p.arg_size[k + sh] : f->ptr);
-            if (co != NONE && p.ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p.ret_type, 0);
+            for (u32 k = 0; k + 2 < op.nsrc && k + sh < p->nargs && k + sh < 16; ++k)
+                set_type_text(O, arg_var(k), p->arg_type[k + sh], p->arg_size[k + sh] ? p->arg_size[k + sh] : f->ptr);
+            if (co != NONE && p->ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p->ret_type, 0);
             continue;
         }
+        if (target == RVA_NONE) continue;
         // no prototype: types the callee settled on itself (interprocedural cache)
         const u32 fn = an_func_at(f->an, target);
         if (fn == NONE || !O->dc->opt.types) continue;
@@ -1859,6 +2563,105 @@ static void proto_types(OutState* O) {
             const u32 var = var_of(O, f->ops.data[co].dst);
             const char* t = decomp_inferred_ret(O->dc, fn);
             if (var != NONE && t[0] && (!strchr(t, '*') || O->vars.data[var].size == f->ptr)) set_type_text(O, var, t, 0, true);
+        }
+    }
+    // Native field & global type propagation (3-iteration fixed-point): propagates authoritative field types from
+    // `opt.field` and global data types from `opt.data_type` onto loaded locals (and through copies / phis).
+    if (!f->vm && (O->dc->opt.field || O->dc->opt.data_type)) {
+        const DecompFieldFn field_fn = O->dc->opt.field;
+        const DecompGlobalTypeFn gtype_fn = O->dc->opt.data_type;
+        auto apply_auth = [&](u32 dv, const char* ftype) -> bool {
+            if (!ftype || !ftype[0]) return false;
+            OutVar& ov = O->vars.data[dv];
+            if (strchr(ftype, '*') && ov.size != f->ptr) return false;
+            const u32 old_ty = ov.tytext;
+            const u8 old_inf = ov.tyinf;
+            ov.tytext = NONE;
+            set_type_text(O, dv, ftype, 0, false);
+            if (O->vars.data[dv].tytext == NONE) {
+                O->vars.data[dv].tytext = old_ty;
+                O->vars.data[dv].tyinf = old_inf;
+                return false;
+            }
+            return true;
+        };
+        for (u32 iter = 0; iter < 3; ++iter) {
+            bool changed = false;
+            for (u32 li = 0; li < O->live.count; ++li) {
+                const PirOp& op = f->ops.data[O->live.data[li]];
+                if (op.dst == NONE || !is_ssa(O, op.dst)) continue;
+                const u32 dv = var_of(O, op.dst);
+                if (dv == NONE) continue;
+                const OutVar& dst_v = O->vars.data[dv];
+                if ((dst_v.tytext != NONE && !dst_v.tyinf) || dst_v.kind == VK_ESC || dst_v.kind == VK_TEMP) continue;
+                char ftype[sizeof(DecompProto::ret_type)];
+                ftype[0] = 0;
+                if (op.kind == P_LOAD && !op.aux) {
+                    u64 cva = 0;
+                    if (gtype_fn && pir_is_int(f, op.src[0]) && const_va(O, op.src[0], &cva)) {
+                        const Rva rva = image_rva(&f->prog->img, cva);
+                        if (rva != RVA_NONE && gtype_fn(O->dc->opt.user, rva, ftype, sizeof(ftype)) && apply_auth(dv, ftype)) {
+                            changed = true;
+                            continue;
+                        }
+                    }
+                    if (field_fn) {
+                        u32 bv = NONE;
+                        i64 bo = 0;
+                        char path[128];
+                        if (base_offset(O, op.src[0], &bv, &bo) && bo >= 0 && bo < 0x100000 &&
+                            typed_field(O, bv, bo, op.size, path, sizeof(path), ftype, sizeof(ftype)) && apply_auth(dv, ftype)) {
+                            changed = true;
+                            continue;
+                        }
+                        // Handle loads whose base pointer itself is an inlined global/field load (e.g. TypeInfo->static_fields)
+                        u32 base = op.src[0];
+                        i64 off = 0;
+                        const PirOp* ad = is_ssa(O, base) ? pir_def(f, base) : nullptr;
+                        if (ad && ad->kind == P_ADD && ad->nsrc >= 2 && pir_is_int(f, ad->src[1])) {
+                            base = ad->src[0];
+                            off = pir_sext(f->vals.data[ad->src[1]].c, vsz(O, ad->src[1]));
+                        }
+                        char bty[sizeof(DecompProto::ret_type)];
+                        if (off >= 0 && off < 0x100000 && expr_authoritative_type(O, base, bty, sizeof(bty), 0) &&
+                            field_fn(O->dc->opt.user, bty, (u32)off, op.size, path, sizeof(path), ftype, sizeof(ftype)) &&
+                            apply_auth(dv, ftype)) {
+                            changed = true;
+                            continue;
+                        }
+                    }
+                } else if (op.kind == P_COPY && op.nsrc >= 1 && is_ssa(O, op.src[0])) {
+                    const u32 sv = var_of(O, op.src[0]);
+                    if (sv != NONE && sv != dv && O->vars.data[sv].tytext != NONE && !O->vars.data[sv].tyinf &&
+                        O->vars.data[sv].size == dst_v.size) {
+                        sfmt(ftype, sizeof(ftype), "%s", O->names.data + O->vars.data[sv].tytext);
+                        if (apply_auth(dv, ftype)) changed = true;
+                    }
+                } else if (op.kind == P_PHI && !is_mem(O, op.dst)) {
+                    const u32* ps = pir_srcs(f, &op);
+                    const char* common = nullptr;
+                    bool conflict = false;
+                    for (u32 k = 0; k < op.nsrc && !conflict; ++k) {
+                        if (ps[k] == NONE) continue;
+                        if (pir_is_int(f, ps[k]) && f->vals.data[ps[k]].c == 0) continue;
+                        const u32 sv = var_of(O, ps[k]);
+                        if (sv == dv) continue;
+                        if (sv == NONE || O->vars.data[sv].tytext == NONE || O->vars.data[sv].tyinf ||
+                            O->vars.data[sv].size != dst_v.size) {
+                            conflict = true;
+                            break;
+                        }
+                        const char* sty = O->names.data + O->vars.data[sv].tytext;
+                        if (!common) common = sty;
+                        else if (strcmp(common, sty) != 0) conflict = true;
+                    }
+                    if (common && !conflict) {
+                        sfmt(ftype, sizeof(ftype), "%s", common);
+                        if (apply_auth(dv, ftype)) changed = true;
+                    }
+                }
+            }
+            if (!changed) break;
         }
     }
 }
@@ -1887,13 +2690,18 @@ static const char* value_type_text(OutState* O, u32 v, u32 depth) {
     if (!d) return "";
     if (d->kind == P_CALLOUT && d->aux == CO_INT) {
         const PirOp* call = pir_def(f, d->src[0]);
-        if (!call || !pir_is_call(call->kind) || !pir_is_int(f, pir_srcs(f, call)[0])) return "";
-        const Rva target = image_rva(&f->prog->img, f->vals.data[pir_srcs(f, call)[0]].c);
-        DecompProto p;
-        if (decomp_proto(O->dc, target, &p) && p.ret == RET_INT && p.ret_type[0]) {
-            memcpy(O->ret_ty, p.ret_type, sizeof(O->ret_ty));     // the text must outlive this call
+        if (!call || !pir_is_call(call->kind)) return "";
+        DecompProto cp = {};
+        const DecompProto* p = nullptr;
+        Rva target = RVA_NONE;
+        if (pir_is_int(f, pir_srcs(f, call)[0])) target = image_rva(&f->prog->img, f->vals.data[pir_srcs(f, call)[0]].c);
+        if (f->vm && call->addr != RVA_NONE && vl_call_proto(f, call->addr, &cp) && cp.nargs != 0xFF) p = &cp;
+        else if (target != RVA_NONE) p = decomp_proto_ref(O->dc, target);
+        if (p && p->ret == RET_INT && p->ret_type[0]) {
+            memcpy(O->ret_ty, p->ret_type, sizeof(O->ret_ty));     // the text must outlive this call
             return O->ret_ty;
         }
+        if (target == RVA_NONE) return "";
         const u32 fn = an_func_at(f->an, target);
         return fn != NONE && O->dc->opt.types ? decomp_inferred_ret(O->dc, fn) : "";
     }
@@ -1923,9 +2731,8 @@ static u32 rtti_common_cls(const Analysis* a, u32 c1, u32 c2) {
 static const char* ret_type_text(OutState* O) {
     PirFunc* f = O->f;
     // Prefer the function's own prototype pointer return type when declared (e.g. `struct FxShape * fx_make`).
-    DecompProto own;
-    if (decomp_proto(O->dc, f->an->funcs[f->func].start, &own) && own.ret_type[0] && strchr(own.ret_type, '*')) {
-        sfmt(O->ret_ty, sizeof(O->ret_ty), "%s", own.ret_type);
+    if (const DecompProto* own = decomp_proto_ref(O->dc, f->an->funcs[f->func].start); own && own->ret_type[0] && strchr(own->ret_type, '*')) {
+        sfmt(O->ret_ty, sizeof(O->ret_ty), "%s", own->ret_type);
         return O->ret_ty;
     }
     // Factory functions without prototypes: when every return carries a known RTTI class (from vptr stores), infer their common base.
@@ -2062,18 +2869,34 @@ static const char* field_name(const OutState* O, const SField& fl, char* buf, u3
     return buf;
 }
 
-// Struct proposals: a pointer variable dereferenced at two or more constant offsets.
+// Struct proposals: a pointer variable dereferenced at two or more constant offsets (plus P_ADD(var, const) address
+// offsets passed to calls / stored / returned so `&p->field_N` replaces `(char *)p + N`).
 static void build_structs(OutState* O) {
     PirFunc* f = O->f;
     O->sprops.count = O->sfields.count = 0;
     if (O->dc->no_structs) return;
     struct Acc { u32 var; u32 off, size; u8 isf, uns; };
+    struct AddrAcc { u32 var; u32 off; };
     Vec<Acc> acc = {};
+    Vec<AddrAcc> addr_acc = {};
     for (u32 li = 0; li < O->live.count; ++li) {
         const u32 oi = O->live.data[li];
         const PirOp& op = f->ops.data[oi];
         const bool intrin = mem_arg(op, 0);
-        if (((op.kind != P_LOAD && op.kind != P_STORE) || op.aux) && !intrin) continue;
+        if (((op.kind != P_LOAD && op.kind != P_STORE) || op.aux) && !intrin) {
+            if ((op.kind == P_ADD || op.kind == P_SUB) && op.nsrc == 2 && pir_is_int(f, op.src[1]) &&
+                op.dst != NONE && op.dst < O->nvals && !O->addr_only.data[op.dst] && f->vals.data[op.dst].uses) {
+                const u32 bv = var_of(O, op.src[0]);
+                if (bv != NONE) {
+                    const OutVar& ov = O->vars.data[bv];
+                    i64 off = pir_sext(f->vals.data[op.src[1]].c, vsz(O, op.src[1]));
+                    if (op.kind == P_SUB) off = -off;
+                    if (ov.size == f->ptr && !ov.isf && ov.kind != VK_ESC && off > 0 && off < 0x10000)
+                        vec_push(&addr_acc, AddrAcc{ bv, (u32)off });
+                }
+            }
+            continue;
+        }
         u32 var;
         i64 off;
         if (!base_offset(O, op.src[0], &var, &off) || off < 0 || off >= 0x10000) continue;
@@ -2110,8 +2933,35 @@ static void build_structs(OutState* O) {
             memmove(O->sfields.data + pos + 1, O->sfields.data + pos, (O->sfields.count - 1 - pos) * sizeof(SField));
             O->sfields.data[pos] = SField{ a.off, a.size, a.isf, a.uns, NONE };
         }
+        const u32 direct_count = O->sfields.count - first;
+        u32 added_addr = 0;
+        if (!bad && direct_count >= 1) {
+            for (u32 k = 0; k < addr_acc.count; ++k) {
+                if (addr_acc.data[k].var != var) continue;
+                const u32 aoff = addr_acc.data[k].off;
+                u32 pos = first;
+                while (pos < O->sfields.count && O->sfields.data[pos].off < aoff) ++pos;
+                if (pos < O->sfields.count && O->sfields.data[pos].off == aoff) continue;
+                if (pos > first && O->sfields.data[pos - 1].off + O->sfields.data[pos - 1].size > aoff) continue;
+                u32 max_sz = f->ptr;
+                if (pos < O->sfields.count && O->sfields.data[pos].off - aoff < max_sz)
+                    max_sz = O->sfields.data[pos].off - aoff;
+                u32 sz = 1;
+                if (max_sz >= 8 && (aoff % 8) == 0) sz = 8;
+                else if (max_sz >= 4 && (aoff % 4) == 0) sz = 4;
+                else if (max_sz >= 2 && (aoff % 2) == 0) sz = 2;
+                vec_push(&O->sfields);
+                memmove(O->sfields.data + pos + 1, O->sfields.data + pos, (O->sfields.count - 1 - pos) * sizeof(SField));
+                O->sfields.data[pos] = SField{ aoff, sz, 0, 0, NONE };
+                ++added_addr;
+            }
+        }
         const u32 count = O->sfields.count - first;
-        if (bad || count < 2) { O->sfields.count = first; O->vars.data[var].strct = NONE - 1; continue; }
+        if (bad || (direct_count < 2 && !(direct_count >= 1 && added_addr >= 2))) {
+            O->sfields.count = first;
+            O->vars.data[var].strct = NONE - 1;
+            continue;
+        }
         const SField& last = O->sfields.data[O->sfields.count - 1];
         O->vars.data[var].strct = O->sprops.count;
         O->vars.data[var].tytext = NONE;
@@ -2120,6 +2970,7 @@ static void build_structs(OutState* O) {
     for (u32 v = 0; v < O->vars.count; ++v)
         if (O->vars.data[v].strct == NONE - 1) O->vars.data[v].strct = NONE;
     vec_free(&acc);
+    vec_free(&addr_acc);
     name_table_fields(O);
     // Deduplicate identical struct proposals so repeated allocations of the same layout share one `struct_N`.
     if (O->sprops.count > 1) {
@@ -2310,7 +3161,16 @@ static const char* import_name(OutState* O, u64 slot_va) {
     if (rva == RVA_NONE) return nullptr;
     if (const Import* imp = import_slot(O, rva)) return import_display(O->f->prog, *imp);
     if (const DynImport* d = an_dynimport_slot(O->f->an, rva))       // a GetProcAddress result kept in a global
-        if (d->kind != DI_MODULE) return d->name;
+        if (d->kind != DI_MODULE) {
+            if (d->name) return d->name;
+            if (d->flags & DIF_ORDINAL) {
+                char buf[160];
+                if (const char* s = an_dynimport_call_name(d, buf, sizeof(buf))) {
+                    const u32 off = add_name(O, s);
+                    return O->names.data + off;
+                }
+            }
+        }
     return nullptr;
 }
 
@@ -2388,6 +3248,33 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
             const int l = printed_uns(O, s[0], depth + 1);
             return l == 2 ? 0 : l;
         }
+        case P_CALLOUT: {
+            if (d.aux != CO_INT) return -1;
+            if (d.size < 4) return 0;                           // promoted to int
+            const PirOp* call = pir_def(f, s[0]);
+            if (call && pir_is_call(call->kind)) {
+                const u32* cs = pir_srcs(f, call);
+                Rva target = RVA_NONE;
+                if (pir_is_int(f, cs[0])) target = image_rva(&f->prog->img, f->vals.data[cs[0]].c);
+                else if (const PirOp* ld = pir_def(f, cs[0]); ld && ld->kind == P_LOAD && pir_is_int(f, ld->src[0]))
+                    target = image_rva(&f->prog->img, f->vals.data[ld->src[0]].c);
+                if (target != RVA_NONE) {
+                    if (const DecompProto* p = decomp_proto_ref(O->dc, target); p && p->ret == RET_INT && p->ret_type[0]) {
+                        const int k = int_type_text(f, p->ret_type);
+                        if (k) return k < 0 ? 1 : 0;
+                    }
+                    const u32 fn = an_func_at(f->an, target);
+                    if (fn != NONE && O->dc->opt.types) {
+                        const char* rt = decomp_inferred_ret(O->dc, fn);
+                        if (rt && rt[0]) {
+                            const int k = int_type_text(f, rt);
+                            if (k) return k < 0 ? 1 : 0;
+                        }
+                    }
+                }
+            }
+            return 0;                                           // default C return type is signed int / __int64
+        }
         case P_LOAD: {
             // p[i] / *p through a typed pointer variable prints with the pointee's type (`int *` -> int)
             if (d.aux || d.size > 8) return -1;
@@ -2399,13 +3286,22 @@ static int printed_uns(OutState* O, u32 v, u32 depth) {
                     if (pv == NONE || !elem_of(O, pv)) pv = plain_var(O, ad->src[1]);
                 }
             }
-            if (pv == NONE || elem_of(O, pv) != d.size || O->vars.data[pv].tytext == NONE) return -1;
-            char t[64];
-            snprintf(t, sizeof(t), "%s", O->names.data + O->vars.data[pv].tytext);
-            size_t n = strlen(t);
-            while (n && (t[n - 1] == '*' || t[n - 1] == ' ')) t[--n] = 0;
-            const int k = int_type_text(O->f, t);
-            return k == (int)d.size ? 0 : k == -(int)d.size ? 1 : -1;
+            if (pv != NONE && elem_of(O, pv) == d.size && O->vars.data[pv].tytext != NONE) {
+                char t[64];
+                snprintf(t, sizeof(t), "%s", O->names.data + O->vars.data[pv].tytext);
+                size_t n = strlen(t);
+                while (n && (t[n - 1] == '*' || t[n - 1] == ' ')) t[--n] = 0;
+                const int k = int_type_text(O->f, t);
+                return k == (int)d.size ? 0 : k == -(int)d.size ? 1 : -1;
+            }
+            u32 bv = NONE;
+            i64 bo = 0;
+            if (base_offset(O, s[0], &bv, &bo)) {
+                if (const SField* fl = struct_field(O, bv, bo, d.size))
+                    return fl->isf ? -1 : fl->uns ? 1 : 0;
+            }
+            // Untyped P_LOAD prints as `*(T *)addr` with signedness O->sign[op.dst] < 0
+            return d.dst < O->nvals ? (O->sign.data[d.dst] < 0 ? 1 : 0) : -1;
         }
         case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
             if (d.size < 4) return 0;                           // promoted to int
@@ -2570,6 +3466,53 @@ static void const_tok(OutState* O, u32 v, u8 want, bool isf, u32 as_size = 0) {
             tokf(O, DTK_STRING, rva, "%s\"%s\"", wide && !(O->f->vm && O->f->vm->managed) ? "L" : "", buf);
             return;
         }
+        // GraalVM native-image heap constants (folded with VF_RVA, or uncompressed refs): String literals & DynamicHubs
+        if (!O->f->vm && O->f->prog->gvm && ((x.vf & VF_RVA) || O->f->prog->gvm->uncompressed_refs)) {
+            const GvmInfo* g = O->f->prog->gvm;
+            if (const GvmString* gs = gvm_string_at(g, rva)) {
+                const u8* mem = O->f->prog->img.mem;
+                const u32 msz = O->f->prog->img.mem_size;
+                const u32 stride = gs->utf16 ? 2u : 1u;
+                char buf[400];
+                u32 k = 0;
+                buf[k++] = '"';
+                const u32 max_chars = gs->len < 180 ? gs->len : 180;
+                for (u32 i = 0; i < max_chars && k + 8 < sizeof(buf); ++i) {
+                    const u64 off = (u64)gs->data + (u64)i * stride;
+                    if (off + stride > msz) break;
+                    const u32 ch = gs->utf16 ? (u32)mem[off] | ((u32)mem[off + 1] << 8) : (u32)mem[off];
+                    if (ch == '"') { buf[k++] = '\\'; buf[k++] = '"'; }
+                    else if (ch == '\\') { buf[k++] = '\\'; buf[k++] = '\\'; }
+                    else if (ch == '\n') { buf[k++] = '\\'; buf[k++] = 'n'; }
+                    else if (ch == '\r') { buf[k++] = '\\'; buf[k++] = 'r'; }
+                    else if (ch == '\t') { buf[k++] = '\\'; buf[k++] = 't'; }
+                    else if (ch >= 0x20 && ch < 0x7F) buf[k++] = (char)ch;
+                    else k += (u32)sfmt(buf + k, sizeof(buf) - k, "\\x%02X", ch & 0xFF);
+                }
+                if (gs->len > max_chars && k + 5 < sizeof(buf)) { buf[k++] = '.'; buf[k++] = '.'; buf[k++] = '.'; }
+                buf[k++] = '"';
+                buf[k] = 0;
+                tok(O, DTK_STRING, buf, rva);
+                return;
+            }
+            if (const GvmHub* gh = gvm_hub_at(g, rva)) {
+                char buf[200];
+                if (gh->name && gh->name[0]) {
+                    const char* dot = strrchr(gh->name, '.');
+                    const char* base = dot ? dot + 1 : gh->name;
+                    u32 k = (u32)sfmt(buf, sizeof(buf), "hub_");
+                    for (const char* p = base; *p && k + 1 < sizeof(buf); ++p) {
+                        const char ch = *p;
+                        buf[k++] = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' ? ch : '_';
+                    }
+                    buf[k] = 0;
+                } else {
+                    sfmt(buf, sizeof(buf), "hub_%llX", (unsigned long long)xva);
+                }
+                tok(O, DTK_GLOBAL, buf, rva);
+                return;
+            }
+        }
         // an empty literal of the module's pool (string analysis keeps no empty strings): ""
         const VmModule* vm = O->f->vm ? O->f->prog->img.vm : nullptr;
         const u32 si = vm ? vm_string_at(vm, rva) : VM_NONE;
@@ -2629,6 +3572,50 @@ static bool char_lit(OutState* O, u32 v) {
 
 static void char_const(OutState* O, u32 v) {
     if (!char_lit(O, v)) ex(O, v, PR_ASSIGN);
+}
+
+// IL2CPP enum constant naming: when `enum_ty` names an IL2CPP `enum <CName>` and `val` matches an enumerant in
+// Il2Info, writes `<CName>_<Enumerant>` into `out` and returns true.
+static bool il2_enum_format(const OutState* O, const char* enum_ty, i64 val, char* out, u32 cap) {
+    const Il2Info* info = O->f->prog ? O->f->prog->il2 : nullptr;
+    if (!info || !enum_ty || strncmp(enum_ty, "enum ", 5) != 0) return false;
+    const char* cname = enum_ty + 5;
+    if (!cname[0]) return false;
+    const Il2Meta& m = info->meta;
+    u32 td_match = ~0u;
+    const size_t clen = strlen(cname);
+    for (u32 td = 0; td < m.type_count; ++td) {
+        if (!(m.types[td].bitfield & 2)) continue;
+        char cbuf[320];
+        il2_c_name(info, td, cbuf, sizeof(cbuf));
+        if (!strcmp(cbuf, cname)) { td_match = td; break; }
+        // Match disambiguated suffix `<base>_<N>` generated by il2_types.cpp if no exact hit exists yet.
+        const size_t blen = strlen(cbuf);
+        if (td_match == ~0u && clen > blen + 1 && !memcmp(cname, cbuf, blen) && cname[blen] == '_' &&
+            cname[blen + 1] >= '0' && cname[blen + 1] <= '9')
+            td_match = td;
+    }
+    if (td_match == ~0u) return false;
+    const char* ename = il2_enum_const_name(info, td_match, val);
+    if (!ename || !ename[0]) return false;
+    sfmt(out, cap, "%s_%s", cname, ename);
+    return true;
+}
+
+static bool il2_enum_lit(OutState* O, const char* enum_ty, u32 v) {
+    if (!O->f->prog || !O->f->prog->il2 || !enum_ty || strncmp(enum_ty, "enum ", 5) != 0 || !pir_is_int(O->f, v))
+        return false;
+    const PirVal& x = O->f->vals.data[v];
+    if (x.vf & (VF_STACK | VF_RVA | VF_MEM | VF_FLOAT | VF_NULL)) return false;
+    if (O->dc->opt.const_name && x.var != NONE) {               // user equate wins
+        char nb[160];
+        if (O->dc->opt.const_name(O->dc->opt.const_user, x.var, (u8)x.ver, x.c, x.size, nb, sizeof(nb))) return false;
+    }
+    const i64 sv = pir_sext(x.c, x.size <= 8 ? x.size : 8);
+    char buf[384];
+    if (!il2_enum_format(O, enum_ty, sv, buf, sizeof(buf))) return false;
+    tok(O, DTK_NUMBER, buf, x.var);
+    return true;
 }
 
 // A value stored to memory: a character constant for a 1-byte store.
@@ -2998,7 +3985,9 @@ static bool base_offset(OutState* O, u32 addr, u32* var, i64* off) {
 }
 
 // A member of a variable whose declared type (a prototype's, not an inferred one) points at a known struct.
-static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32 cap) {
+static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32 cap,
+                        char* ftype, u32 ftype_cap) {
+    if (ftype && ftype_cap) ftype[0] = 0;
     const DecompFieldFn fn = O->dc->opt.field;
     if (!fn || off < 0 || off >= 0x100000) return false;
     const OutVar& v = O->vars.data[var];
@@ -3014,7 +4003,7 @@ static bool typed_field(OutState* O, u32 var, i64 off, u32 size, char* path, u32
     const bool record_ptr = strchr(s, '*') && (!strncmp(s, "struct ", 7) || !strncmp(s, "union ", 6) || !strncmp(s, "class ", 6));
     const bool maybe_typedef = !strchr(s, ' ') && s[0];     // e.g. LPSECURITY_ATTRIBUTES / PFOO
     if (!record_ptr && !maybe_typedef && !strchr(s, '*')) return false;
-    return fn(O->dc->opt.user, ty, (u32)off, size, path, cap) && path[0];
+    return fn(O->dc->opt.user, ty, (u32)off, size, path, cap, ftype, ftype_cap) && path[0];
 }
 
 static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
@@ -3114,6 +4103,42 @@ static void deref(OutState* O, u32 addr, u32 size, u8 seg, bool isf, bool uns) {
         u8 kind;
         Rva r;
         if (global_name(O, cva, buf, sizeof(buf), &kind, &r) && kind != DTK_FUNC && !auto_data_name(buf, cva)) {
+            bool size_mismatch = false;
+            if (const Dwarf* dw = f->prog->dwarf; dw && dw->global_count) {
+                const u64 ga = f->vm && f->vm->isa == ISA_WASM ? (u64)r - (u64)f->vm->mem_bias : cva;
+                u32 lo = 0, hi = dw->global_count;
+                while (lo < hi) {
+                    const u32 mid = (lo + hi) / 2;
+                    if (dw->globals[mid].addr < ga) lo = mid + 1;
+                    else hi = mid;
+                }
+                for (u32 gi = lo; gi < dw->global_count && dw->globals[gi].addr == ga; ++gi) {
+                    u32 tid = dw->globals[gi].type;
+                    for (u32 hop = 0; hop < 8 && tid < dw->type_count; ++hop) {
+                        const DwType& dt = dw->types[tid];
+                        if (dt.kind == DWT_CONST || dt.kind == DWT_VOLATILE || dt.kind == DWT_RESTRICT ||
+                            dt.kind == DWT_ATOMIC || dt.kind == DWT_TYPEDEF) {
+                            tid = dt.target;
+                            continue;
+                        }
+                        if (dt.kind == DWT_ARRAY || dt.kind == DWT_STRUCT || dt.kind == DWT_UNION || dt.kind == DWT_CLASS ||
+                            (dt.size && dt.size != size))
+                            size_mismatch = true;
+                        break;
+                    }
+                    if (size_mismatch) break;
+                }
+            }
+            if (!size_mismatch) {
+                tok(O, DTK_GLOBAL, buf, r);
+                return;
+            }
+            tok(O, DTK_PUNCT, "*");
+            tok(O, DTK_PUNCT, "(");
+            if (as_ty) tok(O, DTK_TYPE, as_ty);
+            else type_tok(O, size, isf, uns);
+            tok(O, DTK_PUNCT, as_ty && as_ty[strlen(as_ty) - 1] == '*' ? "*)" : " *)");
+            tok(O, DTK_PUNCT, "&");
             tok(O, DTK_GLOBAL, buf, r);
             return;
         }
@@ -3345,13 +4370,12 @@ static void infer_vptr_types(OutState* O) {
         if (!replaceable || !field_fn) continue;
         char tybuf[96], dummy[4];
         const int len = snprintf(tybuf, sizeof(tybuf), "struct %s *", cname);
-        if (len > 0 && len < (int)sizeof(tybuf) && field_fn(O->dc->opt.user, tybuf, 0, 0, dummy, sizeof(dummy))) {
+        if (len > 0 && len < (int)sizeof(tybuf) && field_fn(O->dc->opt.user, tybuf, 0, 0, dummy, sizeof(dummy), nullptr, 0)) {
             O->vars.data[i].tytext = add_name(O, tybuf);
             O->vars.data[i].tyinf = 0;
         }
     }
     // Propagate prototypes from resolved virtual calls to call results and arguments.
-    DecompProto p;
     for (u32 li = 0; li < O->live.count; ++li) {
         const u32 oi = O->live.data[li];
         const PirOp& op = f->ops.data[oi];
@@ -3362,14 +4386,15 @@ static void infer_vptr_types(OutState* O) {
         if (obj == NONE) continue;
         RttiVcallInfo vc;
         if (!resolve_vcall(O, obj, slot, &vc) || vc.proto_rva == RVA_NONE) continue;
-        if (!decomp_proto(O->dc, vc.proto_rva, &p) || p.nargs == 0xFF) continue;
+        const DecompProto* p = decomp_proto_ref(O->dc, vc.proto_rva);
+        if (!p || p->nargs == 0xFF) continue;
         const u32 co = O->callout.data[oi];
-        if (co != NONE && p.ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p.ret_type, 0);
-        for (u32 k = 1; k + 2 < op.nsrc && k < p.nargs && k < 16; ++k) {
+        if (co != NONE && p->ret == RET_INT) set_type_text(O, var_of(O, f->ops.data[co].dst), p->ret_type, 0);
+        for (u32 k = 1; k + 2 < op.nsrc && k < p->nargs && k < 16; ++k) {
             u32 av = s[2 + k];
             if (const PirOp* d = pir_def(f, av))
                 if (d->kind == P_TRUNC && d->aux2 == 0 && O->inl.data[av]) av = d->src[0];
-            set_type_text(O, var_of(O, av), p.arg_type[k], p.arg_size[k] ? p.arg_size[k] : f->ptr);
+            set_type_text(O, var_of(O, av), p->arg_type[k], p->arg_size[k] ? p->arg_size[k] : f->ptr);
         }
     }
 }
@@ -3406,11 +4431,18 @@ static bool objc_expr(OutState* O, const PirOp& op) {
 
 // Run-time import name for an indirect call target: direct an_dynimport_use hit, repeated call through the result
 // of a DI_PROC call (register/local), or reload from a field/slot `(base + off)` uniquely assigned a DI_PROC result.
-static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& op, u32 t) {
+// Formats ordinal imports (`di->name == nullptr && (di->flags & DIF_ORDINAL)`) via an_dynimport_call_name.
+static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& op, u32 t, char* buf, u32 cap) {
     PirFunc* f = O->f;
     if (!f->an->dynimport_count) return nullptr;
+    auto fmt_di = [&](const DynImport* di, char* b, u32 c) -> const char* {
+        if (!di) return nullptr;
+        if (di->name) return di->name;
+        if (di->flags & DIF_ORDINAL) return an_dynimport_call_name(di, b, c);
+        return nullptr;
+    };
     if (op.addr != RVA_NONE)
-        if (const DynImport* di = an_dynimport_use(f->an, op.addr)) return di->name;
+        if (const DynImport* di = an_dynimport_use(f->an, op.addr)) return fmt_di(di, buf, cap);
     auto peel = [&](u32 v) {
         for (u32 k = 0; k < 6 && v != NONE; ++k) {
             const PirOp* d = pir_def(f, v);
@@ -3419,16 +4451,16 @@ static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& 
         }
         return v;
     };
-    auto callout_dyn = [&](u32 v) -> const char* {
+    auto callout_dyn = [&](u32 v, char* b, u32 c) -> const char* {
         v = peel(v);
         const PirOp* d = pir_def(f, v);
         if (!d || d->kind != P_CALLOUT || d->aux != CO_INT) return nullptr;
-        const PirOp* c = pir_def(f, d->src[0]);
-        if (!c || c->kind != P_CALL || c->addr == RVA_NONE) return nullptr;
-        const DynImport* di = an_dynimport_at(f->an, c->addr);
-        return di && di->kind == DI_PROC && di->name ? di->name : nullptr;
+        const PirOp* c_op = pir_def(f, d->src[0]);
+        if (!c_op || c_op->kind != P_CALL || c_op->addr == RVA_NONE) return nullptr;
+        const DynImport* di = an_dynimport_at(f->an, c_op->addr);
+        return di && di->kind == DI_PROC ? fmt_di(di, b, c) : nullptr;
     };
-    if (const char* n = callout_dyn(t)) return n;
+    if (const char* n = callout_dyn(t, buf, cap)) return n;
     const PirOp* ld = pir_def(f, peel(t));
     if (!ld || ld->kind != P_LOAD || ld->aux) return nullptr;
     auto split_addr = [&](u32 addr, u32* base, u64* off) {
@@ -3454,7 +4486,8 @@ static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& 
     split_addr(ld->src[0], &lbase, &loff);
     const u32 lvar = var_of(O, lbase);
     const bool lstack = pir_is_stack_const(f, lbase);
-    const char* found = nullptr;
+    char found_buf[160] = "";
+    bool have = false;
     for (u32 i = 0; i < f->ops.count; ++i) {
         const PirOp& st = f->ops.data[i];
         if (st.kind != P_STORE || st.aux || (st.flags & OPF_DEAD)) continue;
@@ -3468,11 +4501,15 @@ static const char* dyn_call_target_name(OutState* O, u32 call_idx, const PirOp& 
         const bool dom = st.block == op.block ? before_in_block(op.block, i, call_idx)
                                               : pir_dominates(f, st.block, op.block);
         if (!dom) return nullptr;
-        const char* dn = callout_dyn(st.src[1]);
-        if (!dn || (found && strcmp(found, dn))) return nullptr;
-        found = dn;
+        char tmp[160];
+        const char* dn = callout_dyn(st.src[1], tmp, sizeof(tmp));
+        if (!dn || (have && strcmp(found_buf, dn))) return nullptr;
+        sfmt(found_buf, sizeof(found_buf), "%s", dn);
+        have = true;
     }
-    return found;
+    if (!have) return nullptr;
+    sfmt(buf, cap, "%s", found_buf);
+    return buf;
 }
 
 static void vm_call_expr(OutState* O, u32 call, int ctx);
@@ -3515,11 +4552,13 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
             named = true;
         }
     }
-    if (!named && f->an->dynimport_count)
-        if (const char* dn = dyn_call_target_name(O, call, op, t)) {    // call right after GetProcAddress, or via field
+    if (!named && f->an->dynimport_count) {
+        char dnbuf[160];
+        if (const char* dn = dyn_call_target_name(O, call, op, t, dnbuf, sizeof(dnbuf))) {    // call right after GetProcAddress, or via field
             tok(O, DTK_FUNC, dn);
             named = true;
         }
+    }
     if (named) {
     } else if (u64 tva; pir_is_int(f, t) && const_va(O, t, &tva)) {
         char buf[512];
@@ -3542,13 +4581,27 @@ static void call_expr(OutState* O, u32 call, int ctx = 0) {
         ex(O, t, PR_UNARY);
         tok(O, DTK_PUNCT, ")");
     }
+    // Look up callee prototype when IL2CPP is attached so integer enum arguments print as enumerant names.
+    const DecompProto* cproto = nullptr;
+    if (!f->vm && f->prog->il2) {
+        Rva target = RVA_NONE;
+        if (pir_is_int(f, t)) target = image_rva(&f->prog->img, f->vals.data[t].c);
+        else if (const PirOp* ld = pir_def(f, t); ld && ld->kind == P_LOAD && pir_is_int(f, ld->src[0]))
+            target = image_rva(&f->prog->img, f->vals.data[ld->src[0]].c);
+        if (target != RVA_NONE) cproto = decomp_proto_ref(O->dc, target);
+    }
     tok(O, DTK_PUNCT, "(");
     bool first = true;
+    u32 argk = 0;
     for (u32 i = 2; i < op.nsrc; ++i) {
         if (s[i] == NONE || is_mem(O, s[i])) continue;
         if (!first) { tok(O, DTK_PUNCT, ","); sp(O); }
         first = false;
-        ex(O, s[i], PR_ASSIGN);
+        const bool printed_enum = cproto && argk < cproto->nargs && argk < 16 &&
+                                  !strncmp(cproto->arg_type[argk], "enum ", 5) &&
+                                  il2_enum_lit(O, cproto->arg_type[argk], s[i]);
+        if (!printed_enum) ex(O, s[i], PR_ASSIGN);
+        ++argk;
     }
     tok(O, DTK_PUNCT, ")");
 }
@@ -3865,6 +4918,11 @@ static void vm_obj_statement(OutState* O, u32 oi) {
                 tok(O, DTK_FUNC, op.aux ? "__monitor_exit" : "__monitor_enter");
                 tok(O, DTK_PUNCT, "(");
                 ex(O, s[0], PR_ASSIGN);
+                if (op.nsrc >= 3 && s[1] != NONE && !is_mem(O, s[1])) {
+                    tok(O, DTK_PUNCT, ",");
+                    sp(O);
+                    ex(O, s[1], PR_ASSIGN);
+                }
                 tok(O, DTK_PUNCT, ")");
             });
             break;
@@ -3938,6 +4996,15 @@ static bool expr_uns(OutState* O, u32 v, u32 depth) {
     PirFunc* f = O->f;
     if (depth < 6 && is_ssa(O, v) && v < O->nvals && O->inl.data[v] && !O->isf.data[v]) {
         const PirOp* d = pir_def(f, v);
+        if (d && d->size < 4) {
+            // C integer promotion computes narrow arithmetic in signed int (e.g. `c - '0'` can be negative!)
+            switch (d->kind) {
+                case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR:
+                case P_SHL: case P_NEG: case P_NOT: case P_SAR:
+                    return false;
+                default: break;
+            }
+        }
         if (d && d->size >= 4 && d->nsrc >= 1) {
             switch (d->kind) {
                 case P_ADD: case P_SUB: case P_MUL: case P_AND: case P_OR: case P_XOR: {
@@ -3974,6 +5041,14 @@ static void ex_impl(OutState* O, u32 v, int ctx, u8 want) {
     if (x.kind == V_SSA && x.def != NONE && v < O->nvals && O->inl.data[v]) {
         const PirOp& d = f->ops.data[x.def];
         if (d.kind == P_CALLOUT) {
+            if (want != W_ANY && !O->isf.data[v] && (want == W_UNSIGNED) != expr_uns(O, v, 0)) {
+                const bool p = ctx < PR_UNARY;
+                open(O, p);
+                cast_tok(O, x.size, false, want == W_UNSIGNED);
+                call_expr(O, f->vals.data[d.src[0]].def, PR_UNARY);
+                close(O, p);
+                return;
+            }
             call_expr(O, f->vals.data[d.src[0]].def, ctx);
             return;
         }
@@ -4009,7 +5084,9 @@ static void ex_impl(OutState* O, u32 v, int ctx, u8 want) {
         if (x.kind == V_SSA && x.loc != NONE) {
             char nb[32];
             const PirLoc& l = f->locs.data[x.loc];
-            if (l.space == LS_REG && l.reg < 48) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name((u8)l.reg, (u8)f->ptr));
+            const u32 max_abi = arch_is_arm(f->arch) ? 64u : 48u;
+            const u8 rsz = arch_is_arm(f->arch) ? (u8)(l.size > 255 ? 0 : l.size) : (u8)f->ptr;
+            if (l.space == LS_REG && l.reg < max_abi) sfmt(nb, sizeof(nb), "in_%s", abi_reg_name(f->arch, (u8)l.reg, rsz));
             else sfmt(nb, sizeof(nb), "in_%u", x.loc);
             tok(O, DTK_VAR, nb);
         } else {
@@ -4161,16 +5238,42 @@ static void num_tok(OutState* O, u64 c, u32 size) {
     else tokf(O, DTK_NUMBER, NONE, "0x%llX", (unsigned long long)(c & pir_mask(size)));
 }
 
-// p + c / p - c / p + i * size for a struct or element pointer p, in C's own pointer arithmetic: `&p->field_10`,
-// `p + 2`, `p + i`. False: not one of these (the caller prints the byte offset `(char *)p + n`).
+// Emit `&var->arr[idx]` when `var` is a typed struct pointer with an array member starting at `base_off` of element size `esz`.
+static bool typed_array_elem_addr(OutState* O, u32 var, i64 base_off, u32 idx_expr, int ctx) {
+    if (base_off < 0 || base_off >= 0x100000) return false;
+    static const u32 ESZS[4] = { 8, 4, 2, 1 };
+    for (u32 esz : ESZS) {
+        u32 idx = NONE;
+        i64 ic = 0;
+        if (!scaled_index(O, idx_expr, esz, &idx, &ic) || idx == NONE) continue;
+        char p0[128], p1[128];
+        if (!typed_field(O, var, base_off, esz, p0, sizeof(p0))) continue;
+        if (!typed_field(O, var, base_off + (i64)esz, esz, p1, sizeof(p1))) continue;
+        const size_t n0 = strlen(p0), n1 = strlen(p1);
+        if (n0 < 4 || n1 < 4 || strcmp(p0 + n0 - 3, "[0]") || strcmp(p1 + n1 - 3, "[1]") ||
+            n0 != n1 || memcmp(p0, p1, n0 - 3))
+            continue;
+        p0[n0 - 3] = 0;
+        const bool p = PR_UNARY > ctx;
+        open(O, p);
+        tok(O, DTK_PUNCT, "&");
+        var_tok(O, var);
+        tok(O, DTK_PUNCT, "->");
+        tok(O, DTK_VAR, p0);
+        tok(O, DTK_PUNCT, "[");
+        index_tok(O, idx);
+        tok(O, DTK_PUNCT, "]");
+        close(O, p);
+        return true;
+    }
+    return false;
+}
+
+// p + c / p - c / p + i * size for a struct, typed record, or element pointer p, in C's own pointer arithmetic:
+// `&p->field_10`, `&p->arr[idx]`, `p + 2`, `p + i`. False: not one of these (the caller prints `(char *)p + n`).
 static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
     PirFunc* f = O->f;
     if (!fold_on(O, DFO_INDEX) || op.nsrc != 2) return false;
-    const u32 a = op.src[0], b = op.src[1];
-    const u32 var = plain_var(O, a);
-    if (var == NONE) return false;
-    const u32 st = O->vars.data[var].strct, e = st == NONE ? elem_of(O, var) : 0;
-    if (st == NONE && e <= 1) return false;
     // the address of an access of another size than the field / element keeps its byte offset: *(int *)((char *)p + 20)
     if (is_ssa(O, op.dst) && O->inl.data[op.dst]) {
         const u32 u = O->user.data[op.dst];
@@ -4178,6 +5281,25 @@ static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
         if (up && ((up->kind == P_LOAD || up->kind == P_STORE) && up->src[0] == op.dst) && !up->aux) return false;
         if (up && mem_arg(*up, 0) && up->src[0] == op.dst) return false;
     }
+    const u32 a = op.src[0], b = op.src[1];
+    u32 var = plain_var(O, a);
+    // Interior array offset `(p + field_off) + idx * esz` -> `&p->arr[idx]`
+    if (var == NONE && op.kind == P_ADD && is_ssa(O, a) && O->inl.data[a]) {
+        const PirOp* da = pir_def(f, a);
+        if (da && (da->kind == P_ADD || da->kind == P_SUB) && da->nsrc == 2 && pir_is_int(f, da->src[1])) {
+            const u32 bv = plain_var(O, da->src[0]);
+            if (bv != NONE && O->vars.data[bv].tytext != NONE && !O->vars.data[bv].tyinf && O->dc->opt.field) {
+                i64 bo = pir_sext(f->vals.data[da->src[1]].c, vsz(O, da->src[1]));
+                if (da->kind == P_SUB) bo = -bo;
+                if (typed_array_elem_addr(O, bv, bo, b, ctx)) return true;
+            }
+        }
+        return false;
+    }
+    if (var == NONE) return false;
+    const u32 st = O->vars.data[var].strct, e = st == NONE ? elem_of(O, var) : 0;
+    const bool has_ty = st == NONE && O->vars.data[var].tytext != NONE && !O->vars.data[var].tyinf && O->dc->opt.field != nullptr;
+    if (st == NONE && e <= 1 && !has_ty) return false;
     if (pir_is_int(f, b)) {
         i64 k = pir_sext(f->vals.data[b].c, vsz(O, b));
         if (op.kind == P_SUB) k = -k;
@@ -4197,7 +5319,23 @@ static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
             close(O, p);
             return true;
         }
-        if (k % (i64)e) return false;
+        if (has_ty && k >= 0) {
+            char path[128];
+            const u32 sizes[6] = { 0, f->ptr, 4, 8, 2, 1 };
+            for (u32 sz : sizes) {
+                if (!typed_field(O, var, k, sz, path, sizeof(path))) continue;
+                const bool p = PR_UNARY > ctx;
+                open(O, p);
+                tok(O, DTK_PUNCT, "&");
+                var_tok(O, var);
+                tok(O, DTK_PUNCT, "->");
+                tok(O, DTK_VAR, path);
+                close(O, p);
+                return true;
+            }
+            return false;
+        }
+        if (e <= 1 || k % (i64)e) return false;
         const i64 n = k / (i64)e;
         const bool p = PR_ADD > ctx;
         open(O, p);
@@ -4207,7 +5345,26 @@ static bool ptr_offset(OutState* O, const PirOp& op, int ctx) {
         close(O, p);
         return true;
     }
-    if (op.kind != P_ADD || e <= 1) return false;
+    if (op.kind != P_ADD) return false;
+    if (has_ty) {
+        // `p + (idx * esz + field_off)` or `p + idx * esz` (array at offset 0)
+        if (is_ssa(O, b) && O->inl.data[b]) {
+            const PirOp* db = pir_def(f, b);
+            if (db && (db->kind == P_ADD || db->kind == P_SUB) && db->nsrc == 2) {
+                if (pir_is_int(f, db->src[1])) {
+                    i64 bo = pir_sext(f->vals.data[db->src[1]].c, vsz(O, db->src[1]));
+                    if (db->kind == P_SUB) bo = -bo;
+                    if (typed_array_elem_addr(O, var, bo, db->src[0], ctx)) return true;
+                } else if (db->kind == P_ADD && pir_is_int(f, db->src[0])) {
+                    const i64 bo = pir_sext(f->vals.data[db->src[0]].c, vsz(O, db->src[0]));
+                    if (typed_array_elem_addr(O, var, bo, db->src[1], ctx)) return true;
+                }
+            }
+        }
+        if (typed_array_elem_addr(O, var, 0, b, ctx)) return true;
+        return false;
+    }
+    if (e <= 1) return false;
     u32 idx;
     i64 c;
     if (!scaled_index(O, b, e, &idx, &c) || idx == NONE) return false;
@@ -4361,15 +5518,22 @@ static void op_expr_impl(OutState* O, u32 oi, int ctx) {
             tok(O, DTK_PUNCT, " *)");
         }
         const bool lhs_reason = (op.kind == P_EQ || op.kind == P_NE) && pir_is_int(f, a) && is_dll_reason(O, b);
-        if (!(lhs_reason && dll_reason_lit(O, a)) && !float_bits_operand(O, op, a, want_of(O, op.kind, true)))
-            ex(O, a, prec, want_of(O, op.kind, true));
+        if (!(lhs_reason && dll_reason_lit(O, a)) && !float_bits_operand(O, op, a, want_of(O, op.kind, true))) {
+            const char* b_ety = (f->prog->il2 && pir_is_compare(op.kind) && pir_is_int(f, a)) ? value_type_text(O, b, 0) : "";
+            if (!(b_ety[0] && il2_enum_lit(O, b_ety, a))) ex(O, a, prec, want_of(O, op.kind, true));
+        }
         sp(O);
         tok(O, DTK_PUNCT, o);
         sp(O);
-        // a character compared with a constant: 'c'
-        if (pir_is_compare(op.kind) && pir_is_int(f, b) && charish(O, a) && char_lit(O, b)) { close(O, p); return; }
-        // DllMain / _DllMainCRTStartup reason compared with 0..3: DLL_PROCESS_DETACH .. DLL_THREAD_DETACH
-        if ((op.kind == P_EQ || op.kind == P_NE) && pir_is_int(f, b) && is_dll_reason(O, a) && dll_reason_lit(O, b)) { close(O, p); return; }
+        // a character, IL2CPP enum, or DllMain reason compared with a constant: 'c' / Enum_Member / DLL_*
+        if (pir_is_compare(op.kind) && pir_is_int(f, b)) {
+            if (f->prog->il2) {
+                const char* a_ety = value_type_text(O, a, 0);
+                if (a_ety[0] && il2_enum_lit(O, a_ety, b)) { close(O, p); return; }
+            }
+            if (charish(O, a) && char_lit(O, b)) { close(O, p); return; }
+            if ((op.kind == P_EQ || op.kind == P_NE) && is_dll_reason(O, a) && dll_reason_lit(O, b)) { close(O, p); return; }
+        }
         if (!float_bits_operand(O, op, b, want_right(O, op, a, b))) ex(O, b, prec - 1, want_right(O, op, a, b));
         close(O, p);
         return;
@@ -4522,6 +5686,36 @@ static void op_expr_impl(OutState* O, u32 oi, int ctx) {
         case P_INTRIN: {
             const char* name = op.aux2 < f->names.count ? f->names.data[op.aux2] : "__intrin";
             if (f->vm && !strcmp(name, "__exception")) { tok(O, DTK_VAR, "ex"); return; }   // the caught exception (vl_cil.cpp)
+            if (f->vm && !strcmp(name, "__stobj") && op.nsrc >= 2 && s[0] != NONE && s[1] != NONE) {
+                const u32 exact = pir_is_stack_const(f, s[0]) ? find_esc_exact(O, (i64)f->vals.data[s[0]].c) : NONE;
+                if (exact != NONE && !O->vars.data[exact].arr) {
+                    tok(O, DTK_VAR, var_name(O, exact), exact);
+                } else {
+                    tok(O, DTK_PUNCT, "*");
+                    ex(O, s[0], PR_UNARY);
+                }
+                sp(O); tok(O, DTK_PUNCT, "="); sp(O);
+                ex(O, s[1], PR_ASSIGN);
+                return;
+            }
+            if (f->vm && !strcmp(name, "__initobj") && op.nsrc >= 1 && s[0] != NONE) {
+                const u32 exact = pir_is_stack_const(f, s[0]) ? find_esc_exact(O, (i64)f->vals.data[s[0]].c) : NONE;
+                if (exact != NONE && !O->vars.data[exact].arr) {
+                    tok(O, DTK_VAR, var_name(O, exact), exact);
+                } else {
+                    tok(O, DTK_PUNCT, "*");
+                    ex(O, s[0], PR_UNARY);
+                }
+                sp(O); tok(O, DTK_PUNCT, "="); sp(O);
+                tok(O, DTK_KEYWORD, "default");
+                tok(O, DTK_PUNCT, "(");
+                char tb[160];
+                if (f->vm->insn_name && op.addr != RVA_NONE && f->vm->insn_name(f, op.addr, VIN_TYPE, tb, sizeof(tb)))
+                    tok(O, DTK_TYPE, tb);
+                else tok(O, DTK_TYPE, "T");
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
             tok(O, DTK_FUNC, name);
             tok(O, DTK_PUNCT, "(");
             // bytecode type operands (const-class, an object allocated apart from its constructor call): the type
@@ -4616,6 +5810,7 @@ static void rhs(OutState* O, u32 var, u32 v) {
     const OutVar& ov = O->vars.data[var];
     // Dalvik's const/4 v, 0 into a reference variable: null
     if (pir_is_int(f, v) && !f->vals.data[v].c && ref_type_text(O, ov.tytext)) { tok(O, DTK_KEYWORD, "null"); return; }
+    if (f->prog->il2 && ov.tytext != NONE && il2_enum_lit(O, O->names.data + ov.tytext, v)) return;
     // a float's bits into an integer variable (a stack slot written as float, read as int): C would convert the value
     if (!var_float(O, var) && (ov.size == 4 || ov.size == 8) && vsz(O, v) == ov.size && value_float(O, v) && !pir_is_const(f, v)) {
         tok(O, DTK_FUNC, ov.size == 4 ? "__float_as_int" : "__double_as_longlong");
@@ -4838,11 +6033,16 @@ static u32 gotoblk(OutState* O, u32 b, u32 term = NONE) {
     return n;
 }
 
-static void edge_copies(OutState* O, u32 p, u32 s) {
+static void edge_copies(OutState* O, u32 p, u32 s, const u32* skip_dst = nullptr, const u32* skip_src = nullptr, u32 nskip = 0) {
     u32 idx[64];
     u32 n = 0;
-    for (u32 i = O->copy_first.data[p]; i != NONE && n < 64; i = O->copies.data[i].next)
-        if (O->copies.data[i].succ == s) idx[n++] = i;
+    for (u32 i = O->copy_first.data[p]; i != NONE && n < 64; i = O->copies.data[i].next) {
+        if (O->copies.data[i].succ != s) continue;
+        bool skipped = false;
+        for (u32 k = 0; k < nskip && !skipped; ++k)
+            skipped = O->copies.data[i].dst_root == skip_dst[k] && O->copies.data[i].src == skip_src[k];
+        if (!skipped) idx[n++] = i;
+    }
     if (!n) return;
     // parallel copy: if a source reads a destination of another copy, go through temporaries
     bool clash = false;
@@ -4927,7 +6127,7 @@ static bool stmt_visible(OutState* O, u32 oi) {
     const u32 var = var_of(O, op.dst);
     if (var == NONE) return false;
     const u32* s = pir_srcs(f, &op);
-    if ((op.kind == P_COPY || (op.kind == P_TRUNC && op.aux2 == 0)) && var_of(O, s[0]) == var) return false;     // coalesced
+    if ((op.kind == P_COPY || (op.kind == P_TRUNC && op.aux2 == 0) || op.kind == P_ZEXT) && var_of(O, s[0]) == var) return false;     // coalesced
     return true;
 }
 
@@ -4944,7 +6144,18 @@ static void statement(OutState* O, u32 oi) {
         run_of(O, n, 0, [&] { deref(O, s[0], op.size, op.aux, O->isf.data[s[1]], O->sign.data[s[1]] < 0); });
         if (!store_compound(O, n, op)) {
             run_of(O, n, 1, [&] { sp(O); tok(O, DTK_PUNCT, "="); sp(O); });
-            run_of(O, n, 2, [&] { store_value(O, s[1], op.size, s[0]); });
+            run_of(O, n, 2, [&] {
+                if (f->prog->il2 && !op.aux && pir_is_int(f, s[1])) {
+                    u32 bv = NONE;
+                    i64 bo = 0;
+                    char path[128], ftype[sizeof(DecompProto::ret_type)];
+                    if (base_offset(O, s[0], &bv, &bo) &&
+                        typed_field(O, bv, bo, op.size, path, sizeof(path), ftype, sizeof(ftype)) &&
+                        il2_enum_lit(O, ftype, s[1]))
+                        return;
+                }
+                store_value(O, s[1], op.size, s[0]);
+            });
         }
         nend(O, n);
         return;
@@ -5038,6 +6249,9 @@ static void statement(OutState* O, u32 oi) {
     } else if (!compound(O, n, var, op)) {
         set_lhs(O, n, var);
         run_of(O, n, 2, [&] {
+            if (f->prog->il2 && O->vars.data[var].tytext != NONE && op.kind == P_COPY &&
+                il2_enum_lit(O, O->names.data + O->vars.data[var].tytext, s[0]))
+                return;
             if (O->vars.data[var].size == 1 && pir_is_int(f, op.kind == P_COPY ? s[0] : NONE)) char_const(O, s[0]);
             else if ((op.kind == P_ZEXT || op.kind == P_SEXT) && widening_assign(O, var, s[0], op.kind == P_ZEXT)) {}
             else {
@@ -5063,6 +6277,7 @@ static void ret_value(OutState* O, u32 v) {
         tok(O, DTK_KEYWORD, O->f->vals.data[v].c ? "true" : "false");
         return;
     }
+    if (O->ret_enum[0] && il2_enum_lit(O, O->ret_enum, v)) return;
     if (O->ret_bytes && pir_is_int(O->f, v) && !(v < O->nvals && O->isf.data[v])) {
         const_tok(O, v, O->ret_uns ? W_UNSIGNED : W_ANY, false, O->ret_bytes);
         return;
@@ -5099,8 +6314,8 @@ static u32 table_default(const u32* tgt, u32 n) {
     return bc >= 4 && bc * 3 >= n && bc > second ? best : NONE;
 }
 
-// `default: // 1..64, 68, 70..80` (the indexes going to `dflt`, shortened when long).
-static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
+// `default: // 1..64, 68, 70..80` (the case values going to `dflt`, shortened when long).
+static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt, i64 case_base = 0) {
     tok(O, DTK_KEYWORD, "default");
     tok(O, DTK_PUNCT, ":");
     sp(O);
@@ -5115,17 +6330,61 @@ static void default_tok(OutState* O, const u32* tgt, u32 n, u32 dflt) {
             break;
         }
         const char* sep = len > 2 ? ", " : " ";
-        if (j == i) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u", sep, i);
-        else if (j == i + 1) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u, %u", sep, i, j);
-        else len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%u..%u", sep, i, j);
+        const long long vi = (long long)(case_base + (i64)i), vj = (long long)(case_base + (i64)j);
+        if (j == i) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%lld", sep, vi);
+        else if (j == i + 1) len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%lld, %lld", sep, vi, vj);
+        else len += (u32)sfmt(buf + len, sizeof(buf) - len, "%s%lld..%lld", sep, vi, vj);
         i = j + 1;
     }
     if (len > 2) tok(O, DTK_COMMENT, buf);              // an explicit default (bytecode switch) no index goes to
 }
 
-static bool switch_copies(OutState* O, u32 b, bool emit);
+// Unwraps native `index = x - base` (or `x + (-base)`) into `case_base` when `x` is safe to print at block `b`.
+static void switch_index_base(OutState* O, u32 b, const PirIndirect* rec, u32* idx_out, i64* base_out) {
+    u32 idx = rec->index;
+    i64 base = rec->case_base;
+    PirFunc* f = O->f;
+    if (!f->vm && idx != NONE && is_ssa(O, idx)) {
+        u32 cur = idx;
+        const PirOp* d = pir_def(f, cur);
+        if (d && (d->kind == P_ZEXT || d->kind == P_SEXT || (d->kind == P_TRUNC && d->aux2 == 0)) &&
+            d->nsrc >= 1 && is_ssa(O, d->src[0]) && O->inl.data[cur]) {
+            cur = d->src[0];
+            d = pir_def(f, cur);
+        }
+        if (d && d->nsrc == 2 && (d->kind == P_SUB || d->kind == P_ADD) && pir_is_int(f, d->src[1]) &&
+            is_ssa(O, d->src[0]) && vsz(O, d->src[0]) <= 8 && !O->isf.data[d->src[0]]) {
+            const u32 sz = vsz(O, d->src[0]);
+            const i64 c = pir_sext(f->vals.data[d->src[1]].c, sz);
+            const i64 delta = d->kind == P_SUB ? c : -c;
+            const u32 sv = var_of(O, d->src[0]);
+            const bool safe_var = sv != NONE && (O->webn.data[find(O, d->src[0])] == 1 || d->block == b);
+            const bool safe_inl = sv == NONE && O->inl.data[d->src[0]] && !has_call(O, d->src[0]) && d->block == b;
+            if ((safe_var || safe_inl) && delta >= -0x1000000ll && delta <= 0x1000000ll) {
+                bool clobbered = false;
+                if (sv != NONE && O->webn.data[find(O, d->src[0])] > 1) {
+                    const PirBlock& B = f->blocks.data[b];
+                    for (u32 k = 0; k < B.count; ++k) {
+                        const u32 oi = f->order.data[B.first + k];
+                        if (!live_op(O, oi)) continue;
+                        const PirOp& bo = f->ops.data[oi];
+                        if (bo.dst != NONE && bo.dst != d->src[0] && var_of(O, bo.dst) == sv) { clobbered = true; break; }
+                    }
+                }
+                if (!clobbered) {
+                    idx = d->src[0];
+                    base += delta;
+                }
+            }
+        }
+    }
+    *idx_out = idx;
+    *base_out = base;
+}
+
+static bool switch_copies(OutState* O, u32 b, bool emit, const u32* skip_dst = nullptr, const u32* skip_src = nullptr, u32 nskip = 0);
 static u32 throw_term(OutState* O, u32 b);
-static void exc_edge_copies(OutState* O, u32 b);
+static void exc_edge_copies(OutState* O, u32 b, u32* done_dst = nullptr, u32* done_src = nullptr, u32* ndone = nullptr);
 
 static void terminator(OutState* O, u32 b, u32 next) {
     PirFunc* f = O->f;
@@ -5138,10 +6397,11 @@ static void terminator(OutState* O, u32 b, u32 next) {
         break;
     }
     const u32* succ = f->succs.data + B.succ;
-    if (B.neh && throw_term(O, b) == NONE) exc_edge_copies(O, b);       // a throw printed them before itself
+    u32 eh_dst[64], eh_src[64], n_eh = 0;
+    if (B.neh && throw_term(O, b) == NONE) exc_edge_copies(O, b, eh_dst, eh_src, &n_eh);       // a throw printed them before itself
     if (term == NONE) {
         if (B.nsucc >= 1 && B.nsucc == 1u + B.neh) {
-            edge_copies(O, b, succ[0]);
+            edge_copies(O, b, succ[0], eh_dst, eh_src, n_eh);
             if (succ[0] != next) gotoblk(O, succ[0]);
         }
         return;
@@ -5163,14 +6423,14 @@ static void terminator(OutState* O, u32 b, u32 next) {
         }
         case P_BRANCH:
             if (!B.nsucc) return;
-            edge_copies(O, b, succ[0]);
+            edge_copies(O, b, succ[0], eh_dst, eh_src, n_eh);
             if (succ[0] != next || O->il) gotoblk(O, succ[0], term);
             return;
         case P_CBRANCH: {
             if (B.nsucc < 2) return;
             const int cb = const_branch(O, b);
             if (cb >= 0) {
-                edge_copies(O, b, succ[cb]);
+                edge_copies(O, b, succ[cb], eh_dst, eh_src, n_eh);
                 if (succ[cb] != next || O->il) gotoblk(O, succ[cb], term);
                 return;
             }
@@ -5192,10 +6452,10 @@ static void terminator(OutState* O, u32 b, u32 next) {
             run_of(O, n, 1, [&] { cond_tok(O, term, true); });
             nend(O, n);
             ct_push(&O->T, n);
-            if (tc) edge_copies(O, b, t);
+            if (tc) edge_copies(O, b, t, eh_dst, eh_src, n_eh);
             gotoblk(O, t);
             ct_pop(&O->T);
-            edge_copies(O, b, fl);
+            edge_copies(O, b, fl, eh_dst, eh_src, n_eh);
             if (fl != next || O->il) gotoblk(O, fl);
             return;
         }
@@ -5206,11 +6466,14 @@ static void terminator(OutState* O, u32 b, u32 next) {
                 if (f->indirect.data[i].site == op.addr && f->indirect.data[i].is_table && f->indirect.data[i].index != NONE)
                     ind_rec = &f->indirect.data[i];
             if (ind_rec) {
-                const bool hoisted = switch_copies(O, b, false);       // phi copies before the switch, or per case
-                if (hoisted) switch_copies(O, b, true);
+                const bool hoisted = switch_copies(O, b, false, eh_dst, eh_src, n_eh); // phi copies before the switch, or per case
+                if (hoisted) switch_copies(O, b, true, eh_dst, eh_src, n_eh);
+                u32 sw_idx = ind_rec->index;
+                i64 case_base = ind_rec->case_base;
+                switch_index_base(O, b, ind_rec, &sw_idx, &case_base);
                 const u32 sw = nbegin(O, CS_SWITCH);
                 addr_prefix(O, term, sw);
-                run_of(O, sw, 0, [&] { ex(O, ind_rec->index, PR_ASSIGN); });
+                run_of(O, sw, 0, [&] { ex(O, sw_idx, PR_ASSIGN); });
                 nend(O, sw);
                 ct_push(&O->T, sw);
                 // inside the switch `break` leaves it, to the block printed next (not an enclosing switch's exit)
@@ -5234,8 +6497,8 @@ static void terminator(OutState* O, u32 b, u32 next) {
                         if (f->blocks.data[succ[k]].start == ind_rec->dflt) dflt = succ[k];
                     dflt_case = dflt != next || (!hoisted && has_copies(O, b, dflt));     // leaving: no `default:`
                 }
-                if (dflt != NONE && has_copies(O, b, dflt)) dflt_case = true;
-                const bool dll_reason = is_dll_reason(O, ind_rec->index);
+                if (!hoisted && dflt != NONE && has_copies(O, b, dflt)) dflt_case = true;
+                const bool dll_reason = is_dll_reason(O, sw_idx);
                 for (u32 i = 0; i < tgt.count; ++i) {
                     const u32 tb = tgt.data[i];
                     if (tb == dflt && tb != NONE) continue;
@@ -5246,11 +6509,13 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     for (u32 j = i; j < tgt.count; ++j) {
                         if (j != i && (tb == NONE || tgt.data[j] != tb)) continue;
                         cn = nbegin(O, CS_CASE);
-                        const char* rn = dll_reason ? dll_reason_name(j) : nullptr;
+                        const i64 case_val = case_base + (i64)j;
+                        const char* rn = (dll_reason && case_val >= 0) ? dll_reason_name((u64)case_val) : nullptr;
                         run_of(O, cn, 0, [&] {
-                            tok(O, DTK_KEYWORD, "case"); sp(O);
+                            tok(O, DTK_KEYWORD, "case");
+                            sp(O);
                             if (rn) tok(O, DTK_NUMBER, rn);
-                            else tokf(O, DTK_NUMBER, NONE, "%u", j);
+                            else tokf(O, DTK_NUMBER, NONE, "%lld", (long long)case_val);
                             tok(O, DTK_PUNCT, ":");
                         });
                         nend(O, cn);
@@ -5258,7 +6523,7 @@ static void terminator(OutState* O, u32 b, u32 next) {
                     }
                     if (hoisted || tb == NONE || !has_copies(O, b, tb)) O->T.nodes.data[cn].flags |= CSF_ONELINE;
                     ct_push(&O->T, cn);
-                    if (tb != NONE && !hoisted) edge_copies(O, b, tb);
+                    if (tb != NONE && !hoisted) edge_copies(O, b, tb, eh_dst, eh_src, n_eh);
                     if (tb != NONE) gotoblk(O, tb);
                     else {
                         const Rva to = f->ind_targets.data[ind_rec->first + i];
@@ -5270,10 +6535,10 @@ static void terminator(OutState* O, u32 b, u32 next) {
                 }
                 if (dflt != NONE && dflt_case) {
                     const u32 cn = nbegin(O, CS_CASE);
-                    run_of(O, cn, 0, [&] { default_tok(O, tgt.data, tgt.count, dflt); });
+                    run_of(O, cn, 0, [&] { default_tok(O, tgt.data, tgt.count, dflt, case_base); });
                     nend(O, cn);
                     ct_push(&O->T, cn);
-                    if (!hoisted) edge_copies(O, b, dflt);
+                    if (!hoisted) edge_copies(O, b, dflt, eh_dst, eh_src, n_eh);
                     gotoblk(O, dflt);
                     ct_pop(&O->T);
                 }
@@ -5508,6 +6773,45 @@ static void collect_escaped(OutState* O) {
     vec_free(&acc);
 }
 
+// Byte offset in a C type string right after `*` inside `(*)(...)` / `(__stdcall *)(...)` / etc., or NONE.
+static u32 fnptr_splice_pos(const char* ty) {
+    if (!ty) return NONE;
+    for (const char* p = strchr(ty, '('); p; p = strchr(p + 1, '(')) {
+        const char* q = p + 1;
+        while (*q == ' ') ++q;
+        if (!strncmp(q, "__cdecl", 7) || !strncmp(q, "__stdcall", 9) || !strncmp(q, "__fastcall", 10) ||
+            !strncmp(q, "__thiscall", 10) || !strncmp(q, "__vectorcall", 12)) {
+            while (*q && *q != ' ' && *q != '*' && *q != ')') ++q;
+            while (*q == ' ') ++q;
+        }
+        if (*q != '*') continue;
+        while (*q == '*') ++q;
+        const char* after_star = q;
+        while (*q == ' ') ++q;
+        if (*q == ')' && (q[1] == '(' || (q[1] == ' ' && q[2] == '('))) return (u32)(after_star - ty);
+    }
+    return NONE;
+}
+
+// Emits a variable's declared type + name, splicing the name inside `(*name)(...)` for function-pointer types.
+static void emit_decl_type_name(OutState* O, u32 var, bool is_param) {
+    const OutVar& v = O->vars.data[var];
+    const u8 nkind = is_param ? DTK_PARAM : DTK_VAR;
+    if (v.strct == NONE && v.tytext != NONE) {
+        const char* ty = O->names.data + v.tytext;
+        const u32 pos = fnptr_splice_pos(ty);
+        if (pos != NONE) {
+            ct_tok_n(&O->T, DTK_TYPE, ty, pos);
+            tok(O, nkind, var_name(O, var), var);
+            tok(O, DTK_TYPE, ty + pos);
+            return;
+        }
+    }
+    var_type_tok(O, var);
+    sp(O);
+    tok(O, nkind, var_name(O, var), var);
+}
+
 static void header_toks(OutState* O);
 
 // The signature line, then the body block that the structured statements go into.
@@ -5531,24 +6835,45 @@ static void header_toks(OutState* O) {
     O->ret_bytes = 0;
     O->ret_ref = 0;
     O->ret_bool = 0;
+    O->ret_enum[0] = 0;
     if (rk == RET_VOID || rk == RET_UNKNOWN) tok(O, DTK_TYPE, "void");
     else if (rk == RET_FLOAT || rk == RET_X87) type_tok(O, f->ret_size ? f->ret_size : 8, true, false);
     else {
         const u32 rs = f->ret_size ? f->ret_size : f->ptr;
         int votes = 0;
+        bool has_neg_err = false, has_big_uns = false;
+        auto check_ret_const = [&](u32 v) {
+            if (!pir_is_int(f, v) || rs > 8 || (f->vals.data[v].vf & (VF_STACK | VF_RVA | VF_MEM | VF_FLOAT))) return;
+            const u64 m = f->vals.data[v].c & pir_mask(rs);
+            const i64 sk = pir_sext(m, rs);
+            if (m == pir_mask(rs) || (rs == 4 && m == 0xFFFFFFFFull) || (sk < 0 && sk >= -4096)) has_neg_err = true;
+            else if (sk < -4096) has_big_uns = true;
+        };
         for (u32 li = 0; li < O->live.count; ++li) {
             const PirOp& op = f->ops.data[O->live.data[li]];
             if (op.kind != P_RET || !op.nsrc || op.src[0] == NONE) continue;
             // a small negative constant at the return width (-1 error results) says int
             const u32 v = op.src[0];
+            check_ret_const(v);
+            if (const PirOp* d = is_ssa(O, v) ? pir_def(f, v) : nullptr) {
+                const u32* ds = pir_srcs(f, d);
+                if (d->kind == P_PHI) {
+                    for (u32 k = 0; k < d->nsrc; ++k) check_ret_const(ds[k]);
+                } else if (d->kind == P_SELECT && d->nsrc >= 3) {
+                    check_ret_const(ds[1]);
+                    check_ret_const(ds[2]);
+                }
+            }
             const i64 k = pir_is_int(f, v) && rs <= 8 ? pir_sext(f->vals.data[v].c & pir_mask(rs), rs) : 0;
             votes += k < 0 && k > -4096 ? 2 : value_uns(O, v) ? -1 : 1;
         }
+        if (has_neg_err && !has_big_uns && votes < 0) votes = 0;
         const char* rt = ret_type_text(O);       // prototype / interprocedural type of what is returned
-        DecompProto own;                         // bytecode: the method's own signature decides
-        if (f->vm && decomp_proto(O->dc, f->an->funcs[f->func].start, &own) && own.ret_type[0]) rt = own.ret_type;
+        const DecompProto* own = decomp_proto_ref(O->dc, f->an->funcs[f->func].start);
+        if (f->vm && own && own->ret_type[0]) rt = own->ret_type;
         if (rt[0] && (!strchr(rt, '*') || rs == f->ptr)) {
             tok(O, DTK_TYPE, rt);
+            if (f->prog->il2 && !strncmp(rt, "enum ", 5)) sfmt(O->ret_enum, sizeof(O->ret_enum), "%s", rt);
             const int k = int_type_text(f, rt);
             if (k) { O->ret_bytes = (u32)(k < 0 ? -k : k); O->ret_uns = k < 0; }
             O->ret_bool = f->vm && f->vm->managed && (!strcmp(rt, "boolean") || !strcmp(rt, "bool"));
@@ -5568,11 +6893,14 @@ static void header_toks(OutState* O) {
     const u32 p0 = managed && O->nparams && !strcmp(var_name(O, O->param_var[0]), "this") ? 1u : 0u;
     for (u32 i = p0; i < O->nparams; ++i) {
         if (i > p0) { tok(O, DTK_PUNCT, ","); sp(O); }
-        var_type_tok(O, O->param_var[i]);
-        sp(O);
-        tok(O, DTK_PARAM, var_name(O, O->param_var[i]), O->param_var[i]);
+        emit_decl_type_name(O, O->param_var[i], true);
     }
-    if (!O->nparams && !managed) tok(O, DTK_TYPE, "void");
+    if (O->variadic) {
+        if (O->nparams > p0) { tok(O, DTK_PUNCT, ","); sp(O); }
+        tok(O, DTK_PUNCT, "...");
+    } else if (!O->nparams && !managed) {
+        tok(O, DTK_TYPE, "void");
+    }
     tok(O, DTK_PUNCT, ")");
 }
 
@@ -5627,8 +6955,11 @@ static void tree_vars(OutState* O) {
         cv->suffix = cv->cmt = NONE;
         cv->flags = v.kind == VK_PARAM ? CVF_PARAM : (v.kind == VK_ESC || v.arr) ? CVF_TOP : 0;
         if (v.predecl) cv->flags |= CVF_PREDECL;
+        u32 fnpos = NONE;
+        if (!v.arr && v.strct == NONE && v.tytext != NONE) fnpos = fnptr_splice_pos(O->names.data + v.tytext);
         u32 m = ct_mark(T);
         if (v.arr) tok(O, DTK_TYPE, byte_type_for(O->f));
+        else if (fnpos != NONE) ct_tok_n(T, DTK_TYPE, O->names.data + v.tytext, fnpos);
         else var_type_tok(O, i);
         T->vars.data[i].type = ct_run(T, m);
         m = ct_mark(T);
@@ -5637,6 +6968,11 @@ static void tree_vars(OutState* O) {
         if (v.arr) {
             m = ct_mark(T);
             tokf(O, DTK_PUNCT, NONE, "[%u]", v.size);
+            T->vars.data[i].suffix = ct_run(T, m);
+        } else if (fnpos != NONE) {
+            T->vars.data[i].flags |= CVF_FNPTR;
+            m = ct_mark(T);
+            tok(O, DTK_TYPE, O->names.data + v.tytext + fnpos);
             T->vars.data[i].suffix = ct_run(T, m);
         }
         if ((v.kind == VK_STACK || v.kind == VK_ESC) && !f->vm) {      // bytecode has no frame offsets to show
@@ -5685,8 +7021,6 @@ static void tree_vars(OutState* O) {
 
 // ---- structuring (a first step towards M8): if / else and loop regions over the block order, gotos otherwise ----
 
-static void edge_copies(OutState* O, u32 p, u32 s);
-
 // The live op that ends block b when it is a throw (its exception-edge copies go before it), else NONE.
 static u32 throw_term(OutState* O, u32 b) {
     const PirBlock& B = O->f->blocks.data[b];
@@ -5700,10 +7034,12 @@ static u32 throw_term(OutState* O, u32 b) {
 
 // Bytecode exception edges (try block -> handler): the handler's phi arguments as this block leaves them, so the
 // handler sees the values of the last try block that ran.
-static void eh_copies(OutState* O, u32 b);
+static void eh_copies(OutState* O, u32 b, u32* done_dst = nullptr, u32* done_src = nullptr, u32* ndone = nullptr);
 
 // (the copies whose variable no other successor needs: eh_copies)
-static void exc_edge_copies(OutState* O, u32 b) { eh_copies(O, b); }
+static void exc_edge_copies(OutState* O, u32 b, u32* done_dst, u32* done_src, u32* ndone) {
+    eh_copies(O, b, done_dst, done_src, ndone);
+}
 
 static void block_statements(OutState* O, u32 b) {
     const PirBlock& B = O->f->blocks.data[b];
@@ -5808,18 +7144,231 @@ static void cond_tok(OutState* O, u32 term, bool negate) {
 // Guarded regions of the function: x64 SEH scopes, C++ try state ranges (x64 ip-to-state map), Itanium call sites
 // with catch clauses (call sites sharing a landing pad form one try).
 static void collect_vm_tries(OutState* O);
+static u32 native_handler_block(const OutState* O, Rva h);
+static bool in_native_handler(const OutState* O, const TryReg& t, u32 b);
+
+static void collect_x86_seh_tries(OutState* O, const EhFunc* e) {
+    PirFunc* f = O->f;
+    const Analysis* a = f->an;
+    const u32 nb = f->blocks.count;
+    if (!e->scope_count || !nb) return;
+    const i32 none_lvl = e->kind == EHK_SEH4 ? -2 : -1;
+    const u32 nscopes = e->scope_count < 64 ? e->scope_count : 64;
+
+    auto is_lvl_const = [&](u32 v, i32* out) -> bool {
+        if (!pir_is_int(f, v) || vsz(O, v) > 8) return false;
+        const i64 sv = pir_sext(f->vals.data[v].c, vsz(O, v) <= 4 ? vsz(O, v) : 4);
+        if (sv == none_lvl || (sv >= 0 && sv < (i64)e->scope_count)) {
+            *out = (i32)sv;
+            return true;
+        }
+        return false;
+    };
+    auto op_lvl_store = [&](const PirOp& op, i32 off, i32* out) -> bool {
+        if (op.kind == P_STORE && !op.aux && op.nsrc >= 2 && vsz(O, op.src[1]) == 4 && pir_is_stack_const(f, op.src[0]) &&
+            (i64)f->vals.data[op.src[0]].c == (i64)off)
+            return is_lvl_const(op.src[1], out);
+        if (op.kind == P_COPY && op.size == 4 && op.dst != NONE && is_ssa(O, op.dst)) {
+            const u32 loc = f->vals.data[op.dst].loc;
+            if (loc != NONE && f->locs.data[loc].space == LS_STACK && f->locs.data[loc].off == off)
+                return is_lvl_const(op.src[0], out);
+        }
+        return false;
+    };
+
+    // Locate the SEH trylevel stack slot: canonically `[ebp - 4]` (entry-sp offset `frame_reg_offset - 4`, usually -8).
+    const Frame* fr = an_frame_of(a, f->func);
+    i32 trylevel_off = (fr && (fr->flags & FRF_FRAME_PTR)) ? fr->frame_reg_offset - 4 : -8;
+    auto slot_has_try0 = [&](i32 off) -> bool {
+        for (u32 li = 0; li < O->live.count; ++li) {
+            i32 c = 0;
+            if (op_lvl_store(f->ops.data[O->live.data[li]], off, &c) && c >= 0) return true;
+        }
+        return false;
+    };
+    if (!slot_has_try0(trylevel_off)) {
+        // Fallback: scan 4-byte stack offsets near the frame pointer that receive 0 and none_lvl stores.
+        i32 best_off = 0;
+        bool found = false;
+        for (u32 li = 0; li < O->live.count; ++li) {
+            const PirOp& op = f->ops.data[O->live.data[li]];
+            i32 off = 0;
+            if (op.kind == P_STORE && !op.aux && op.nsrc >= 2 && vsz(O, op.src[1]) == 4 && pir_is_stack_const(f, op.src[0]))
+                off = (i32)(i64)f->vals.data[op.src[0]].c;
+            else if (op.kind == P_COPY && op.size == 4 && op.dst != NONE && is_ssa(O, op.dst) &&
+                     f->vals.data[op.dst].loc != NONE && f->locs.data[f->vals.data[op.dst].loc].space == LS_STACK)
+                off = f->locs.data[f->vals.data[op.dst].loc].off;
+            else continue;
+            if (off >= 0 || off < -64) continue;
+            i32 c = 0;
+            if (!op_lvl_store(op, off, &c) || c != 0) continue;
+            // Verify this slot also sees `none_lvl` and no non-trylevel writes
+            bool has_none = false, bad_write = false;
+            for (u32 lj = 0; lj < O->live.count && !bad_write; ++lj) {
+                const PirOp& o2 = f->ops.data[O->live.data[lj]];
+                const bool writes_off =
+                    (o2.kind == P_STORE && !o2.aux && pir_is_stack_const(f, o2.src[0]) && (i64)f->vals.data[o2.src[0]].c == (i64)off) ||
+                    (o2.dst != NONE && is_ssa(O, o2.dst) && f->vals.data[o2.dst].loc != NONE &&
+                     f->locs.data[f->vals.data[o2.dst].loc].space == LS_STACK && f->locs.data[f->vals.data[o2.dst].loc].off == off &&
+                     o2.kind != P_PHI);
+                if (!writes_off) continue;
+                i32 c2 = 0;
+                if (!op_lvl_store(o2, off, &c2)) bad_write = true;
+                else if (c2 == none_lvl) has_none = true;
+            }
+            if (!bad_write && has_none && (!found || abs(off - trylevel_off) < abs(best_off - trylevel_off))) {
+                best_off = off;
+                found = true;
+            }
+        }
+        if (!found) return;
+        trylevel_off = best_off;
+    }
+
+    auto common_lvl = [&](i32 a_lvl, i32 b_lvl) -> i32 {
+        if (a_lvl == b_lvl) return a_lvl;
+        if (a_lvl < 0 || b_lvl < 0) return none_lvl;
+        u64 anc = 0;
+        for (i32 x = a_lvl, s = 0; x >= 0 && (u32)x < nscopes && s < 32; ++s) {
+            anc |= 1ull << (u32)x;
+            const u32 enc = a->eh.scopes[e->first_scope + (u32)x].enclosing;
+            x = enc < e->scope_count ? (i32)enc : none_lvl;
+        }
+        for (i32 y = b_lvl, s = 0; y >= 0 && (u32)y < nscopes && s < 32; ++s) {
+            if ((anc >> (u32)y) & 1) return y;
+            const u32 enc = a->eh.scopes[e->first_scope + (u32)y].enclosing;
+            y = enc < e->scope_count ? (i32)enc : none_lvl;
+        }
+        return none_lvl;
+    };
+
+    Vec<i32> blk_in = {}, blk_out = {};
+    if (!vresize(&O->seh_mask, nb, 0) || !vec_reserve(&blk_in, nb + 1) || !vec_reserve(&blk_out, nb + 1)) {
+        vec_free(&blk_in);
+        vec_free(&blk_out);
+        return;
+    }
+    blk_in.count = blk_out.count = nb;
+    for (u32 b = 0; b < nb; ++b) blk_in.data[b] = blk_out.data[b] = INT32_MIN;
+    blk_in.data[f->entry] = none_lvl;
+
+    for (u32 pass = 0; pass < 8; ++pass) {
+        bool changed = false;
+        memset(O->seh_mask.data, 0, (size_t)nb * sizeof(u64));
+        for (u32 ri = 0; ri < f->rpo.count; ++ri) {
+            const u32 b = f->rpo.data[ri];
+            if (blk_in.data[b] == INT32_MIN) continue;
+            i32 cur = blk_in.data[b];
+            u64 mask = 0;
+            const PirBlock& B = f->blocks.data[b];
+            for (u32 k = 0; k < B.count; ++k) {
+                const u32 oi = f->order.data[B.first + k];
+                if (!live_op(O, oi)) continue;
+                const PirOp& op = f->ops.data[oi];
+                i32 c = 0;
+                if (op_lvl_store(op, trylevel_off, &c)) {
+                    cur = c;
+                    continue;
+                }
+                if (cur >= 0 && (u32)cur < nscopes && op.kind != P_PHI && op.kind != P_NOP && op.kind != P_UNDEF)
+                    mask |= 1ull << (u32)cur;
+            }
+            O->seh_mask.data[b] = mask;
+            blk_out.data[b] = cur;
+            for (u32 k = 0; k < B.nsucc; ++k) {
+                if (!succ_live(O, b, k)) continue;
+                const u32 s = f->succs.data[B.succ + k];
+                if (s >= nb) continue;
+                const i32 next_in = blk_in.data[s] == INT32_MIN ? cur : common_lvl(blk_in.data[s], cur);
+                if (next_in != blk_in.data[s]) { blk_in.data[s] = next_in; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+    vec_free(&blk_in);
+    vec_free(&blk_out);
+
+    // Expand enclosing ancestry bits so nested `__try` blocks also belong to their outer `__try`.
+    u64 any_scope = 0;
+    for (u32 b = 0; b < nb; ++b) {
+        u64 m = O->seh_mask.data[b];
+        if (!m) continue;
+        u64 full = m;
+        for (u32 k = 0; k < nscopes; ++k) {
+            if (!((m >> k) & 1)) continue;
+            for (u32 enc = a->eh.scopes[e->first_scope + k].enclosing, s = 0; enc < nscopes && s < 32; ++s) {
+                full |= 1ull << enc;
+                enc = a->eh.scopes[e->first_scope + enc].enclosing;
+            }
+        }
+        O->seh_mask.data[b] = full;
+        any_scope |= full;
+    }
+    if (!any_scope) { O->seh_mask.count = 0; return; }
+
+    u32 added = 0;
+    for (u32 k = 0; k < nscopes; ++k) {
+        if (!((any_scope >> k) & 1)) continue;
+        const EhScope& sc = a->eh.scopes[e->first_scope + k];
+        TryReg r = {};
+        r.lo = RVA_NONE;
+        r.seh_level = (i32)k;
+        r.handler = sc.handler;
+        r.filter = sc.filter;
+        r.filter_const = sc.filter_const;
+        r.kind = sc.kind == EHS_FINALLY ? TRY_FINALLY : TRY_EXCEPT;
+        vec_push(&O->tries, r);
+        ++added;
+    }
+    if (!added) return;
+
+    // Hide dead `trylevel = N` stores when the trylevel slot is never read by any live op.
+    bool slot_read = false;
+    for (u32 li = 0; li < O->live.count && !slot_read; ++li) {
+        const PirOp& op = f->ops.data[O->live.data[li]];
+        if (op.kind == P_LOAD && !op.aux && pir_is_stack_const(f, op.src[0]) &&
+            (i64)f->vals.data[op.src[0]].c == (i64)trylevel_off) {
+            slot_read = true;
+            break;
+        }
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k) {
+            if (s[k] != NONE && s[k] < O->nvals && is_ssa(O, s[k]) && f->vals.data[s[k]].loc != NONE &&
+                f->locs.data[f->vals.data[s[k]].loc].space == LS_STACK &&
+                f->locs.data[f->vals.data[s[k]].loc].off == trylevel_off && op.kind != P_PHI) {
+                slot_read = true;
+                break;
+            }
+        }
+    }
+    if (!slot_read) {
+        Vec<u32> to_hide = {};
+        for (u32 li = 0; li < O->live.count; ++li) {
+            const u32 oi = O->live.data[li];
+            i32 c = 0;
+            if (op_lvl_store(f->ops.data[oi], trylevel_off, &c)) vec_push(&to_hide, oi);
+        }
+        for (u32 i = 0; i < to_hide.count; ++i) hide_op(O, to_hide.data[i]);
+        vec_free(&to_hide);
+    }
+}
 
 static void collect_tries(OutState* O) {
     PirFunc* f = O->f;
     const Analysis* a = f->an;
     O->tries.count = 0;
     O->vmh.count = 0;
+    O->seh_mask.count = 0;
     if (f->vm) { collect_vm_tries(O); return; }
     const EhFunc* e = an_eh_of(a, a->funcs[f->func].start);
     if (!e) return;
+    bool has_x86_levels = false;
     for (u32 k = 0; k < e->scope_count; ++k) {
         const EhScope& sc = a->eh.scopes[e->first_scope + k];
-        if (sc.begin == RVA_NONE || sc.end <= sc.begin) continue;           // x86 try levels: no address range
+        if (sc.begin == RVA_NONE || sc.end <= sc.begin) {           // x86 try levels: no address range
+            if (sc.begin == RVA_NONE && (e->kind == EHK_SEH3 || e->kind == EHK_SEH4)) has_x86_levels = true;
+            continue;
+        }
         // the same handler and filter: another piece of the same __try
         const u8 kind = sc.kind == EHS_FINALLY ? TRY_FINALLY : TRY_EXCEPT;
         bool merged = false;
@@ -5836,17 +7385,20 @@ static void collect_tries(OutState* O) {
         TryReg r = {};
         r.lo = sc.begin;
         r.hi = sc.end;
+        r.seh_level = -1;
         r.handler = sc.handler;
         r.filter = sc.filter;
         r.filter_const = sc.filter_const;
         r.kind = sc.kind == EHS_FINALLY ? TRY_FINALLY : TRY_EXCEPT;
         vec_push(&O->tries, r);
     }
+    if (has_x86_levels) collect_x86_seh_tries(O, e);
     if (e->ip_count)
         for (u32 t = 0; t < e->try_count; ++t) {
             const EhTry& tr = a->eh.tries[e->first_try + t];
             TryReg r = {};
             r.lo = RVA_NONE;
+            r.seh_level = -1;
             r.state_lo = tr.try_low;
             r.state_hi = tr.try_high;
             r.first_catch = tr.first_catch;
@@ -5869,6 +7421,7 @@ static void collect_tries(OutState* O) {
         TryReg r = {};
         r.lo = cs.begin;
         r.hi = cs.end;
+        r.seh_level = -1;
         r.handler = cs.landing_pad;
         r.first_catch = cs.first_catch;
         r.catch_count = cs.catch_count;
@@ -5891,11 +7444,18 @@ static i32 ip_state(const OutState* O, Rva at) {
     return st;
 }
 
+static bool in_vm_handler(const OutState* O, const TryReg& t, u32 b);
+static bool vm_handler_is_shared(const OutState* O, const VmHandler& h);
+
 // A block belongs to a region when its code overlaps the guarded range (ranges often start inside a block: the
 // prologue then shows inside the try, the closest block-level approximation).
 static bool in_try(const OutState* O, const TryReg& r, u32 b) {
+    if (r.seh_level >= 0)
+        return b < O->seh_mask.count && r.seh_level < 64 && ((O->seh_mask.data[b] >> (u32)r.seh_level) & 1) != 0;
     const PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
+    if (r.kind != TRY_VM && in_native_handler(O, r, b)) return false;
+    if (r.kind == TRY_VM && in_vm_handler(O, r, b)) return false;
     if (B.start != RVA_NONE && (B.flags & PB_PIECE) && r.lo != RVA_NONE) {     // a piece of a split block: its start
         for (u32 k = 0; k < r.nx; ++k)
             if (B.start >= r.xlo[k] && B.start < r.xhi[k]) return true;
@@ -5940,6 +7500,33 @@ static u32 funclet_at(const OutState* O, Rva h) {
     return fn == NONE || fn == O->f->func || a->funcs[fn].insn_count > 400 ? NONE : fn;
 }
 
+// Intra-function handler / landing-pad PIR block starting at `h` when `funclet_at` is NONE and `h` lives inside
+// the current function (not the entry block, reachable in PIR).
+static u32 native_handler_block(const OutState* O, Rva h) {
+    if (h == RVA_NONE || funclet_at(O, h) != NONE) return NONE;
+    const PirFunc* f = O->f;
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& B = f->blocks.data[b];
+        if (!(B.flags & PB_SYNTH) && B.start == h && B.rpo != NONE && b != f->entry) return b;
+    }
+    return NONE;
+}
+
+// Block b is owned by an intra-function native handler (dominated by the handler's entry block).
+static bool in_native_handler(const OutState* O, const TryReg& t, u32 b) {
+    if (t.kind == TRY_VM) return false;
+    if (t.kind == TRY_CXX) {
+        const Analysis* a = O->f->an;
+        for (u32 c = 0; c < t.catch_count; ++c) {
+            const u32 hb = native_handler_block(O, a->eh.catches[t.first_catch + c].handler);
+            if (hb != NONE && pir_dominates(O->f, hb, b)) return true;
+        }
+        return false;
+    }
+    const u32 hb = native_handler_block(O, t.handler);
+    return hb != NONE && pir_dominates(O->f, hb, b);
+}
+
 // Some guarded region has such a handler: printing the function decompiles it, which records types of its own.
 static bool has_funclets(const OutState* O) {
     for (u32 r = 0; r < O->tries.count; ++r) {
@@ -5954,15 +7541,18 @@ static bool has_funclets(const OutState* O) {
 
 // The body of a handler funclet (MSVC x64 catch / __finally / unwind funclets are functions of their own),
 // decompiled with a nested decompiler and spliced in. False when it is not a funclet or too large / too deep.
-static bool inline_funclet(OutState* O, Rva h) {
+static bool inline_funclet(OutState* O, Rva h, bool is_finally = false) {
     const u32 fn = funclet_at(O, h);
     if (fn == NONE) return false;
+    const EhFunclet* ef = an_funclet_at(O->f->an, h);
+    const bool force_void = is_finally || (ef && (ef->kind == EHF_FINALLY || ef->kind == EHF_UNWIND));
     Decompiler* nd = (Decompiler*)calloc(1, sizeof(Decompiler));
     if (!nd) return false;
     bool ok = false;
     DecompOut fo = {};
     if (decomp_init_nested(nd, O->dc, &O->dc->opt)) {
-        ok = decomp_function(nd, fn, O->types_only ? DF_TYPES_ONLY : 0, &fo);
+        const u32 dflags = (O->types_only ? DF_TYPES_ONLY : 0u) | (force_void ? DF_FORCE_VOID : 0u);
+        ok = decomp_function(nd, fn, dflags, &fo);
     }
     // body = the lines between the function's opening "{" line and its closing "}" line
     auto only = [&](const DecompLine& ln, const char* s) {
@@ -5988,23 +7578,37 @@ static bool inline_funclet(OutState* O, Rva h) {
         run_of(O, cn, 0, [&] { tok(O, DTK_COMMENT, buf); });
         nend(O, cn);
         // a catch funclet ends returning the continuation address, a __finally / unwind funclet with a bare `return;`:
-        // that line is not part of the handler's code (in the parent it would read as returning from the function)
+        // strip trailing bare `return;` unconditionally and continuation-address returns
         u32 last = close;
-        {
-            const DecompLine& ln = fo.lines.data[close - 1];
-            u32 kinds = 0, nret = 0;
+        while (last > open + 1) {
+            const DecompLine& ln = fo.lines.data[last - 1];
+            u32 kinds = 0, nret = 0, nnonws = 0;
             for (u32 k = 0; k < ln.tok_count; ++k) {
                 const DcTok& t = fo.toks.data[ln.first_tok + k];
+                if (t.kind == DTK_SPACE || t.kind == DTK_NEWLINE) continue;
+                ++nnonws;
                 if (t.kind == DTK_KEYWORD && !strcmp(fo.pool.data + t.text, "return")) ++nret;
                 else if (t.kind == DTK_NUMBER || t.kind == DTK_LABEL || t.kind == DTK_FUNC) ++kinds;
-                else if (t.kind != DTK_SPACE && t.kind != DTK_NEWLINE && strcmp(fo.pool.data + t.text, ";") && strcmp(fo.pool.data + t.text, "&")) kinds += 10;
+                else if (strcmp(fo.pool.data + t.text, ";") && strcmp(fo.pool.data + t.text, "&")) kinds += 10;
             }
-            if (nret == 1 && kinds <= 1) last = close - 1;
+            if (nret == 1 && (nnonws == 2 || kinds <= 1)) --last;
+            else break;
         }
         for (u32 i = open + 1; i < last; ++i) {
             const DecompLine& ln = fo.lines.data[i];
             u32 k = 0, depth = 0;
             while (k + 1 < ln.tok_count && fo.toks.data[ln.first_tok + k].kind == DTK_SPACE) { ++k; ++depth; }
+            // In a void __finally / unwind funclet, turn any remaining `return f(...);` into `f(...);`
+            if (force_void && k < ln.tok_count && fo.toks.data[ln.first_tok + k].kind == DTK_KEYWORD &&
+                !strcmp(fo.pool.data + fo.toks.data[ln.first_tok + k].text, "return")) {
+                bool has_call_tok = false;
+                for (u32 q = k + 1; q < ln.tok_count && !has_call_tok; ++q)
+                    has_call_tok = fo.toks.data[ln.first_tok + q].kind == DTK_FUNC;
+                if (has_call_tok) {
+                    ++k;
+                    while (k < ln.tok_count && fo.toks.data[ln.first_tok + k].kind == DTK_SPACE) ++k;
+                }
+            }
             const u32 rn = ct_add(&O->T, CS_RAW);
             O->T.nodes.data[rn].indent = depth ? depth - 1 : 0;        // the funclet's own body indent
             O->T.nodes.data[rn].lo = ln.lo;
@@ -6027,8 +7631,8 @@ static bool inline_funclet(OutState* O, Rva h) {
 }
 
 // Handler reference inside a catch / __except / __finally body: funclet name or address.
-static void handler_ref(OutState* O, Rva h) {
-    if (inline_funclet(O, h)) return;
+static void handler_ref(OutState* O, Rva h, bool is_finally = false) {
+    if (inline_funclet(O, h, is_finally)) return;
     char nb[160], buf[220];
     const u32 fn = h != RVA_NONE ? an_func_at(O->f->an, h) : NONE;
     if (fn != NONE) sfmt(buf, sizeof(buf), "// handler: %s", decomp_name(O->dc, h, true, nb, sizeof(nb)));
@@ -6070,6 +7674,8 @@ static void short_type(const char* s, char* out, u32 cap) {
     out[n] = 0;
 }
 
+static bool in_vm_handler(const OutState* O, const TryReg& t, u32 b);
+
 static void collect_vm_tries(OutState* O) {
     PirFunc* f = O->f;
     const VmModule* mod = f->prog->img.vm;
@@ -6082,7 +7688,7 @@ static void collect_vm_tries(OutState* O) {
     // the same ranges are one try (catch after catch, in table order); a handler guarding more (the finally's `any`
     // over try + catch blocks) is a try of its own around them: the table lists inner clauses first.
     const u32 first_try = O->tries.count;
-    struct HGroup { VmHandler h; Rva lo[9], hi[9]; u32 n; bool used; };     // (9: TryReg lo + xlo)
+    struct HGroup { VmHandler h; Rva lo[24], hi[24]; u32 n; bool used; };     // (24: TryReg lo + xlo[23])
     Vec<HGroup> hg = {};
     for (u32 e = vm.first_eh; e < (u32)vm.first_eh + vm.eh_count && e < mod->eh_count; ++e) {
         const VmEh& h = mod->ehs[e];
@@ -6090,10 +7696,37 @@ static void collect_vm_tries(OutState* O) {
         VmHandler vh = {};
         vh.block = h.handler != RVA_NONE ? vm_block_at(f, h.handler) : NONE;
         vh.filter = h.filter != RVA_NONE ? vm_block_at(f, h.filter) : NONE;
+        vh.hstart = vh.hend = vh.var = NONE;
         vh.kind = h.kind;
         if (f->vm->isa == ISA_JVM && vh.kind == VEH_FINALLY) vh.kind = VEH_CATCH;     // javac's `any`: catch (Throwable)
+        if (f->vm->isa == ISA_WASM && vh.kind == VEH_FAULT) vh.kind = VEH_CATCH;      // wasm catch_all: catch (...)
         if (h.catch_type) short_type(vm_str(mod, h.catch_type), vh.type, sizeof(vh.type));
         if (vh.block == NONE || f->blocks.data[vh.block].rpo == NONE) continue;
+        // Exclude the handler's own (self-dominated) blocks when a try range overlaps its own handler
+        // (javac synchronized/finally self-guarding entries, d8 monitor-exit, and R8 handlers placed mid-range).
+        Rva seg_lo[2], seg_hi[2];
+        u32 nseg = 0;
+        if (h.handler != RVA_NONE && h.handler >= h.try_start && h.handler < h.try_end && !vm_handler_is_shared(O, vh)) {
+            if (h.handler > h.try_start) { seg_lo[nseg] = h.try_start; seg_hi[nseg++] = h.handler; }
+            Rva after_h = h.handler;
+            const Analysis* an = f->an;
+            const u32 fb = an->funcs[f->func].first_block;
+            const u32 nb_an = an->funcs[f->func].block_count;
+            for (u32 b = 0; b < nb_an && b < f->blocks.count; ++b) {
+                const Block& ab = an->blocks[fb + b];
+                const Rva bend = ab.start + ab.size;
+                if (bend <= h.handler || ab.start >= h.try_end) continue;
+                if (f->blocks.data[b].rpo != NONE && pir_dominates(f, vh.block, b)) {
+                    if (bend > after_h) after_h = bend;
+                } else {
+                    break;
+                }
+            }
+            if (after_h > h.handler && after_h < h.try_end) { seg_lo[nseg] = after_h; seg_hi[nseg++] = h.try_end; }
+        } else {
+            seg_lo[nseg] = h.try_start; seg_hi[nseg++] = h.try_end;
+        }
+        if (!nseg) continue;
         HGroup* g = nullptr;
         for (u32 i = 0; i < hg.count && !g; ++i)
             if (hg.data[i].h.block == vh.block && hg.data[i].h.kind == vh.kind && hg.data[i].h.filter == vh.filter) g = &hg.data[i];
@@ -6102,6 +7735,8 @@ static void collect_vm_tries(OutState* O) {
             if (!g) break;
             *g = {};
             g->h = vh;
+        } else if (f->vm->isa == ISA_WASM && (!vh.type[0] || !g->h.type[0])) {
+            g->h.type[0] = 0;                                                         // catch_all subsumes tag N on same block
         } else if (vh.type[0] && g->h.type[0]) {
             // a multi-catch (javac `catch (A | B e)`): the same handler block under another type
             bool have = false;
@@ -6111,11 +7746,23 @@ static void collect_vm_tries(OutState* O) {
             const size_t n = strlen(g->h.type);
             if (!have && n + tl + 4 < sizeof(g->h.type)) snprintf(g->h.type + n, sizeof(g->h.type) - n, " | %s", vh.type);
         }
-        // (javac's finally `any` also guards its own first instructions: the range stops at the handler)
-        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
-        bool have = false;
-        for (u32 k = 0; k < g->n && !have; ++k) have = g->lo[k] == h.try_start && g->hi[k] == hi;
-        if (!have && g->n < ARRAY_COUNT(g->lo)) { g->lo[g->n] = h.try_start; g->hi[g->n++] = hi; }
+        // Merge overlapping or directly adjacent ranges immediately to avoid exhausting HGroup slots.
+        for (u32 si = 0; si < nseg; ++si) {
+            Rva rlo = seg_lo[si], rhi = seg_hi[si];
+            if (rhi <= rlo) continue;
+            for (u32 k = 0; k < g->n;) {
+                if (rlo <= g->hi[k] && rhi >= g->lo[k]) {
+                    if (g->lo[k] < rlo) rlo = g->lo[k];
+                    if (g->hi[k] > rhi) rhi = g->hi[k];
+                    g->lo[k] = g->lo[g->n - 1];
+                    g->hi[k] = g->hi[g->n - 1];
+                    --g->n;
+                    continue;
+                }
+                ++k;
+            }
+            if (g->n < ARRAY_COUNT(g->lo)) { g->lo[g->n] = rlo; g->hi[g->n++] = rhi; }
+        }
     }
     auto same_ranges = [&](const HGroup& a, const HGroup& b) {
         if (a.n != b.n) return false;
@@ -6130,10 +7777,14 @@ static void collect_vm_tries(OutState* O) {
         if (hg.data[i].used || !hg.data[i].n) continue;
         TryReg t = {};
         t.kind = TRY_VM;
+        t.seh_level = -1;
         t.vm_first = O->vmh.count;
         t.lo = hg.data[i].lo[0];
         t.hi = hg.data[i].hi[0];
-        for (u32 k = 1; k < hg.data[i].n; ++k) { t.xlo[t.nx] = hg.data[i].lo[k]; t.xhi[t.nx++] = hg.data[i].hi[k]; }
+        for (u32 k = 1; k < hg.data[i].n && t.nx < ARRAY_COUNT(t.xlo); ++k) {
+            t.xlo[t.nx] = hg.data[i].lo[k];
+            t.xhi[t.nx++] = hg.data[i].hi[k];
+        }
         for (u32 j = i; j < hg.count; ++j) {
             if (hg.data[j].used || !same_ranges(hg.data[i], hg.data[j])) continue;
             hg.data[j].used = true;
@@ -6144,75 +7795,202 @@ static void collect_vm_tries(OutState* O) {
     }
     vec_free(&hg);
     // d8 guards only the instructions that can throw: several ranges with code between them that cannot (a switch,
-    // moves, returns) or whose exceptions an inner catch-all takes (try-with-resources: the outer catch's ranges skip
-    // the inner try). The hull is the same try then, and prints as one block. Likewise a range entered from several
-    // places of a block before it (a switch into its cases): the try starts at that block when nothing in between
-    // can throw.
-    for (u32 ri = first_try; ri < O->tries.count && f->vm->isa == ISA_DALVIK; ++ri) {
-        TryReg& t = O->tries.data[ri];
-        {
-            // blocks of [lo, hi) outside t's ranges: none is a handler of t or holds anything that can throw past
-            // a catch-all of another try
-            auto gap_safe = [&](Rva lo, Rva hi) {
-                for (u32 b = 0; b < f->blocks.count; ++b) {
-                    const PirBlock& B = f->blocks.data[b];
-                    if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
-                    for (u32 k = t.vm_first; k < t.vm_first + t.vm_count; ++k)
-                        if (O->vmh.data[k].block == b) return false;
-                    bool covered = B.start >= t.lo && B.start < t.hi;
-                    for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
-                    for (u32 q = first_try; q < O->tries.count && !covered; ++q) {
-                        const TryReg& o = O->tries.data[q];
-                        if (q == ri || !in_try(O, o, b)) continue;
-                        for (u32 k = 0; k < o.vm_count && !covered; ++k) {
-                            const VmHandler& h = O->vmh.data[o.vm_first + k];
-                            covered = (h.kind == VEH_CATCH || h.kind == VEH_FINALLY) && (!h.type[0] || !strcmp(h.type, "Throwable"));
-                        }
-                    }
-                    if (covered) continue;
-                    for (u32 k = 0; k < B.count; ++k) {
-                        const u32 oi = f->order.data[B.first + k];
-                        if (!op_live_now(f, oi)) continue;
-                        const PirOp& op = f->ops.data[oi];
-                        switch (op.kind) {
-                            case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
-                            case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX:
-                                return false;
-                            case P_INTRIN:                                  // (the caught exception: no throw)
-                                if (op.aux2 >= f->names.count || strcmp(f->names.data[op.aux2], "__exception")) return false;
-                                break;
-                            case P_SDIV: case P_SREM: case P_UDIV: case P_UREM:
-                                if (!pir_is_int(f, op.src[1]) || !f->vals.data[op.src[1]].c) return false;
-                                break;
-                            default: break;
-                        }
-                    }
-                }
-                return true;
-            };
-            Rva lo = t.lo, hi = t.hi;
-            for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
-            if (t.nx && gap_safe(lo, hi)) { t.lo = lo; t.hi = hi; t.nx = 0; }
-            if (!t.nx) {
-                // the entries' common dominator, when it is one block before the range
-                u32 dom = NONE, nentry = 0;
-                for (u32 b = 0; b < f->blocks.count; ++b) {
-                    const PirBlock& B = f->blocks.data[b];
-                    if (B.start == RVA_NONE || B.start < t.lo || B.start >= t.hi || B.rpo == NONE) continue;
-                    for (u32 k = 0; k < B.npred; ++k) {
-                        const u32 p = f->preds.data[B.pred + k];
-                        const Rva ps = f->blocks.data[p].start;
-                        if (ps != RVA_NONE && ps >= t.lo && ps < t.hi) continue;
-                        ++nentry;
-                        if (dom == NONE) dom = p;
-                        while (dom != NONE && !pir_dominates(f, dom, p)) dom = f->blocks.data[dom].idom;
-                    }
-                }
-                const Rva ds = dom != NONE ? f->blocks.data[dom].start : RVA_NONE;
-                if (nentry > 1 && ds != RVA_NONE && ds < t.lo && !(f->blocks.data[dom].flags & PB_SYNTH) && gap_safe(ds, t.lo)) t.lo = ds;
+    // moves, returns) or whose exceptions an inner catch-all / inner try-with-resources handler takes. Run up to 3
+    // passes so inner tries merge before outer tries bridge across them.
+    if (f->vm->isa == ISA_DALVIK && O->tries.count > first_try) {
+        auto has_throw_op = [&](u32 b) -> bool {
+            const PirBlock& B = f->blocks.data[b];
+            for (u32 k = 0; k < B.count; ++k) {
+                const u32 oi = f->order.data[B.first + k];
+                if (op_live_now(f, oi) && f->ops.data[oi].kind == P_THROW) return true;
             }
+            return false;
+        };
+        auto shares_handler = [&](const TryReg& a, const TryReg& b) -> bool {
+            for (u32 i = 0; i < a.vm_count; ++i)
+                for (u32 j = 0; j < b.vm_count; ++j)
+                    if (O->vmh.data[a.vm_first + i].block == O->vmh.data[b.vm_first + j].block) return true;
+            return false;
+        };
+        auto try_span_in = [&](const TryReg& o, Rva lo, Rva hi) -> bool {
+            if (o.lo < lo || o.hi > hi) return false;
+            for (u32 k = 0; k < o.nx; ++k)
+                if (o.xlo[k] < lo || o.xhi[k] > hi) return false;
+            return true;
+        };
+        for (u32 pass = 0; pass < 3; ++pass) {
+            bool any_merged = false;
+            for (u32 ri = first_try; ri < O->tries.count; ++ri) {
+                TryReg& t = O->tries.data[ri];
+                auto gap_safe = [&](Rva lo, Rva hi) -> bool {
+                    for (u32 b = 0; b < f->blocks.count; ++b) {
+                        const PirBlock& B = f->blocks.data[b];
+                        if (B.start == RVA_NONE || B.start < lo || B.start >= hi || B.rpo == NONE) continue;
+                        if (in_vm_handler(O, t, b)) return false;
+                        bool covered = B.start >= t.lo && B.start < t.hi;
+                        for (u32 k = 0; k < t.nx && !covered; ++k) covered = B.start >= t.xlo[k] && B.start < t.xhi[k];
+                        for (u32 q = first_try; q < O->tries.count && !covered; ++q) {
+                            const TryReg& o = O->tries.data[q];
+                            if (q == ri) continue;
+                            if (in_try(O, o, b)) {
+                                for (u32 k = 0; k < o.vm_count && !covered; ++k) {
+                                    const VmHandler& h = O->vmh.data[o.vm_first + k];
+                                    covered = (h.kind == VEH_CATCH || h.kind == VEH_FINALLY) &&
+                                              (!h.type[0] || !strcmp(h.type, "Throwable"));
+                                }
+                                if (!covered && t.vm_count > 0) {
+                                    // Also covered if inner try `o` catches every specific type that `t` catches.
+                                    bool all_caught = true;
+                                    for (u32 tk = 0; tk < t.vm_count && all_caught; ++tk) {
+                                        const char* tt = O->vmh.data[t.vm_first + tk].type;
+                                        if (!tt[0] || !strcmp(tt, "Throwable")) { all_caught = false; break; }
+                                        bool hit = false;
+                                        for (u32 ok = 0; ok < o.vm_count && !hit; ++ok)
+                                            hit = !strcmp(O->vmh.data[o.vm_first + ok].type, tt);
+                                        all_caught = hit;
+                                    }
+                                    covered = all_caught;
+                                }
+                            } else if (!shares_handler(t, o) && try_span_in(o, lo, hi) && in_vm_handler(O, o, b) && !has_throw_op(b)) {
+                                // Inner try's non-throwing handler (e.g. try-with-resources addSuppressed) lies between
+                                // outer try's split ranges: bridge cleanly across it.
+                                covered = true;
+                            }
+                        }
+                        if (covered) continue;
+                        for (u32 k = 0; k < B.count; ++k) {
+                            const u32 oi = f->order.data[B.first + k];
+                            if (!op_live_now(f, oi)) continue;
+                            const PirOp& op = f->ops.data[oi];
+                            switch (op.kind) {
+                                case P_CALL: case P_MCALL: case P_NEW: case P_FLOAD: case P_FSTORE: case P_ALOAD: case P_ASTORE:
+                                case P_ALEN: case P_CAST: case P_THROW: case P_MONITOR: case P_UNBOX:
+                                    return false;
+                                case P_INTRIN:                                  // (the caught exception: no throw)
+                                    if (op.aux2 >= f->names.count || strcmp(f->names.data[op.aux2], "__exception")) return false;
+                                    break;
+                                case P_SDIV: case P_SREM: case P_UDIV: case P_UREM:
+                                    if (!pir_is_int(f, op.src[1]) || !f->vals.data[op.src[1]].c) return false;
+                                    break;
+                                default: break;
+                            }
+                        }
+                    }
+                    return true;
+                };
+                if (t.nx) {
+                    Rva lo = t.lo, hi = t.hi;
+                    for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
+                    if (gap_safe(lo, hi)) {
+                        t.lo = lo; t.hi = hi; t.nx = 0;
+                        any_merged = true;
+                    } else {
+                        // Sort ranges ascending and merge any adjacent safe pairs to minimize fragmentation.
+                        Rva rlo[24], rhi[24];
+                        u32 rn = 1 + t.nx;
+                        rlo[0] = t.lo; rhi[0] = t.hi;
+                        for (u32 k = 0; k < t.nx; ++k) { rlo[1 + k] = t.xlo[k]; rhi[1 + k] = t.xhi[k]; }
+                        for (u32 a = 1; a < rn; ++a)
+                            for (u32 b = a; b > 0 && rlo[b] < rlo[b - 1]; --b) {
+                                const Rva tl = rlo[b], th = rhi[b];
+                                rlo[b] = rlo[b - 1]; rhi[b] = rhi[b - 1];
+                                rlo[b - 1] = tl; rhi[b - 1] = th;
+                            }
+                        u32 out = 0;
+                        for (u32 k = 0; k < rn; ++k) {
+                            if (out && (rlo[k] <= rhi[out - 1] || gap_safe(rhi[out - 1], rlo[k]))) {
+                                if (rhi[k] > rhi[out - 1]) rhi[out - 1] = rhi[k];
+                                any_merged = true;
+                            } else {
+                                rlo[out] = rlo[k];
+                                rhi[out++] = rhi[k];
+                            }
+                        }
+                        if (out < rn) {
+                            t.lo = rlo[0]; t.hi = rhi[0]; t.nx = (u8)(out - 1);
+                            for (u32 k = 1; k < out; ++k) { t.xlo[k - 1] = rlo[k]; t.xhi[k - 1] = rhi[k]; }
+                        }
+                    }
+                }
+                if (!t.nx) {
+                    // the entries' common dominator, when it precedes the range and nothing in between can throw
+                    u32 dom = NONE, nentry = 0;
+                    for (u32 b = 0; b < f->blocks.count; ++b) {
+                        const PirBlock& B = f->blocks.data[b];
+                        if (B.start == RVA_NONE || B.start < t.lo || B.start >= t.hi || B.rpo == NONE) continue;
+                        for (u32 k = 0; k < B.npred; ++k) {
+                            const u32 p = f->preds.data[B.pred + k];
+                            const Rva ps = f->blocks.data[p].start;
+                            if (ps != RVA_NONE && ps >= t.lo && ps < t.hi) continue;
+                            ++nentry;
+                            if (dom == NONE) dom = p;
+                            while (dom != NONE && !pir_dominates(f, dom, p)) dom = f->blocks.data[dom].idom;
+                        }
+                    }
+                    const Rva ds = dom != NONE ? f->blocks.data[dom].start : RVA_NONE;
+                    if (nentry > 1 && ds != RVA_NONE && ds < t.lo && !(f->blocks.data[dom].flags & PB_SYNTH) && gap_safe(ds, t.lo)) {
+                        t.lo = ds;
+                        any_merged = true;
+                    }
+                }
+            }
+            if (!any_merged) break;
         }
     }
+    // Sort TRY_VM regions outermost-first (descending covered block count, then descending address span) so outer
+    // tries claim order.cpp group bits 0..15 first and open around inner tries in emit_try.
+    const u32 nt = O->tries.count - first_try;
+    if (nt > 1) {
+        Vec<u32> cnt = {}, span = {};
+        if (vec_reserve(&cnt, nt) && vec_reserve(&span, nt)) {
+            for (u32 idx = 0; idx < nt; ++idx) {
+                const TryReg& t = O->tries.data[first_try + idx];
+                u32 c = 0;
+                for (u32 b = 0; b < f->blocks.count; ++b)
+                    if (f->blocks.data[b].rpo != NONE && in_try(O, t, b)) ++c;
+                Rva lo = t.lo, hi = t.hi;
+                for (u32 k = 0; k < t.nx; ++k) { if (t.xlo[k] < lo) lo = t.xlo[k]; if (t.xhi[k] > hi) hi = t.xhi[k]; }
+                vec_push(&cnt, c);
+                vec_push(&span, hi > lo ? (u32)(hi - lo) : 0u);
+            }
+            for (u32 a = 1; a < nt; ++a) {
+                for (u32 b = a; b > 0; --b) {
+                    const bool swap = cnt.data[b] > cnt.data[b - 1] ||
+                                      (cnt.data[b] == cnt.data[b - 1] && span.data[b] > span.data[b - 1]);
+                    if (!swap) break;
+                    const TryReg tr = O->tries.data[first_try + b];
+                    O->tries.data[first_try + b] = O->tries.data[first_try + b - 1];
+                    O->tries.data[first_try + b - 1] = tr;
+                    const u32 tc = cnt.data[b]; cnt.data[b] = cnt.data[b - 1]; cnt.data[b - 1] = tc;
+                    const u32 ts = span.data[b]; span.data[b] = span.data[b - 1]; span.data[b - 1] = ts;
+                }
+            }
+        }
+        vec_free(&cnt);
+        vec_free(&span);
+    }
+}
+
+// True when block `b` is reached by normal (non-EH) control flow (including the function entry).
+static bool vm_block_has_normal_pred(const OutState* O, u32 b) {
+    const PirFunc* f = O->f;
+    if (b == f->entry) return true;
+    const PirBlock& HB = f->blocks.data[b];
+    for (u32 p = 0; p < HB.npred; ++p) {
+        const u32 pb = f->preds.data[HB.pred + p];
+        if (f->blocks.data[pb].rpo == NONE) continue;
+        const PirBlock& P = f->blocks.data[pb];
+        for (u32 s = 0; s + P.neh < P.nsucc; ++s)
+            if (f->succs.data[P.succ + s] == b && succ_live(O, pb, s)) return true;
+    }
+    return false;
+}
+
+// A non-CIL catch handler whose block is also ordinary normal-flow code (d8 empty catch, Wasm try_table catch label):
+// must NOT be stolen into CS_HANDLER or marked as a handler group in order.cpp.
+static bool vm_handler_is_shared(const OutState* O, const VmHandler& h) {
+    return h.filter == NONE && h.kind == VEH_CATCH && O->f->vm && O->f->vm->isa != ISA_CIL &&
+           h.block != NONE && vm_block_has_normal_pred(O, h.block);
 }
 
 // Block b belongs to a handler of try r: dominated by the handler's (or filter's) entry block.
@@ -6220,6 +7998,7 @@ static bool in_vm_handler(const OutState* O, const TryReg& t, u32 b) {
     if (t.kind != TRY_VM) return false;
     for (u32 k = 0; k < t.vm_count; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
+        if (vm_handler_is_shared(O, h)) continue;
         if (h.block != NONE && pir_dominates(O->f, h.block, b)) return true;
         if (h.filter != NONE && pir_dominates(O->f, h.filter, b)) return true;
     }
@@ -6265,6 +8044,593 @@ static u32 vm_filter_cond(OutState* O, u32 fb) {
     return cond;
 }
 
+// Multi-block exception filter reconstruction (A.3.5): analyzes a pure acyclic filter region [fstart, fend) ending in
+// `__endfilter(val)` into a short-circuit `&&` / `||` / `?:` expression tree, optionally collapsing Roslyn's leading
+// `isinst T; dup; brfalse; stloc e` into `catch (T e) when (cond)`.
+namespace {
+enum VmFNodeKind : u8 {
+    VMF_FALSE = 0,
+    VMF_TRUE,
+    VMF_VAL,
+    VMF_NOT,
+    VMF_AND,
+    VMF_OR,
+    VMF_COND,
+};
+
+struct VmFNode {
+    VmFNodeKind kind;
+    u8 neg;
+    u16 a, b, c;
+    u32 val;
+};
+
+enum : u32 { VMF_MAX_BLKS = 32, VMF_MAX_NODES = 64, VMF_MAX_INL = 64 };
+
+struct VmFilterPlan {
+    bool ok;
+    bool need_ex;
+    u32 bound_var;
+    char catch_type[128];
+    VmFNode nodes[VMF_MAX_NODES];
+    u16 nnodes;
+    u16 root;
+    u32 temp_inl[VMF_MAX_INL];
+    u32 n_temp_inl;
+};
+} // namespace
+
+static u16 vmf_add(VmFilterPlan* P, VmFNode n) {
+    if (P->nnodes >= VMF_MAX_NODES) return 0xFFFF;
+    const u16 id = P->nnodes++;
+    P->nodes[id] = n;
+    return id;
+}
+
+static bool vmf_eq(const VmFilterPlan* P, u16 a, u16 b, u32 depth = 0) {
+    if (a == b) return true;
+    if (a >= P->nnodes || b >= P->nnodes || depth > 16) return false;
+    const VmFNode& x = P->nodes[a];
+    const VmFNode& y = P->nodes[b];
+    if (x.kind != y.kind || x.neg != y.neg || x.val != y.val) return false;
+    switch (x.kind) {
+        case VMF_FALSE: case VMF_TRUE: case VMF_VAL: return true;
+        case VMF_NOT: return vmf_eq(P, x.a, y.a, depth + 1);
+        case VMF_AND: case VMF_OR: return vmf_eq(P, x.a, y.a, depth + 1) && vmf_eq(P, x.b, y.b, depth + 1);
+        case VMF_COND: return vmf_eq(P, x.a, y.a, depth + 1) && vmf_eq(P, x.b, y.b, depth + 1) && vmf_eq(P, x.c, y.c, depth + 1);
+    }
+    return false;
+}
+
+static u16 vmf_not(VmFilterPlan* P, u16 a) {
+    if (a >= P->nnodes) return 0xFFFF;
+    const VmFNode& x = P->nodes[a];
+    if (x.kind == VMF_FALSE) return vmf_add(P, { VMF_TRUE, 0, 0, 0, 0, NONE });
+    if (x.kind == VMF_TRUE) return vmf_add(P, { VMF_FALSE, 0, 0, 0, 0, NONE });
+    if (x.kind == VMF_NOT) return x.a;
+    if (x.kind == VMF_VAL) return vmf_add(P, { VMF_VAL, (u8)!x.neg, 0, 0, 0, x.val });
+    return vmf_add(P, { VMF_NOT, 0, a, 0, 0, NONE });
+}
+
+static u16 vmf_cond(VmFilterPlan* P, u16 c, u16 t, u16 e) {
+    if (c >= P->nnodes || t >= P->nnodes || e >= P->nnodes) return 0xFFFF;
+    const VmFNodeKind ck = P->nodes[c].kind, tk = P->nodes[t].kind, ek = P->nodes[e].kind;
+    if (ck == VMF_TRUE) return t;
+    if (ck == VMF_FALSE) return e;
+    if (vmf_eq(P, t, e)) return t;
+    if (tk == VMF_TRUE && ek == VMF_FALSE) return c;
+    if (tk == VMF_FALSE && ek == VMF_TRUE) return vmf_not(P, c);
+    if (ek == VMF_FALSE) return vmf_add(P, { VMF_AND, 0, c, t, 0, NONE });
+    if (tk == VMF_TRUE) return vmf_add(P, { VMF_OR, 0, c, e, 0, NONE });
+    if (tk == VMF_FALSE) {
+        const u16 nc = vmf_not(P, c);
+        return nc == 0xFFFF ? 0xFFFF : vmf_add(P, { VMF_AND, 0, nc, e, 0, NONE });
+    }
+    if (ek == VMF_TRUE) {
+        const u16 nc = vmf_not(P, c);
+        return nc == 0xFFFF ? 0xFFFF : vmf_add(P, { VMF_OR, 0, nc, t, 0, NONE });
+    }
+    // Factor common arms from short-circuit diamonds: `A ? X : (B && X)` -> `(A || B) && X`, `A ? (B || X) : X` -> `(A && B) || X`
+    if (ek == VMF_AND && vmf_eq(P, t, P->nodes[e].b)) {
+        const u16 lhs = vmf_add(P, { VMF_OR, 0, c, P->nodes[e].a, 0, NONE });
+        return lhs == 0xFFFF ? 0xFFFF : vmf_add(P, { VMF_AND, 0, lhs, t, 0, NONE });
+    }
+    if (tk == VMF_OR && vmf_eq(P, e, P->nodes[t].b)) {
+        const u16 lhs = vmf_add(P, { VMF_AND, 0, c, P->nodes[t].a, 0, NONE });
+        return lhs == 0xFFFF ? 0xFFFF : vmf_add(P, { VMF_OR, 0, lhs, e, 0, NONE });
+    }
+    return vmf_add(P, { VMF_COND, 0, c, t, e, NONE });
+}
+
+static bool vm_filter_analyze(OutState* O, const VmHandler& h, u32 fstart, u32 fend, u32 h_var, bool h_ex_inl, VmFilterPlan* plan) {
+    *plan = {};
+    plan->bound_var = NONE;
+    plan->root = 0xFFFF;
+    if (fend <= fstart || fend - fstart > VMF_MAX_BLKS) return false;
+    PirFunc* f = O->f;
+    const u32 nf = fend - fstart;
+    auto pos_in_f = [&](u32 b) -> u32 {
+        const u32 p = b < O->pos_of.count ? O->pos_of.data[b] : NONE;
+        return p != NONE && p >= fstart && p < fend ? p - fstart : NONE;
+    };
+    auto is_intrin_named = [&](const PirOp& op, const char* nm) -> bool {
+        return op.kind == P_INTRIN && op.aux2 < f->names.count && !strcmp(f->names.data[op.aux2], nm);
+    };
+
+    u32 ef_op[VMF_MAX_BLKS], ef_val[VMF_MAX_BLKS], term_op[VMF_MAX_BLKS];
+    u32 succ0[VMF_MAX_BLKS], succ1[VMF_MAX_BLKS];
+    u8 nsucc[VMF_MAX_BLKS];
+    u32 any_ef = 0;
+    for (u32 idx = 0; idx < nf; ++idx) {
+        ef_op[idx] = ef_val[idx] = term_op[idx] = succ0[idx] = succ1[idx] = NONE;
+        nsucc[idx] = 0;
+        const u32 b = O->order.data[fstart + idx];
+        const PirBlock& B = f->blocks.data[b];
+        if (idx > 0) {
+            for (u32 p = 0; p < B.npred; ++p) {
+                const u32 pb = f->preds.data[B.pred + p];
+                if (O->pos_of.data[pb] == NONE || !edge_live(O, pb, b)) continue;
+                if (pos_in_f(pb) == NONE) return false;
+            }
+        }
+        const int cb = const_branch(O, b);
+        for (u32 k = 0; k + B.neh < B.nsucc; ++k) {
+            if (cb >= 0 && (int)k != cb) continue;
+            if (!succ_live(O, b, k)) continue;
+            const u32 s = f->succs.data[B.succ + k];
+            const u32 si = pos_in_f(s);
+            if (si == NONE || si <= idx) return false;          // must stay inside F and be acyclic (strict forward DAG)
+            if (nsucc[idx] == 0) succ0[idx] = si;
+            else if (nsucc[idx] == 1) succ1[idx] = si;
+            else return false;
+            ++nsucc[idx];
+        }
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(O, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            if (is_intrin_named(op, "__endfilter")) {
+                if (ef_op[idx] != NONE || op.nsrc < 1) return false;
+                ef_op[idx] = oi;
+                ef_val[idx] = op.src[0];
+                ++any_ef;
+                continue;
+            }
+            if (is_intrin_named(op, "__exception")) continue;
+            switch (op.kind) {
+                case P_NOP: case P_PHI: case P_BRANCH: break;
+                case P_CBRANCH:
+                    if (nsucc[idx] == 2) term_op[idx] = oi;
+                    break;
+                case P_STORE: case P_FSTORE: case P_ASTORE: case P_THROW: case P_MONITOR:
+                case P_SWITCH: case P_JMPIND: case P_RET:
+                    return false;
+                case P_CALL: case P_MCALL: case P_NEW: case P_INTRIN:
+                    if (op.dst == NONE || !f->vals.data[op.dst].uses) return false;
+                    break;
+                default: break;
+            }
+        }
+        if (ef_op[idx] != NONE) {
+            if (nsucc[idx] != 0) return false;
+        } else {
+            if (nsucc[idx] == 0 || (nsucc[idx] == 2 && term_op[idx] == NONE)) return false;
+        }
+    }
+    if (!any_ef) return false;
+
+    auto strip_copy_in_f = [&](u32 v) -> u32 {
+        for (u32 hop = 0; hop < 8 && is_ssa(O, v); ++hop) {
+            const PirOp* d = pir_def(f, v);
+            if (!d || d->kind != P_COPY || pos_in_f(d->block) == NONE || d->nsrc < 1) break;
+            v = d->src[0];
+        }
+        return v;
+    };
+
+    // Detect entry `__exception()` and optional Roslyn `isinst T; dup; brfalse; stloc e`
+    const u32 fb = O->order.data[fstart];
+    u32 v_exc = NONE, exc_var = NONE;
+    {
+        const PirBlock& FB = f->blocks.data[fb];
+        for (u32 k = 0; k < FB.count; ++k) {
+            const u32 oi = f->order.data[FB.first + k];
+            if (!live_op(O, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            if (is_intrin_named(op, "__exception") && op.dst != NONE) {
+                v_exc = op.dst;
+                if (!O->inl.data[v_exc]) exc_var = var_of(O, v_exc);
+                break;
+            }
+        }
+        if (v_exc != NONE && exc_var == NONE) {
+            for (u32 k = 0; k < FB.count; ++k) {
+                const u32 oi = f->order.data[FB.first + k];
+                if (!live_op(O, oi)) continue;
+                const PirOp& op = f->ops.data[oi];
+                if (op.kind == P_COPY && op.dst != NONE && !O->inl.data[op.dst] && strip_copy_in_f(op.src[0]) == v_exc) {
+                    exc_var = var_of(O, op.dst);
+                    if (exc_var != NONE) break;
+                }
+            }
+        }
+    }
+
+    bool has_isinst = false;
+    u32 isinst_val = NONE, isinst_var = NONE, isinst_nonnull = NONE, isinst_null = NONE;
+    char isinst_type[128] = {};
+    if (!h.type[0] && v_exc != NONE && nsucc[0] == 2 && term_op[0] != NONE && f->vm && f->vm->insn_name) {
+        const u32 cond = f->ops.data[term_op[0]].src[0];
+        u32 tested = cond, nn_idx = succ0[0], nu_idx = succ1[0];
+        if (is_ssa(O, cond)) {
+            const PirOp* cd = pir_def(f, cond);
+            if (cd && (cd->kind == P_EQ || cd->kind == P_NE) && cd->nsrc >= 2) {
+                const u32 a = cd->src[0], b = cd->src[1];
+                if (pir_is_int(f, b) && f->vals.data[b].c == 0) {
+                    tested = a;
+                    if (cd->kind == P_EQ) { nn_idx = succ1[0]; nu_idx = succ0[0]; }
+                } else if (pir_is_int(f, a) && f->vals.data[a].c == 0) {
+                    tested = b;
+                    if (cd->kind == P_EQ) { nn_idx = succ1[0]; nu_idx = succ0[0]; }
+                }
+            }
+        }
+        const u32 base = strip_copy_in_f(tested);
+        const PirOp* id = is_ssa(O, base) ? pir_def(f, base) : nullptr;
+        if (id && id->kind == P_INSTOF && id->aux == 0 && id->block == fb && id->nsrc >= 2 &&
+            strip_copy_in_f(pir_srcs(f, id)[1]) == v_exc &&
+            f->vm->insn_name(f, id->addr, VIN_TYPE, isinst_type, sizeof(isinst_type)) && isinst_type[0]) {
+            u32 bv = !O->inl.data[base] ? var_of(O, base) : NONE;
+            if (bv == NONE && !O->inl.data[tested]) bv = var_of(O, tested);
+            if (bv == NONE) {
+                const u32 check_blks[2] = { fb, O->order.data[fstart + nn_idx] };
+                for (u32 cb_i = 0; cb_i < 2 && bv == NONE; ++cb_i) {
+                    const PirBlock& CB = f->blocks.data[check_blks[cb_i]];
+                    for (u32 k = 0; k < CB.count; ++k) {
+                        const u32 oi = f->order.data[CB.first + k];
+                        if (!live_op(O, oi)) continue;
+                        const PirOp& op = f->ops.data[oi];
+                        if (op.kind == P_COPY && op.dst != NONE && !O->inl.data[op.dst] && strip_copy_in_f(op.src[0]) == base) {
+                            bv = var_of(O, op.dst);
+                            if (bv != NONE) break;
+                        }
+                    }
+                }
+            }
+            if ((bv == NONE || h_var == NONE || bv == h_var) && !(bv != NONE && h_ex_inl)) {
+                has_isinst = true;
+                isinst_val = base;
+                isinst_var = bv != NONE ? bv : h_var;
+                isinst_nonnull = nn_idx;
+                isinst_null = nu_idx;
+            }
+        }
+    }
+
+    // Symbolic DAG evaluator over [fstart, fend) using predecessor path `pred_of` to resolve P_PHI arms
+    u32 pred_of[VMF_MAX_BLKS];
+    for (u32 idx = 0; idx < nf; ++idx) pred_of[idx] = NONE;
+
+    auto resolve_val = [&](u32 v, const u32* pmap) -> u16 {
+        bool neg = false;
+        for (u32 hop = 0; hop < 16; ++hop) {
+            if (pir_is_int(f, v)) {
+                const bool truth = f->vals.data[v].c != 0;
+                return vmf_add(plan, { (truth != neg) ? VMF_TRUE : VMF_FALSE, 0, 0, 0, 0, NONE });
+            }
+            if (!is_ssa(O, v)) break;
+            const PirOp* d = pir_def(f, v);
+            if (!d || pos_in_f(d->block) == NONE) break;
+            if (d->kind == P_COPY && d->nsrc >= 1) { v = d->src[0]; continue; }
+            if (d->kind == P_PHI) {
+                const u32 pi = pos_in_f(d->block);
+                const u32 inc = pmap[pi];
+                if (inc == NONE) return 0xFFFF;
+                const PirBlock& PB = f->blocks.data[d->block];
+                const u32* ps = pir_srcs(f, d);
+                u32 found = NONE;
+                for (u32 k = 0; k < PB.npred && k < d->nsrc; ++k)
+                    if (f->preds.data[PB.pred + k] == inc) { found = ps[k]; break; }
+                if (found == NONE) return 0xFFFF;
+                v = found;
+                continue;
+            }
+            if ((d->kind == P_ZEXT || d->kind == P_SEXT || d->kind == P_TRUNC) && d->nsrc >= 1 && is_ssa(O, d->src[0])) {
+                const PirOp* inner = pir_def(f, d->src[0]);
+                if (inner && (inner->kind == P_PHI || inner->kind == P_COPY) && pos_in_f(inner->block) != NONE) {
+                    v = d->src[0];
+                    continue;
+                }
+            }
+            if ((d->kind == P_EQ || d->kind == P_NE) && d->nsrc >= 2) {
+                u32 other = NONE;
+                if (pir_is_int(f, d->src[1]) && f->vals.data[d->src[1]].c == 0) other = d->src[0];
+                else if (pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == 0) other = d->src[1];
+                if (other != NONE && is_ssa(O, other)) {
+                    const PirOp* inner = pir_def(f, other);
+                    if (inner && (inner->kind == P_PHI || inner->kind == P_COPY) && pos_in_f(inner->block) != NONE) {
+                        if (d->kind == P_EQ) neg = !neg;
+                        v = other;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        return vmf_add(plan, { VMF_VAL, (u8)neg, 0, 0, 0, v });
+    };
+
+    auto eval_blk = [&](auto& self, u32 idx, u32* pmap, u32 depth) -> u16 {
+        if (depth > VMF_MAX_BLKS || idx >= nf) return 0xFFFF;
+        if (ef_op[idx] != NONE) return resolve_val(ef_val[idx], pmap);
+        const u32 b = O->order.data[fstart + idx];
+        if (nsucc[idx] == 1) {
+            pmap[succ0[idx]] = b;
+            return self(self, succ0[idx], pmap, depth + 1);
+        }
+        const u16 cn = resolve_val(f->ops.data[term_op[idx]].src[0], pmap);
+        if (cn == 0xFFFF) return 0xFFFF;
+        if (plan->nodes[cn].kind == VMF_TRUE) {
+            pmap[succ0[idx]] = b;
+            return self(self, succ0[idx], pmap, depth + 1);
+        }
+        if (plan->nodes[cn].kind == VMF_FALSE) {
+            pmap[succ1[idx]] = b;
+            return self(self, succ1[idx], pmap, depth + 1);
+        }
+        pmap[succ0[idx]] = b;
+        const u16 tn = self(self, succ0[idx], pmap, depth + 1);
+        if (tn == 0xFFFF) return 0xFFFF;
+        pmap[succ1[idx]] = b;
+        const u16 en = self(self, succ1[idx], pmap, depth + 1);
+        if (en == 0xFFFF) return 0xFFFF;
+        return vmf_cond(plan, cn, tn, en);
+    };
+
+    bool used_isinst = false;
+    u16 root = 0xFFFF;
+    if (has_isinst) {
+        pred_of[isinst_null] = fb;
+        const u16 nn = eval_blk(eval_blk, isinst_null, pred_of, 1);
+        if (nn != 0xFFFF && plan->nodes[nn].kind == VMF_FALSE) {
+            plan->nnodes = 0;
+            for (u32 idx = 0; idx < nf; ++idx) pred_of[idx] = NONE;
+            pred_of[isinst_nonnull] = fb;
+            root = eval_blk(eval_blk, isinst_nonnull, pred_of, 1);
+            if (root != 0xFFFF) {
+                used_isinst = true;
+                snprintf(plan->catch_type, sizeof(plan->catch_type), "%s", isinst_type);
+                plan->bound_var = isinst_var;
+            }
+        }
+    }
+    if (!used_isinst) {
+        plan->nnodes = 0;
+        for (u32 idx = 0; idx < nf; ++idx) pred_of[idx] = NONE;
+        root = eval_blk(eval_blk, 0, pred_of, 0);
+        if (root == 0xFFFF) return false;
+        plan->bound_var = (exc_var != NONE && (h_var == NONE || h_var == exc_var) && !h_ex_inl) ? exc_var : h_var;
+    }
+    plan->root = root;
+
+    // Stateful escape check: reject if any variable other than `bound_var` written inside F is read outside F,
+    // or if `bound_var` is overwritten by anything other than `__exception` / `isinst` / copies thereof.
+    u32 wvars[32];
+    u32 nwvars = 0;
+    auto add_wvar = [&](u32 w) -> bool {
+        if (w == NONE) return true;
+        for (u32 k = 0; k < nwvars; ++k) if (wvars[k] == w) return true;
+        if (nwvars >= 32) return false;
+        wvars[nwvars++] = w;
+        return true;
+    };
+    for (u32 idx = 0; idx < nf; ++idx) {
+        const u32 b = O->order.data[fstart + idx];
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(O, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            if (op.dst == NONE || is_mem(O, op.dst)) continue;
+            const u32 w = !O->inl.data[op.dst] ? var_of(O, op.dst) : NONE;
+            if (w == NONE) continue;
+            if (w == plan->bound_var) {
+                const bool ok_bind = is_intrin_named(op, "__exception") ||
+                                     (used_isinst && op.dst == isinst_val) ||
+                                     (op.kind == P_COPY && op.nsrc >= 1 &&
+                                      (strip_copy_in_f(op.src[0]) == v_exc || (used_isinst && strip_copy_in_f(op.src[0]) == isinst_val)));
+                if (!ok_bind) return false;
+            } else if (!add_wvar(w)) {
+                return false;
+            }
+        }
+        for (u32 c = O->copy_first.data[b]; c < O->copies.count && O->copies.data[c].pred == b; ++c) {
+            const u32 dr = O->copies.data[c].dst_root;
+            const u32 w = dr < O->rootvar.count ? O->rootvar.data[dr] : NONE;
+            if (w == plan->bound_var && w != NONE) return false;
+            if (!add_wvar(w)) return false;
+        }
+    }
+    for (u32 p = 0; p < O->order.count; ++p) {
+        if (p >= fstart && p < fend) continue;
+        const u32 b = O->order.data[p];
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 k = 0; k < B.count; ++k) {
+            const u32 oi = f->order.data[B.first + k];
+            if (!live_op(O, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            const u32* s = pir_srcs(f, &op);
+            for (u32 m = 0; m < op.nsrc; ++m) {
+                const u32 sv = s[m];
+                if (sv == NONE || is_mem(O, sv) || !is_ssa(O, sv)) continue;
+                const PirOp* sd = pir_def(f, sv);
+                if (sd && pos_in_f(sd->block) != NONE && (plan->bound_var == NONE || var_of(O, sv) != plan->bound_var))
+                    return false;
+                if (nwvars) {
+                    const u32 w = var_of(O, sv);
+                    for (u32 q = 0; q < nwvars; ++q) if (wvars[q] == w) return false;
+                }
+            }
+        }
+        if (nwvars) {
+            for (u32 c = O->copy_first.data[b]; c < O->copies.count && O->copies.data[c].pred == b; ++c) {
+                const u32 w = var_of(O, O->copies.data[c].src);
+                for (u32 q = 0; q < nwvars; ++q) if (wvars[q] == w) return false;
+            }
+        }
+    }
+
+    // Validate all VMF_VAL operands reachable from `root`, collect temp SSA values to temporarily inline while emitting,
+    // and ensure no call/intrinsic inside F would be evaluated more than once.
+    u32 call_ops[VMF_MAX_INL];
+    u32 n_calls = 0;
+    auto check_val = [&](auto& self, u32 v, u32 depth) -> bool {
+        if (depth > 32) return false;
+        if (v == NONE || is_mem(O, v) || pir_is_const(f, v) || !is_ssa(O, v)) return true;
+        if (plan->bound_var != NONE && !O->inl.data[v] && var_of(O, v) == plan->bound_var) return true;
+        const PirOp* d = pir_def(f, v);
+        if (!d || pos_in_f(d->block) == NONE) return true;
+        if (d->kind == P_PHI || d->kind == P_UNDEF) return false;
+        if (is_intrin_named(*d, "__exception")) {
+            if (plan->bound_var != NONE) return false;
+            plan->need_ex = true;
+            if (!O->inl.data[v]) {
+                bool dup = false;
+                for (u32 k = 0; k < plan->n_temp_inl; ++k) if (plan->temp_inl[k] == v) { dup = true; break; }
+                if (!dup) {
+                    if (plan->n_temp_inl >= VMF_MAX_INL) return false;
+                    plan->temp_inl[plan->n_temp_inl++] = v;
+                }
+            }
+            return true;
+        }
+        if (d->kind == P_CALL || d->kind == P_MCALL || d->kind == P_NEW || d->kind == P_INTRIN) {
+            const u32 oi = (u32)(d - f->ops.data);
+            for (u32 k = 0; k < n_calls; ++k) if (call_ops[k] == oi) return false;   // never duplicate a call
+            if (n_calls >= VMF_MAX_INL) return false;
+            call_ops[n_calls++] = oi;
+        }
+        if (!O->inl.data[v]) {
+            bool dup = false;
+            for (u32 k = 0; k < plan->n_temp_inl; ++k) if (plan->temp_inl[k] == v) { dup = true; break; }
+            if (!dup) {
+                if (plan->n_temp_inl >= VMF_MAX_INL) return false;
+                plan->temp_inl[plan->n_temp_inl++] = v;
+            }
+        }
+        const u32* s = pir_srcs(f, d);
+        for (u32 m = 0; m < d->nsrc; ++m)
+            if (!self(self, s[m], depth + 1)) return false;
+        return true;
+    };
+    auto check_node = [&](auto& self, u16 id, u32 depth) -> bool {
+        if (id >= plan->nnodes || depth > 32) return false;
+        const VmFNode& n = plan->nodes[id];
+        switch (n.kind) {
+            case VMF_FALSE: case VMF_TRUE: return true;
+            case VMF_VAL: return check_val(check_val, n.val, 0);
+            case VMF_NOT: return self(self, n.a, depth + 1);
+            case VMF_AND: case VMF_OR: return self(self, n.a, depth + 1) && self(self, n.b, depth + 1);
+            case VMF_COND: return self(self, n.a, depth + 1) && self(self, n.b, depth + 1) && self(self, n.c, depth + 1);
+        }
+        return false;
+    };
+    if (!check_node(check_node, plan->root, 0)) return false;
+    if (plan->need_ex && (plan->bound_var != NONE || h_var != NONE)) return false;
+    plan->ok = true;
+    return true;
+}
+
+static void vm_filter_emit(OutState* O, const VmFilterPlan* plan) {
+    PirFunc* f = O->f;
+    u8 saved_inl[VMF_MAX_INL];
+    for (u32 k = 0; k < plan->n_temp_inl; ++k) {
+        const u32 v = plan->temp_inl[k];
+        saved_inl[k] = O->inl.data[v];
+        O->inl.data[v] = 1;
+    }
+    auto emit_val = [&](u32 v, bool neg, int ctx) {
+        PirOp* d = v < O->nvals && O->inl.data[v] ? pir_def(f, v) : nullptr;
+        if (neg && d && ((d->kind >= P_EQ && d->kind <= P_SGE) || d->kind == P_FEQ || d->kind == P_FNE)) {
+            static const u16 inv[] = { P_NE, P_EQ, P_UGE, P_UGT, P_ULE, P_ULT, P_SGE, P_SGT, P_SLE, P_SLT };
+            const u16 k = d->kind;
+            d->kind = k == P_FEQ ? P_FNE : k == P_FNE ? P_FEQ : inv[k - P_EQ];
+            ex(O, v, ctx);
+            d->kind = k;
+            return;
+        }
+        if (neg && d && d->kind == P_LNOT) {
+            const u32 x = d->src[0];
+            const PirOp* dx = is_ssa(O, x) && O->inl.data[x] ? pir_def(f, x) : nullptr;
+            const bool truth = dx && (pir_is_compare(dx->kind) || dx->kind == P_LNOT || dx->kind == P_LAND || dx->kind == P_LOR);
+            if (truth) { ex(O, x, ctx); return; }
+            const bool p = PR_EQ > ctx;
+            open(O, p);
+            ex(O, x, PR_EQ);
+            sp(O); tok(O, DTK_PUNCT, "!="); sp(O);
+            tok(O, DTK_NUMBER, "0");
+            close(O, p);
+            return;
+        }
+        if (neg) {
+            const bool p = PR_UNARY > ctx;
+            open(O, p);
+            tok(O, DTK_PUNCT, "!");
+            ex(O, v, PR_UNARY);
+            close(O, p);
+            return;
+        }
+        ex(O, v, ctx);
+    };
+    auto emit_node = [&](auto& self, u16 id, int ctx) -> void {
+        const VmFNode& n = plan->nodes[id];
+        switch (n.kind) {
+            case VMF_FALSE: tok(O, DTK_KEYWORD, "false"); break;
+            case VMF_TRUE: tok(O, DTK_KEYWORD, "true"); break;
+            case VMF_VAL: emit_val(n.val, n.neg != 0, ctx); break;
+            case VMF_NOT: {
+                const bool p = PR_UNARY > ctx;
+                open(O, p);
+                tok(O, DTK_PUNCT, "!");
+                self(self, n.a, PR_UNARY);
+                close(O, p);
+                break;
+            }
+            case VMF_AND: {
+                const bool p = PR_LAND > ctx;
+                open(O, p);
+                self(self, n.a, PR_LAND);
+                sp(O); tok(O, DTK_PUNCT, "&&"); sp(O);
+                self(self, n.b, PR_LAND);
+                close(O, p);
+                break;
+            }
+            case VMF_OR: {
+                const bool p = PR_LOR > ctx;
+                open(O, p);
+                self(self, n.a, PR_LOR);
+                sp(O); tok(O, DTK_PUNCT, "||"); sp(O);
+                self(self, n.b, PR_LOR);
+                close(O, p);
+                break;
+            }
+            case VMF_COND: {
+                const bool p = PR_COND > ctx;
+                open(O, p);
+                self(self, n.a, PR_COND - 1);
+                sp(O); tok(O, DTK_PUNCT, "?"); sp(O);
+                self(self, n.b, PR_COND - 1);
+                sp(O); tok(O, DTK_PUNCT, ":"); sp(O);
+                self(self, n.c, PR_COND);
+                close(O, p);
+                break;
+            }
+        }
+    };
+    emit_node(emit_node, plan->root, PR_ASSIGN);
+    for (u32 k = 0; k < plan->n_temp_inl; ++k) O->inl.data[plan->temp_inl[k]] = saved_inl[k];
+}
+
 // Run of order positions [p, end) that a handler entered at block hb covers (contiguous, dominated by hb).
 static u32 vm_handler_end(OutState* O, u32 p, u32 hi, u32 hb) {
     u32 e = p;
@@ -6294,6 +8660,8 @@ static bool vm_gather_handler(OutState* O, u32 at, u32 hi, u32 entry) {
 
 static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 follow, u32 depth) {
     const TryReg t = O->tries.data[r];
+    const bool again = t.done != 0;
+    const u8 isa = O->f->vm ? O->f->vm->isa : ISA_COUNT;
     // the handlers follow the guarded blocks in this order (gathered there when laid out apart), each one contiguous
     u32 at = best_end + 1;
     u32 hstart[16], hend[16];
@@ -6301,19 +8669,18 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
     for (u32 k = 0; k < nh; ++k) {
         const VmHandler& h = O->vmh.data[t.vm_first + k];
         const u32 entry = h.filter != NONE ? h.filter : h.block;
-        // a handler that is also ordinary code (d8: an empty catch shares the block after the try): `catch { goto }`
-        if (h.filter == NONE && h.kind == VEH_CATCH && O->f->vm->isa != ISA_CIL) {
-            const PirFunc* f = O->f;
-            const PirBlock& HB = f->blocks.data[entry];
-            bool normal = false;
-            for (u32 p = 0; p < HB.npred && !normal; ++p) {
-                const u32 pb = f->preds.data[HB.pred + p];
-                const PirBlock& P = f->blocks.data[pb];
-                for (u32 s = 0; s + P.neh < P.nsucc && !normal; ++s) normal = f->succs.data[P.succ + s] == entry && succ_live(O, pb, s);
+        // Handler already emitted inline by an earlier contiguous run of a split Dalvik/JVM try: jump to its label
+        if (h.hstart != NONE) { hstart[k] = hend[k] = NONE; continue; }
+        // A handler that is also ordinary normal-flow code (d8 empty catch, Wasm try_table catch label): `catch { goto }`
+        if (vm_handler_is_shared(O, h)) { hstart[k] = hend[k] = NONE; continue; }
+        if (entry == NONE || at >= hi || (O->order.data[at] != entry && !vm_gather_handler(O, at, hi, entry))) {
+            // For Wasm / Dalvik / JVM (or split re-emissions), emit `catch { goto loc_H; }` instead of dropping the try
+            if (isa == ISA_WASM || isa == ISA_DALVIK || isa == ISA_JVM || again) {
+                hstart[k] = hend[k] = NONE;
+                continue;
             }
-            if (normal) { hstart[k] = hend[k] = NONE; continue; }
+            return NONE;
         }
-        if (at >= hi || (O->order.data[at] != entry && !vm_gather_handler(O, at, hi, entry))) return NONE;
         if (h.filter != NONE && h.block != NONE) vm_gather_handler(O, vm_handler_end(O, at, hi, entry), hi, h.block);
         hstart[k] = at;
         at = vm_handler_end(O, at, hi, entry);
@@ -6331,25 +8698,65 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
     emit_range(O, i, best_end + 1, exit, false, depth + 1);
     ct_pop(T);
     for (u32 k = 0; k < nh; ++k) {
-        const VmHandler& h = O->vmh.data[t.vm_first + k];
+        VmHandler& hm = O->vmh.data[t.vm_first + k];
+        const VmHandler h = hm;
+        if (hstart[k] != NONE) {
+            hm.hstart = hstart[k];
+            hm.hend = hend[k];
+        }
         bool ex_inl = false;                                     // the exception used inline: printed as `ex`
-        u32 var = h.kind == VEH_CATCH || h.kind == VEH_FILTER ? vm_catch_var(O, h.block, &ex_inl) : NONE;
-        // a filter that is one block computing one condition: `catch when (cond)`, the exception variable from it
+        u32 var = NONE;
+        if (hm.saved) {
+            var = hm.var;
+            ex_inl = hm.var_inl != 0;
+        } else {
+            var = (h.kind == VEH_CATCH || h.kind == VEH_FILTER) && h.block != NONE ? vm_catch_var(O, h.block, &ex_inl) : NONE;
+            hm.var = var;
+            hm.var_inl = ex_inl ? 1 : 0;
+            hm.saved = 1;
+        }
+        // Filter handling: 1-block fast path (`vm_filter_cond`) or multi-block DAG reconstruction (`vm_filter_analyze`)
         u32 fcond = NONE;
-        if (h.kind == VEH_FILTER && h.filter != NONE && hstart[k] + 1 < hend[k] && O->order.data[hstart[k] + 1] == h.block)
-            fcond = vm_filter_cond(O, h.filter);
-        if (fcond != NONE && var == NONE) var = vm_catch_var(O, h.filter);
+        u32 body_start = hstart[k];
+        VmFilterPlan fplan = {};
+        if (h.kind == VEH_FILTER && h.filter != NONE && hstart[k] != NONE && h.block != NONE) {
+            const u32 fend = O->pos_of.data[h.block];
+            if (fend == hstart[k] + 1 && fend < hend[k]) {
+                fcond = vm_filter_cond(O, h.filter);
+                if (fcond != NONE) {
+                    if (var == NONE) var = vm_catch_var(O, h.filter);
+                    body_start = fend;
+                }
+            }
+            if (fcond == NONE && fend > hstart[k] && fend < hend[k] && vm_handler_end(O, fend, hend[k], h.block) == hend[k]) {
+                if (vm_filter_analyze(O, h, hstart[k], fend, var, ex_inl, &fplan)) {
+                    if (var == NONE && fplan.bound_var != NONE) var = fplan.bound_var;
+                    if (var == NONE && fplan.need_ex) ex_inl = true;
+                    body_start = fend;
+                }
+            }
+        }
         if (var != NONE) O->vars.data[var].predecl = 1;         // declared by the catch clause
         const u32 hn = nbegin(O, CS_HANDLER);
         run_of(O, hn, 0, [&] {
+            if (isa == ISA_WASM) {
+                tok(O, DTK_KEYWORD, "catch");
+                sp(O);
+                tok(O, DTK_PUNCT, "(");
+                if (h.type[0]) tok(O, DTK_TYPE, h.type);
+                else tok(O, DTK_PUNCT, "...");
+                tok(O, DTK_PUNCT, ")");
+                return;
+            }
             if (h.kind == VEH_FINALLY) { tok(O, DTK_KEYWORD, "finally"); return; }
             if (h.kind == VEH_FAULT) { tok(O, DTK_KEYWORD, "fault"); return; }
             tok(O, DTK_KEYWORD, "catch");
-            const bool any = !h.type[0] || !strcmp(h.type, "Object") || !strcmp(h.type, "Throwable");
+            const char* ctype = fplan.ok && fplan.catch_type[0] ? fplan.catch_type : h.type;
+            const bool any = !ctype[0] || !strcmp(ctype, "Object") || !strcmp(ctype, "Throwable");
             if (!any || var != NONE || ex_inl) {
                 sp(O);
                 tok(O, DTK_PUNCT, "(");
-                tok(O, DTK_TYPE, h.type[0] ? h.type : O->f->vm->isa == ISA_CIL ? "object" : "Throwable");
+                tok(O, DTK_TYPE, ctype[0] ? ctype : isa == ISA_CIL ? "object" : "Throwable");
                 if (var != NONE) { sp(O); var_tok(O, var); }
                 else if (ex_inl) { sp(O); tok(O, DTK_VAR, "ex"); }
                 tok(O, DTK_PUNCT, ")");
@@ -6360,16 +8767,17 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
                 sp(O);
                 tok(O, DTK_PUNCT, "(");
                 if (fcond != NONE) ex(O, fcond, PR_ASSIGN);
+                else if (fplan.ok) vm_filter_emit(O, &fplan);
                 else tok(O, DTK_COMMENT, "/* filter below */");
                 tok(O, DTK_PUNCT, ")");
             }
         });
         nend(O, hn);
         ct_push(T, hn);
-        if (hstart[k] == NONE) {                                 // shared with ordinary code: jump there
-            if (h.block != exit) gotoblk(O, h.block);
+        if (hstart[k] == NONE) {                                 // shared / split handler: jump there
+            if (h.block != NONE && h.block != exit) gotoblk(O, h.block);
         } else {
-            emit_range(O, fcond != NONE ? hstart[k] + 1 : hstart[k], hend[k], exit, false, depth + 1);
+            emit_range(O, body_start, hend[k], exit, false, depth + 1);
         }
         ct_pop(T);
     }
@@ -6384,38 +8792,90 @@ static u32 emit_vm_try(OutState* O, u32 r, u32 i, u32 best_end, u32 hi, u32 foll
 static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow, u32 depth) {
     if (O->il) return NONE;
     const Analysis* a = O->f->an;
-    // single-entry runs first, then the outermost (largest) region so nested ones open inside it
+    u64 vm_tried = 0;
     u32 best = NONE, best_end = 0;
-    bool best_single = false;
-    for (u32 r = 0; r < O->tries.count; ++r) {
-        TryReg& t = O->tries.data[r];
-        if (t.open || !in_try(O, t, O->order.data[i])) continue;
-        bool earlier = false;                       // the region began before this block (it could not open there)
-        for (u32 k = lo; k < i && !earlier; ++k) earlier = in_try(O, t, O->order.data[k]);
-        u32 j = i;
-        while (j + 1 < hi && in_try(O, t, O->order.data[j + 1])) ++j;
-        const bool single = !earlier && !t.done && region_ok(O, i, j + 1, NONE, ANY_EXIT, true);
-        // a loop headed here that runs past the region comes first (the try then sits inside its body)
-        bool loop_past = false;
-        for (u32 k = j + 1; k < hi && !loop_past; ++k) loop_past = edge_live(O, O->order.data[k], O->order.data[i]);
-        if (loop_past) continue;
-        if (best == NONE || single > best_single || (single == best_single && j > best_end)) {
-            best = r;
-            best_end = j;
-            best_single = single;
+    for (;;) {
+        // single-entry runs first for native tries; outermost (largest contiguous span) first for TRY_VM so an outer
+        // Dalvik/JVM try wraps an inner try starting at the same block even when non-single-entry
+        best = NONE;
+        best_end = 0;
+        bool best_single = false;
+        for (u32 r = 0; r < O->tries.count; ++r) {
+            if (r < 64 && (vm_tried & (1ull << r))) continue;
+            TryReg& t = O->tries.data[r];
+            if (t.open || !in_try(O, t, O->order.data[i])) continue;
+            bool earlier = false;                   // the region began before this block (it could not open there)
+            for (u32 k = lo; k < i && !earlier; ++k) earlier = in_try(O, t, O->order.data[k]);
+            u32 j = i;
+            while (j + 1 < hi && in_try(O, t, O->order.data[j + 1])) ++j;
+            const bool single = !earlier && !t.done && region_ok(O, i, j + 1, NONE, ANY_EXIT, true);
+            // a loop headed here that runs past the region comes first (the try then sits inside its body)
+            bool loop_past = false;
+            for (u32 k = j + 1; k < hi && !loop_past; ++k) loop_past = edge_live(O, O->order.data[k], O->order.data[i]);
+            if (loop_past) continue;
+            const bool better = best == NONE ||
+                                (t.kind == TRY_VM
+                                     ? (j > best_end || (j == best_end && single > best_single))
+                                     : (single > best_single || (single == best_single && j > best_end)));
+            if (better) {
+                best = r;
+                best_end = j;
+                best_single = single;
+            }
         }
+        if (best == NONE) return NONE;
+        if (O->tries.data[best].kind == TRY_VM) {
+            const u32 res = emit_vm_try(O, best, i, best_end, hi, follow, depth);
+            if (res != NONE) return res;
+            if (best < 64) { vm_tried |= 1ull << best; continue; }
+            return NONE;
+        }
+        break;
     }
-    if (best == NONE) return NONE;
-    if (O->tries.data[best].kind == TRY_VM) return emit_vm_try(O, best, i, best_end, hi, follow, depth);
     O->tries.data[best].open = 1;
     const TryReg t = O->tries.data[best];
     const bool again = t.done != 0;                 // the handler printed with an earlier piece
+    // Gather any intra-function native handler / landing-pad blocks owned by this TryReg right after `best_end`
+    // (mirroring emit_vm_try) so they emit inline inside CS_HANDLER instead of `// handler: loc_...`.
+    u32 at = best_end + 1;
+    u32 hstart[16], hend[16];
+    u32 nh = 0;
+    if (!again) {
+        auto try_gather = [&](Rva h, u32 idx) {
+            hstart[idx] = hend[idx] = NONE;
+            const u32 hb = native_handler_block(O, h);
+            if (hb == NONE || at >= hi) return;
+            // Only steal `hb` if it is not entered from outside the try or handler itself
+            const PirBlock& HB = O->f->blocks.data[hb];
+            for (u32 p = 0; p < HB.npred; ++p) {
+                const u32 pb = O->f->preds.data[HB.pred + p];
+                if (O->pos_of.data[pb] == NONE || !edge_live(O, pb, hb)) continue;
+                if (!pir_dominates(O->f, hb, pb) && !in_try(O, t, pb)) return;
+            }
+            if (O->order.data[at] != hb && !vm_gather_handler(O, at, hi, hb)) return;
+            hstart[idx] = at;
+            at = vm_handler_end(O, at, hi, hb);
+            hend[idx] = at;
+        };
+        if (t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY) {
+            nh = 1;
+            try_gather(t.handler, 0);
+        } else if (t.kind == TRY_ITANIUM) {
+            nh = t.catch_count < 16 ? t.catch_count : 16;
+            for (u32 c = 0; c < nh; ++c) hstart[c] = hend[c] = NONE;
+            if (nh) try_gather(t.handler, 0);       // shared landing pad emitted in the first catch
+        } else {
+            nh = t.catch_count < 16 ? t.catch_count : 16;
+            for (u32 c = 0; c < nh; ++c) try_gather(a->eh.catches[t.first_catch + c].handler, c);
+        }
+    }
+    const u32 exit = at < hi ? O->order.data[at] : follow;
     CTree* T = &O->T;
     const u32 tn = nbegin(O, CS_TRY);
     run_of(O, tn, 0, [&] { tok(O, DTK_KEYWORD, t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY ? "__try" : "try"); });
     nend(O, tn);
     ct_push(T, tn);
-    emit_range(O, i, best_end + 1, best_end + 1 < hi ? O->order.data[best_end + 1] : follow, false, depth + 1);
+    emit_range(O, i, best_end + 1, exit, false, depth + 1);
     ct_pop(T);
     if (t.kind == TRY_EXCEPT || t.kind == TRY_FINALLY) {
         const u32 hn = nbegin(O, CS_HANDLER);
@@ -6437,7 +8897,8 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow, u32 depth) {
         nend(O, hn);
         ct_push(T, hn);
         if (again) handler_again(O);
-        else handler_ref(O, t.handler);
+        else if (nh && hstart[0] != NONE) emit_range(O, hstart[0], hend[0], exit, false, depth + 1);
+        else handler_ref(O, t.handler, t.kind == TRY_FINALLY);
         ct_pop(T);
     } else {
         for (u32 c = 0; c < t.catch_count; ++c) {
@@ -6455,13 +8916,15 @@ static u32 emit_try(OutState* O, u32 lo, u32 i, u32 hi, u32 follow, u32 depth) {
             nend(O, hn);
             ct_push(T, hn);
             if (again) handler_again(O);
-            else handler_ref(O, t.kind == TRY_ITANIUM ? t.handler : ct.handler);
+            else if (c < nh && hstart[c] != NONE) emit_range(O, hstart[c], hend[c], exit, false, depth + 1);
+            else if (t.kind == TRY_ITANIUM && c > 0 && nh && hstart[0] != NONE) handler_again(O);
+            else handler_ref(O, t.kind == TRY_ITANIUM ? t.handler : ct.handler, false);
             ct_pop(T);
         }
     }
     O->tries.data[best].open = 0;
     O->tries.data[best].done = 1;
-    return best_end + 1;
+    return at;
 }
 
 // Regions that could not be printed as blocks keep a comment where they start.
@@ -6741,7 +9204,7 @@ static bool web_used_on_edge(OutState* O, u32 root, u32 b, u32 t) {
 // The phi copies on the edges out of switch block b can't go on the edges (a switch has no place for them): they
 // can go before the switch when every other target either gets the same copy or doesn't use that variable. Emits
 // them when `emit`; false when they can't move (the caller prints the switch as case gotos with their copies).
-static bool switch_copies(OutState* O, u32 b, bool emit) {
+static bool switch_copies(OutState* O, u32 b, bool emit, const u32* skip_dst, const u32* skip_src, u32 nskip) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
     for (u32 i = 0; i < O->copies.count; ++i) {
@@ -6751,6 +9214,10 @@ static bool switch_copies(OutState* O, u32 b, bool emit) {
         for (u32 j = 0; j < i && first; ++j)
             first = !(O->copies.data[j].pred == b && O->copies.data[j].dst_root == c.dst_root);
         if (!first) continue;
+        bool skipped = false;
+        for (u32 k = 0; k < nskip && !skipped; ++k)
+            skipped = c.dst_root == skip_dst[k] && c.src == skip_src[k];
+        if (skipped) continue;
         for (u32 k = 0; k < B.nsucc; ++k) {
             const u32 t = f->succs.data[B.succ + k];
             if (t == c.succ) continue;
@@ -6777,7 +9244,7 @@ static bool switch_copies(OutState* O, u32 b, bool emit) {
 
 // Phi copies for a handler on the exception edges of block b (bytecode: the block's end state is the state where it
 // throws, vl_jvm.cpp pieces): at the end of b, each one that no other successor's value of that variable needs.
-static void eh_copies(OutState* O, u32 b) {
+static void eh_copies(OutState* O, u32 b, u32* done_dst, u32* done_src, u32* ndone) {
     PirFunc* f = O->f;
     const PirBlock& B = f->blocks.data[b];
     if (!B.neh || B.neh > B.nsucc) return;
@@ -6810,7 +9277,14 @@ static void eh_copies(OutState* O, u32 b) {
         }
         if (!safe) continue;
         const u32 dv = O->rootvar.data[c.dst_root];
-        if (dv != NONE) assign(O, dv, c.src);
+        if (dv != NONE) {
+            assign(O, dv, c.src);
+            if (done_dst && done_src && ndone && *ndone < 64) {
+                done_dst[*ndone] = c.dst_root;
+                done_src[*ndone] = c.src;
+                ++(*ndone);
+            }
+        }
     }
 }
 
@@ -6868,9 +9342,12 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     const u32 dflt = rec->has_dflt ? dblk : table_default(cases.data, cases.count);
     if (!switch_copies(O, b, false)) { vec_free(&cases); return NONE; }
     switch_copies(O, b, true);
+    u32 sw_idx = rec->index;
+    i64 case_base = rec->case_base;
+    switch_index_base(O, b, rec, &sw_idx, &case_base);
     CTree* T = &O->T;
     const u32 sw = nbegin(O, CS_SWITCH);
-    run_of(O, sw, 0, [&] { ex(O, rec->index, PR_ASSIGN); });
+    run_of(O, sw, 0, [&] { ex(O, sw_idx, PR_ASSIGN); });
     nend(O, sw);
     ct_push(T, sw);
     for (u32 p = first; p < end;) {
@@ -6891,18 +9368,20 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
         }
         if (head == dflt) {
             last = nbegin(O, CS_CASE);
-            run_of(O, last, 0, [&] { default_tok(O, cases.data, cases.count, dflt); });
+            run_of(O, last, 0, [&] { default_tok(O, cases.data, cases.count, dflt, case_base); });
             nend(O, last);
         }
-        const bool dll_reason = is_dll_reason(O, rec->index);
+        const bool dll_reason = is_dll_reason(O, sw_idx);
         for (u32 c = 0; c < cases.count && head != dflt; ++c) {
             if (cases.data[c] != head) continue;
             last = nbegin(O, CS_CASE);
-            const char* rn = dll_reason ? dll_reason_name(c) : nullptr;
+            const i64 case_val = case_base + (i64)c;
+            const char* rn = (dll_reason && case_val >= 0) ? dll_reason_name((u64)case_val) : nullptr;
             run_of(O, last, 0, [&] {
-                tok(O, DTK_KEYWORD, "case"); sp(O);
+                tok(O, DTK_KEYWORD, "case");
+                sp(O);
                 if (rn) tok(O, DTK_NUMBER, rn);
-                else tokf(O, DTK_NUMBER, NONE, "%u", c);
+                else tokf(O, DTK_NUMBER, NONE, "%lld", (long long)case_val);
                 tok(O, DTK_PUNCT, ":");
             });
             nend(O, last);
@@ -6927,14 +9406,96 @@ static u32 emit_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
 namespace {
 struct CmpTest {
     u16 kind;                       // P_EQ .. P_SGE
-    u32 x;                          // the value compared
+    u32 x;                          // the base value compared (traced through P_ADD/P_SUB/P_COPY; may be a P_PHI)
+    u32 raw_x;                      // the immediate operand of the compare op
     u64 k;                          // the constant
-    bool k_left;                    // `K op x`
+    i64 bias;                       // tested value is `(x - bias) & mask`
+    u32 phi;                        // index in cmp_tree's affine phis, or NONE when directly on root base
+    bool k_left;                    // `K op (x - bias)`
 };
 }  // namespace
 
-// A conditional branch on `x op K` (K an integer constant, x not) with the compare inlined into the branch.
-static bool const_test(OutState* O, u32 b, CmpTest* ct) {
+// True if block `b` has a visible statement writing `var_of(O, v)` (other than defining `v` itself).
+static bool var_clobbered_in_block(OutState* O, u32 b, u32 v) {
+    const u32 vr = var_of(O, v);
+    if (vr == NONE) return false;
+    PirFunc* f = O->f;
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 k = 0; k < B.count; ++k) {
+        const u32 oi = f->order.data[B.first + k];
+        if (!live_op(O, oi) || !stmt_visible(O, oi)) continue;
+        const PirOp& op = f->ops.data[oi];
+        if (op.dst != NONE && op.dst != v && var_of(O, op.dst) == vr) return true;
+    }
+    return false;
+}
+
+// Walk P_COPY / P_ZEXT / P_TRUNC(0) / P_ADD(y, const) / P_SUB(y, const) at width `size` to find `(base, bias)` such
+// that `v == (base - bias) & mask`. Stops before P_PHI, non-affine ops, or root statements that mutate `base`.
+static void trace_affine(OutState* O, u32 v, u32 size, u32 root_blk, u32* base_out, i64* bias_out) {
+    PirFunc* f = O->f;
+    u64 bias = 0;
+    for (u32 steps = 0; steps < 32 && is_ssa(O, v); ++steps) {
+        const PirOp* d = pir_def(f, v);
+        if (!d) break;
+        if (d->kind == P_ZEXT && d->nsrc >= 1 && d->size > size && d->size <= 8 && vsz(O, d->src[0]) == size) {
+            const u32 s0 = pir_srcs(f, d)[0];
+            if (!is_ssa(O, s0)) break;
+            v = s0;
+            continue;
+        }
+        if (d->kind == P_TRUNC && d->aux2 == 0 && d->nsrc >= 1 && d->size == size) {
+            const u32 s0 = pir_srcs(f, d)[0];
+            const PirOp* sd = is_ssa(O, s0) ? pir_def(f, s0) : nullptr;
+            if (sd && (sd->kind == P_PHI || sd->kind == P_ZEXT) && vsz(O, s0) > size && vsz(O, s0) <= 8) {
+                v = s0;
+                continue;
+            }
+            break;
+        }
+        if (d->size != size) break;
+        if (d->kind == P_COPY && d->nsrc >= 1) {
+            const u32 s0 = pir_srcs(f, d)[0];
+            if (!is_ssa(O, s0) || vsz(O, s0) != size) break;
+            if (root_blk != NONE && d->block == root_blk && !O->inl.data[v]) {
+                if (var_clobbered_in_block(O, root_blk, s0)) break;
+                if (O->inl.data[s0]) {
+                    TreeInfo ti = {};
+                    tree_walk(O, s0, &ti, 0);
+                    if (ti.side || ti.mem) break;
+                }
+            }
+            v = s0;
+            continue;
+        }
+        if ((d->kind == P_ADD || d->kind == P_SUB) && d->nsrc >= 2) {
+            const u32* s = pir_srcs(f, d);
+            u32 y = NONE, c = NONE;
+            if (pir_is_int(f, s[1]) && is_ssa(O, s[0])) { y = s[0]; c = s[1]; }
+            else if (d->kind == P_ADD && pir_is_int(f, s[0]) && is_ssa(O, s[1])) { y = s[1]; c = s[0]; }
+            if (y == NONE || vsz(O, y) != size) break;
+            if (root_blk != NONE && d->block == root_blk && !O->inl.data[v]) {
+                if (var_clobbered_in_block(O, root_blk, y)) break;
+                if (O->inl.data[y]) {
+                    TreeInfo ti = {};
+                    tree_walk(O, y, &ti, 0);
+                    if (ti.side || ti.mem) break;
+                }
+            }
+            const u64 k = (u64)pir_sext(f->vals.data[c].c, size);
+            if (d->kind == P_SUB) bias += k;
+            else bias -= k;
+            v = y;
+            continue;
+        }
+        break;
+    }
+    *base_out = v;
+    *bias_out = (i64)bias;
+}
+
+// A conditional branch on `(x - bias) op K` (K an integer constant, x not) with the compare inlined into the branch.
+static bool const_test(OutState* O, u32 b, CmpTest* ct, u32 root_blk = NONE) {
     PirFunc* f = O->f;
     const u32 t = term_of(O, b);
     if (t == NONE || f->ops.data[t].kind != P_CBRANCH || f->blocks.data[b].nsucc != 2 || const_branch(O, b) >= 0) return false;
@@ -6945,16 +9506,26 @@ static bool const_test(OutState* O, u32 b, CmpTest* ct) {
     const u32* s = pir_srcs(f, d);
     const bool l = pir_is_int(f, s[0]), r = pir_is_int(f, s[1]);
     if (l == r) return false;
+    const u32 rx = l ? s[1] : s[0];
+    const u32 sz = vsz(O, rx);
+    if (!sz || sz > 8) return false;
+    u32 base = rx;
+    i64 bias = 0;
+    trace_affine(O, rx, sz, root_blk, &base, &bias);
     ct->kind = d->kind;
-    ct->x = l ? s[1] : s[0];
+    ct->raw_x = rx;
+    ct->x = base;
     ct->k = f->vals.data[l ? s[0] : s[1]].c;
+    ct->bias = bias;
+    ct->phi = NONE;
     ct->k_left = l;
     return true;
 }
 
-static bool test_holds(const CmpTest& ct, u64 v, u32 size) {
+static bool test_holds(const CmpTest& ct, u64 v, i64 bias, u32 size) {
     const u64 mask = size >= 8 ? ~0ull : (1ull << (8 * size)) - 1;
-    const u64 a = (ct.k_left ? ct.k : v) & mask, b = (ct.k_left ? v : ct.k) & mask;
+    const u64 shifted = (v - (u64)bias) & mask;
+    const u64 a = (ct.k_left ? ct.k : shifted) & mask, b = (ct.k_left ? shifted : ct.k) & mask;
     const i64 sa = pir_sext(a, size), sb = pir_sext(b, size);
     switch (ct.kind) {
         case P_EQ: return a == b;
@@ -6991,7 +9562,7 @@ static bool tree_region_ok(OutState* O, u32 lo, u32 hi, u32 tlo, u32 thi, u32 ex
     return true;
 }
 
-static void case_tok(OutState* O, i64 v, bool chr, bool dll_reason = false) {
+static void case_tok(OutState* O, i64 v, bool chr, const char* enum_ty = nullptr, bool dll_reason = false) {
     if (dll_reason && v >= 0) {
         if (const char* rn = dll_reason_name((u64)v)) {
             tok(O, DTK_KEYWORD, "case");
@@ -7001,8 +9572,10 @@ static void case_tok(OutState* O, i64 v, bool chr, bool dll_reason = false) {
             return;
         }
     }
-    char buf[40];
-    if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
+    char buf[384];
+    if (enum_ty && enum_ty[0] && il2_enum_format(O, enum_ty, v, buf, sizeof(buf))) {
+        // formatted as <EnumCName>_<Enumerant>
+    } else if (chr && fold_on(O, DFO_CHAR) && v >= 0x20 && v < 0x7F) {
         if (v == '\'' || v == '\\') sfmt(buf, sizeof(buf), "'\\%c'", (char)v);
         else sfmt(buf, sizeof(buf), "'%c'", (char)v);
     } else if (v > -0x100000 && v < 4096) {
@@ -7039,15 +9612,66 @@ static u32 tree_index(const CmpTree* t, u32 b) {
     return NONE;
 }
 
+namespace {
+struct CmpPhiArm {
+    u32 pred;
+    u32 base_phi;                   // index into phis[], or NONE when directly relative to root base
+    i64 bias;                       // along pred -> block: phi_val == (base - bias) & mask
+};
+struct CmpAffinePhi {
+    u32 val;                        // PIR SSA value of the P_PHI
+    u32 block;                      // defining block
+    u32 narm;
+    CmpPhiArm arm[8];
+};
+}  // namespace
+
 // The tree rooted at block `root` and where each value goes; false when it is not worth a switch (fewer than three
 // tests / case values / leaves, mixed signedness, wide constant range, copies on its edges).
+// Handles affine `sub ecx, k; jz` chains and P_PHI nodes merging affine shifts of the root value.
 static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
     PirFunc* f = O->f;
     t->leaf.count = t->value.count = 0;
-    if (!const_test(O, root, &t->test[0])) return false;
+    if (!const_test(O, root, &t->test[0], root)) return false;
     t->block[0] = root;
     t->m = 1;
     const u32 x = t->test[0].x;
+    t->size = vsz(O, t->test[0].raw_x);
+    const u32 size = t->size;
+    if (size > 8 || !size) return false;
+    auto same_base = [&](u32 a, u32 b) -> bool {
+        if (a == b) return true;
+        const PirOp* da = is_ssa(O, a) ? pir_def(f, a) : nullptr;
+        const PirOp* db = is_ssa(O, b) ? pir_def(f, b) : nullptr;
+        if (da && db && da->kind == P_TRUNC && db->kind == P_TRUNC && da->aux2 == 0 && db->aux2 == 0 && da->size == db->size)
+            return da->src[0] == db->src[0];
+        return false;
+    };
+    CmpAffinePhi phis[32];
+    u32 nphi = 0;
+    auto phi_find = [&](u32 v) -> u32 {
+        for (u32 p = 0; p < nphi; ++p)
+            if (phis[p].val == v) return p;
+        return NONE;
+    };
+    auto block_only_affine = [&](u32 b) -> bool {
+        if (!block_has_statements(O, b)) return true;
+        const PirBlock& B = f->blocks.data[b];
+        for (u32 j = 0; j < B.count; ++j) {
+            const u32 oi = f->order.data[B.first + j];
+            if (!live_op(O, oi) || !stmt_visible(O, oi)) continue;
+            const PirOp& op = f->ops.data[oi];
+            const bool aff_op = ((op.kind == P_COPY || op.kind == P_ADD || op.kind == P_SUB) && op.size == size) ||
+                                (op.kind == P_ZEXT && op.size > size && op.size <= 8 && op.nsrc >= 1 && vsz(O, op.src[0]) == size) ||
+                                (op.kind == P_TRUNC && op.aux2 == 0 && op.size == size);
+            if (!aff_op || op.dst == NONE || !is_ssa(O, op.dst)) return false;
+            u32 ab = op.dst;
+            i64 abias = 0;
+            trace_affine(O, op.dst, size, root, &ab, &abias);
+            if (!same_base(ab, x) && phi_find(ab) == NONE) return false;
+        }
+        return true;
+    };
     for (bool grew = true; grew && t->m < ARRAY_COUNT(t->block);) {
         grew = false;
         for (u32 k = 0; k < t->m && t->m < ARRAY_COUNT(t->block); ++k) {
@@ -7055,13 +9679,7 @@ static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
             for (u32 j = 0; j < K.nsucc && t->m < ARRAY_COUNT(t->block); ++j) {
                 const u32 s = f->succs.data[K.succ + j];
                 if (O->pos_of.data[s] == NONE || tree_index(t, s) != NONE) continue;
-                // a test of the same value, or a block that only jumps on (kind 0)
-                CmpTest ct = {};
                 const PirBlock& B = f->blocks.data[s];
-                const u32 st = term_of(O, s);
-                const bool pass = B.nsucc == 1 && (st == NONE || f->ops.data[st].kind == P_BRANCH) &&
-                                  !has_copies(O, s, f->succs.data[B.succ]);
-                if ((!pass && (!const_test(O, s, &ct) || ct.x != x)) || block_has_statements(O, s)) continue;
                 bool inside = true;
                 for (u32 q = 0; q < B.npred && inside; ++q) {
                     const u32 p = f->preds.data[B.pred + q];
@@ -7069,6 +9687,53 @@ static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
                     inside = tree_index(t, p) != NONE;
                 }
                 if (!inside) continue;
+                // Record any P_PHI in block `s` whose incoming arms from tree predecessors are affine shifts of `x`
+                const u32 nphi0 = nphi;
+                bool phis_ok = true;
+                for (u32 q = 0; q < B.count && phis_ok; ++q) {
+                    const PirOp& op = f->ops.data[f->order.data[B.first + q]];
+                    if (!is_phi_prefix(op)) break;
+                    if (op.kind != P_PHI || (op.flags & OPF_DEAD)) continue;
+                    if (op.size < size || op.size > 8 || op.dst == NONE || !is_ssa(O, op.dst) || nphi >= ARRAY_COUNT(phis)) {
+                        phis_ok = false;
+                        break;
+                    }
+                    CmpAffinePhi ap = {};
+                    ap.val = op.dst;
+                    ap.block = s;
+                    const u32* ps = pir_srcs(f, &op);
+                    for (u32 pi = 0; pi < B.npred && phis_ok; ++pi) {
+                        const u32 pred = f->preds.data[B.pred + pi];
+                        if (O->pos_of.data[pred] == NONE || !edge_live(O, pred, s)) continue;
+                        if (pi >= op.nsrc || ap.narm >= ARRAY_COUNT(ap.arm)) { phis_ok = false; break; }
+                        const u32 arg = ps[pi];
+                        if (!is_ssa(O, arg) || vsz(O, arg) != op.size) { phis_ok = false; break; }
+                        u32 ab = arg;
+                        i64 abias = 0;
+                        trace_affine(O, arg, size, root, &ab, &abias);
+                        u32 bp = NONE;
+                        if (!same_base(ab, x)) {
+                            bp = phi_find(ab);
+                            if (bp == NONE) { phis_ok = false; break; }
+                        }
+                        ap.arm[ap.narm++] = { pred, bp, abias };
+                    }
+                    if (!ap.narm) phis_ok = false;
+                    if (phis_ok) phis[nphi++] = ap;
+                }
+                if (!phis_ok) { nphi = nphi0; continue; }
+                // a test of the same value (or an affine shift / affine phi), or a block that only jumps on (kind 0)
+                CmpTest ct = {};
+                const u32 st = term_of(O, s);
+                const bool pass = B.nsucc == 1 && (st == NONE || f->ops.data[st].kind == P_BRANCH);
+                if (!pass) {
+                    if (!const_test(O, s, &ct, root) || vsz(O, ct.raw_x) != size) { nphi = nphi0; continue; }
+                    if (!same_base(ct.x, x)) {
+                        ct.phi = phi_find(ct.x);
+                        if (ct.phi == NONE) { nphi = nphi0; continue; }
+                    }
+                }
+                if (!block_only_affine(s)) { nphi = nphi0; continue; }
                 t->block[t->m] = s;
                 t->test[t->m++] = ct;
                 grew = true;
@@ -7076,15 +9741,47 @@ static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
         }
     }
     if (t->m < 3) return false;
+    // Edge copies: none allowed leaving the tree; internal copies only for affine phis of the target block
     for (u32 k = 0; k < t->m; ++k) {
+        const u32 u = t->block[k];
+        const PirBlock& B = f->blocks.data[u];
+        for (u32 j = 0; j < B.nsucc; ++j) {
+            const u32 v = f->succs.data[B.succ + j];
+            if (!has_copies(O, u, v)) continue;
+            if (tree_index(t, v) == NONE) return false;
+            for (u32 ci = 0; ci < O->copies.count; ++ci) {
+                const EdgeCopy& c = O->copies.data[ci];
+                if (c.pred != u || c.succ != v) continue;
+                bool ok_phi = false;
+                for (u32 p = 0; p < nphi && !ok_phi; ++p)
+                    ok_phi = phis[p].block == v && find(O, phis[p].val) == c.dst_root;
+                if (!ok_phi) return false;
+            }
+        }
+    }
+    // Every SSA value defined in a non-root tree block (affine shifts & phis) must be dead outside the tree
+    for (u32 k = 1; k < t->m; ++k) {
         const PirBlock& B = f->blocks.data[t->block[k]];
-        for (u32 j = 0; j < B.nsucc; ++j)
-            if (has_copies(O, t->block[k], f->succs.data[B.succ + j])) return false;
+        for (u32 j = 0; j < B.count; ++j) {
+            const u32 oi = f->order.data[B.first + j];
+            const PirOp& op = f->ops.data[oi];
+            if ((op.flags & OPF_DEAD) || op.dst == NONE || !is_ssa(O, op.dst)) continue;
+            const u32 dv = op.dst;
+            if (!f->vals.data[dv].uses) continue;
+            u32 in_uses = 0;
+            for (u32 q = 0; q < t->m; ++q) {
+                const PirBlock& QB = f->blocks.data[t->block[q]];
+                for (u32 m = 0; m < QB.count; ++m) {
+                    const PirOp& qo = f->ops.data[f->order.data[QB.first + m]];
+                    if (qo.flags & OPF_DEAD) continue;
+                    const u32* qs = pir_srcs(f, &qo);
+                    for (u32 si = 0; si < qo.nsrc; ++si) in_uses += qs[si] == dv;
+                }
+            }
+            if (in_uses < f->vals.data[dv].uses) return false;
+        }
     }
     // one signedness for the relational tests
-    t->size = vsz(O, x);
-    const u32 size = t->size;
-    if (size > 8 || !size) return false;
     bool sgn = false, uns = false;
     for (u32 k = 0; k < t->m; ++k) {
         if (!t->test[k].kind) continue;
@@ -7095,31 +9792,99 @@ static bool cmp_tree(OutState* O, u32 root, CmpTree* t) {
     const u64 mask = size >= 8 ? ~0ull : (1ull << (8 * size)) - 1;
     const i64 tmin = uns ? 0 : size >= 8 ? INT64_MIN : -(i64)(1ull << (8 * size - 1));
     const i64 tmax = size >= 8 ? INT64_MAX : uns ? (i64)mask : (i64)((1ull << (8 * size - 1)) - 1);
+    // Compute reachable bias sets for each affine phi (ordered topologically by discovery)
+    i64 phi_biases[32][16];
+    u32 phi_nb[32] = {};
+    for (u32 p = 0; p < nphi; ++p) {
+        auto add_pb = [&](i64 bval) -> bool {
+            for (u32 i = 0; i < phi_nb[p]; ++i)
+                if (phi_biases[p][i] == bval) return true;
+            if (phi_nb[p] >= ARRAY_COUNT(phi_biases[p])) return false;
+            phi_biases[p][phi_nb[p]++] = bval;
+            return true;
+        };
+        for (u32 a = 0; a < phis[p].narm; ++a) {
+            const u32 bp = phis[p].arm[a].base_phi;
+            if (bp == NONE) {
+                if (!add_pb(phis[p].arm[a].bias)) return false;
+            } else {
+                for (u32 i = 0; i < phi_nb[bp]; ++i)
+                    if (!add_pb((i64)((u64)phi_biases[bp][i] + (u64)phis[p].arm[a].bias))) return false;
+            }
+        }
+        if (!phi_nb[p]) return false;
+    }
     // the constants, sorted: every value strictly between two neighbours compares like any other there
-    i64 cs[64];
+    i64 cs[256];
     u32 nc = 0;
-    for (u32 k = 0; k < t->m; ++k) {
-        if (!t->test[k].kind) continue;
-        if (uns && size >= 8 && (t->test[k].k >> 63)) return false;
-        const i64 c = uns ? (i64)(t->test[k].k & mask) : pir_sext(t->test[k].k, size);
+    auto add_c = [&](u64 raw) -> bool {
+        const u64 m = raw & mask;
+        if (uns && size >= 8 && (m >> 63)) return false;
+        const i64 c = uns ? (i64)m : pir_sext(m, size);
         u32 at = 0;
         while (at < nc && cs[at] < c) ++at;
-        if (at < nc && cs[at] == c) continue;
+        if (at < nc && cs[at] == c) return true;
+        if (nc >= ARRAY_COUNT(cs)) return false;
         for (u32 j = nc; j > at; --j) cs[j] = cs[j - 1];
         cs[at] = c;
         ++nc;
+        return true;
+    };
+    auto add_test_points = [&](const CmpTest& ct, i64 tb) -> bool {
+        if (!add_c(ct.k + (u64)tb)) return false;
+        if (tb != 0) {
+            if (ct.kind >= P_ULT && ct.kind <= P_UGE) {
+                if (!add_c((u64)tb)) return false;
+            } else if (ct.kind >= P_SLT && ct.kind <= P_SGE) {
+                if (!add_c((1ull << (8 * size - 1)) + (u64)tb)) return false;
+            }
+        }
+        return true;
+    };
+    for (u32 k = 0; k < t->m; ++k) {
+        const CmpTest& ct = t->test[k];
+        if (!ct.kind) continue;
+        if (ct.phi == NONE) {
+            if (!add_test_points(ct, ct.bias)) return false;
+        } else {
+            for (u32 i = 0; i < phi_nb[ct.phi]; ++i)
+                if (!add_test_points(ct, (i64)((u64)phi_biases[ct.phi][i] + (u64)ct.bias))) return false;
+        }
     }
+    if (!nc) return false;
     // bounded work per function: points x depth x tree size
     if (O->cmp_work > 8u << 20) return false;
     O->cmp_work += (2 * nc + 2) * t->m * t->m;
-    auto leaf_of = [&](i64 v) {
+    auto leaf_of = [&](i64 v) -> u32 {
+        i64 pbias[32] = {};
         u32 at = 0;
+        u32 prev = NONE;
         for (u32 steps = 0; steps <= t->m; ++steps) {
-            const u32 s = f->succs.data[f->blocks.data[t->block[at]].succ + (t->test[at].kind && !test_holds(t->test[at], (u64)v, size))];
+            const u32 blk = t->block[at];
+            for (u32 p = 0; p < nphi; ++p) {
+                if (phis[p].block != blk) continue;
+                bool matched = false;
+                for (u32 a = 0; a < phis[p].narm; ++a) {
+                    if (phis[p].arm[a].pred != prev) continue;
+                    const u32 bp = phis[p].arm[a].base_phi;
+                    pbias[p] = (i64)((bp == NONE ? 0ull : (u64)pbias[bp]) + (u64)phis[p].arm[a].bias);
+                    matched = true;
+                    break;
+                }
+                if (!matched) return NONE;
+            }
+            const CmpTest& ct = t->test[at];
+            u32 sidx = 0;
+            if (ct.kind) {
+                const i64 tb = (i64)((ct.phi == NONE ? 0ull : (u64)pbias[ct.phi]) + (u64)ct.bias);
+                sidx = !test_holds(ct, (u64)v, tb, size);
+            }
+            const u32 s = f->succs.data[f->blocks.data[blk].succ + sidx];
+            prev = blk;
             at = tree_index(t, s);
             if (at == NONE) return s;
         }
-        return (u32)NONE;
+        return NONE;
     };
     const u32 below = cs[0] > tmin ? leaf_of(cs[0] - 1) : NONE, above = cs[nc - 1] < tmax ? leaf_of(cs[nc - 1] + 1) : NONE;
     if (below != NONE && above != NONE && below != above) return false;
@@ -7184,6 +9949,11 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
     const u32 dflt = tr.dflt;
     const bool chr = charish(O, tr.test[0].x);
     const bool dll_reason = is_dll_reason(O, tr.test[0].x);
+    char sw_enum[sizeof(DecompProto::ret_type)] = "";
+    if (O->f->prog->il2) {
+        const char* et = value_type_text(O, tr.test[0].x, 0);
+        if (et[0] && !strncmp(et, "enum ", 5)) sfmt(sw_enum, sizeof(sw_enum), "%s", et);
+    }
     CTree* T = &O->T;
     const u32 sw = nbegin(O, CS_SWITCH);
     addr_prefix(O, term_of(O, root), sw);
@@ -7195,7 +9965,7 @@ static u32 emit_cmp_switch(OutState* O, u32 i, u32 hi, u32 follow, u32 depth) {
         for (u32 k = 0; k < tr.value.count; ++k) {
             if (tr.leaf.data[k] != head || head == dflt) continue;
             last = nbegin(O, CS_CASE);
-            run_of(O, last, 0, [&] { case_tok(O, tr.value.data[k], chr, dll_reason); });
+            run_of(O, last, 0, [&] { case_tok(O, tr.value.data[k], chr, sw_enum, dll_reason); });
             nend(O, last);
         }
         if (head == dflt) {
@@ -7811,7 +10581,7 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
             const int cb = const_branch(O, b);
             for (u32 k = 0; k < B.nsucc; ++k) {
                 const u32 s = f->succs.data[B.succ + k];
-                if ((cb >= 0 && (int)k != cb) || O->need_label.data[s]) continue;
+                if ((cb >= 0 && (int)k != cb && !(B.neh && k + B.neh >= B.nsucc)) || O->need_label.data[s]) continue;
                 O->need_label.data[s] = 1;
                 vec_push(&work, s);
             }
@@ -7844,12 +10614,41 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
             CmpTest ct, pt;
             if (key.data[b] != NONE || !const_test(O, b, &ct)) continue;
             const PirBlock& B = f->blocks.data[b];
-            bool inner = !block_has_statements(O, b);
+            bool inner = true;
+            if (block_has_statements(O, b)) {
+                const u32 sz = vsz(O, ct.raw_x);
+                for (u32 j = 0; j < B.count && inner; ++j) {
+                    const u32 oi = f->order.data[B.first + j];
+                    if (!live_op(O, oi) || !stmt_visible(O, oi)) continue;
+                    const PirOp& op = f->ops.data[oi];
+                    if ((op.kind != P_COPY && op.kind != P_ADD && op.kind != P_SUB) || op.size != sz || op.dst == NONE || !is_ssa(O, op.dst)) {
+                        inner = false;
+                        break;
+                    }
+                    u32 ab = op.dst;
+                    i64 abias = 0;
+                    trace_affine(O, op.dst, sz, NONE, &ab, &abias);
+                    inner = ab == ct.x;
+                }
+            }
+            bool any_pred = false;
             for (u32 k = 0; k < B.npred && inner; ++k) {
                 const u32 p = f->preds.data[B.pred + k];
-                inner = !(O->pos_of.data[p] == NONE || !edge_live(O, p, b) || !const_test(O, p, &pt) || pt.x != ct.x);
+                if (O->pos_of.data[p] == NONE || !edge_live(O, p, b)) continue;
+                any_pred = true;
+                if (!const_test(O, p, &pt)) { inner = false; break; }
+                if (pt.x == ct.x) continue;
+                const PirOp* pd = is_ssa(O, ct.x) ? pir_def(f, ct.x) : nullptr;
+                if (pd && pd->kind == P_PHI && pd->block == b && k < pd->nsrc) {
+                    u32 ab = pir_srcs(f, pd)[k];
+                    i64 abias = 0;
+                    trace_affine(O, ab, vsz(O, ct.raw_x), NONE, &ab, &abias);
+                    inner = ab == pt.x;
+                } else {
+                    inner = false;
+                }
             }
-            if (inner && B.npred) continue;
+            if (inner && any_pred) continue;
             if (!cmp_tree(O, b, &tr)) continue;
             O->swroot.data[b] = 1;
             for (u32 k = 0; k < tr.m; ++k)
@@ -7867,7 +10666,9 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
         for (u32 i = 0; i < O->order.count; ++i)
             for (u32 r = 0; r < O->tries.count && r < 16; ++r) {
                 if (in_try(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << r;
-                if (in_vm_handler(O, O->tries.data[r], O->order.data[i])) group.data[O->order.data[i]] |= 1u << (16 + r);
+                if (in_vm_handler(O, O->tries.data[r], O->order.data[i]) ||
+                    in_native_handler(O, O->tries.data[r], O->order.data[i]))
+                    group.data[O->order.data[i]] |= 1u << (16 + r);
             }
         dc_structure_order(f, live.data, O->tries.count ? group.data : nullptr, key.data, &O->order);
     }
@@ -7884,7 +10685,12 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
         for (u32 k = 0; k < B.nsucc; ++k) {
             const u32 s = f->succs.data[B.succ + k];
             if (cb >= 0 && (int)k != cb) continue;
-            if (B.neh && k + B.neh >= B.nsucc) continue;     // exception edge: the handler prints inside its try
+            if (B.neh && k + B.neh >= B.nsucc) {
+                // Shared Wasm/d8 handlers and split Dalvik/JVM try runs may jump to a handler's label; drop_labels strips unused ones
+                if (f->vm && (f->vm->isa == ISA_WASM || f->vm->isa == ISA_DALVIK || f->vm->isa == ISA_JVM || vm_block_has_normal_pred(O, s)))
+                    O->need_label.data[s] = 1;
+                continue;
+            }
             if (s != next || il || multi || has_copies(O, b, s)) O->need_label.data[s] = 1;
             if (k == 0 && B.nsucc == 2 && cb < 0) O->need_label.data[s] = 1;   // taken edge of a conditional
         }
@@ -7896,6 +10702,10 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
         header(O);
         ct_push(&O->T, O->T.body);
         for (u32 r = 0; r < O->tries.count; ++r) O->tries.data[r].open = O->tries.data[r].done = 0;
+        for (u32 k = 0; k < O->vmh.count; ++k) {
+            O->vmh.data[k].hstart = O->vmh.data[k].hend = O->vmh.data[k].var = NONE;
+            O->vmh.data[k].var_inl = O->vmh.data[k].saved = 0;
+        }
         emit_range(O, 0, O->order.count, NONE, false, 0);
         ct_pop(&O->T);
         if (types_only) {                   // the handler funclets are decompiled
@@ -7904,6 +10714,12 @@ bool emit_function(Decompiler* d, DecompOut* out, bool il, Vec<char>* il_text, b
         }
         tree_vars(O);
         ct_passes(&O->T, O->fold);
+        if (f->vm && f->vm->isa == ISA_CIL) {
+            cpass_cil_idioms(&O->T);
+        } else if (f->vm && (f->vm->isa == ISA_JVM || f->vm->isa == ISA_DALVIK)) {
+            const JavaIdiomCtx jctx = { f->prog, f->vm->isa };
+            ct_java_idioms(&O->T, &jctx);
+        }
         ct_place_decls(&O->T, d->opt.decls == DDECL_TOP, !(O->fold & DFO_DEAD));
     } else {
         for (u32 i = 0; i < O->order.count; ++i) {

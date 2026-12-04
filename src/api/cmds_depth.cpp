@@ -205,7 +205,7 @@ static bool cmd_class_info(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (cls == NONE) return out_error(o, "no RTTI class matching '%s'", q);
     const RttiClass& k = r.classes[cls];
     const char* name = k.display ? k.display : k.name;
-    const u32 ptr = img->arch == ARCH_X64 ? 8u : 4u;
+    const u32 ptr = image_ptr_size(img);
 
     out_str(o, "name", name);
     out_text(o, "\n");
@@ -351,7 +351,7 @@ static bool cmd_rtti_types(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const RttiTables& r = a->rtti;
     if (!r.class_count) return out_error(o, "no RTTI classes found in this binary");
     const char* filter = arg_str(args, "filter");
-    const u32 ptr = ctx->prog->img.arch == ARCH_X64 ? 8u : 4u;
+    const u32 ptr = image_ptr_size(&ctx->prog->img);
 
     // Select matching classes and pull in their transitive non-virtual bases so layouts stay complete.
     u8* sel = (u8*)calloc(r.class_count, 1);
@@ -605,7 +605,7 @@ static bool cmd_vtables(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     const RttiTables& r = a->rtti;
     const char* filter = arg_str(args, "filter");
     const bool slots = arg_bool(args, "slots");
-    const u32 ptr = img->arch == ARCH_X64 ? 8 : 4;
+    const u32 ptr = image_ptr_size(img);
     Pager pg;
     pager_init(&pg, ctx, args);
     out_text(o, "%-16s  %5s  %6s  %s\n", "address", "slots", "offset", "name");
@@ -814,7 +814,7 @@ static bool cmd_frame(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (f == NONE) return out_error(o, "no function at that address");
     const Frame* fr = an_frame_of(a, f);
     if (!fr) return out_error(o, "no frame information");
-    const bool x64 = ctx->prog->img.arch == ARCH_X64;
+    const bool x64 = arch_is_64(ctx->prog->img.arch);
     out_text(o, "function ");
     write_addr_name(ctx, o, "function", a->funcs[f].start);
     out_text(o, "\nframe    ");

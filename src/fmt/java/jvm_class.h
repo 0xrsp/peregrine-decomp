@@ -138,3 +138,38 @@ u32 jvm_flags_text(u16 flags, u8 kind, char* buf, u32 cap);
 // One annotation (RuntimeVisibleAnnotations element etc.) at class-relative offset *pos, rendered like
 // `@java.lang.Deprecated(since="9")`; advances *pos. `limit` = end of the attribute. False when malformed.
 bool jvm_annotation_text(const JvmClassFile* c, const u8* d, u32* pos, u32 limit, char* buf, u32 cap);
+
+// ---- StackMapTable (JVMS §4.7.4) ----
+
+enum JvmVerifyTag : u8 {
+    JVT_TOP = 0, JVT_INTEGER = 1, JVT_FLOAT = 2, JVT_DOUBLE = 3, JVT_LONG = 4,
+    JVT_NULL = 5, JVT_UNINIT_THIS = 6, JVT_OBJECT = 7, JVT_UNINIT = 8,
+};
+
+struct JvmVerifyType {
+    u8 tag;                     // JvmVerifyTag (0..8)
+    u16 data;                   // JVT_OBJECT: constant-pool Class index; JVT_UNINIT: bytecode offset of `new`
+};
+
+struct JvmStackMapFrame {
+    u32 pc;                     // method-relative bytecode offset
+    u32 local_first;            // index into JvmStackMap.types
+    u16 local_count;
+    u32 stack_first;            // index into JvmStackMap.types
+    u16 stack_count;
+};
+
+struct JvmStackMap {
+    JvmStackMapFrame* frames;
+    u32 frame_count;
+    JvmVerifyType* types;
+    u32 type_count;
+};
+
+// Decodes a method's StackMapTable attribute into `out` (allocated from `arena`).
+// Returns false when absent or malformed.
+bool jvm_stack_map_parse(const JvmClassFile* c, const u8* d, u32 method_index, Arena* arena, JvmStackMap* out);
+
+// Decodes @kotlin.Metadata (d1/d2) from the class's RuntimeVisibleAnnotations into `out` (allocated from `arena`).
+struct KotlinMeta;
+bool jvm_kotlin_meta(const JvmClassFile* c, const u8* d, Arena* arena, KotlinMeta* out);

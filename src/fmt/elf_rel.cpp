@@ -28,11 +28,15 @@ struct RelLayout {
 
 static bool is_got_reloc(Arch arch, u32 type) {
     if (arch == ARCH_X64) return type == 3 || type == 9 || type == 41 || type == 42 || type == 27 || type == 28;
+    if (arch == ARCH_ARM64) return type == 311 || type == 312 || type == 313 || type == 314;
+    if (arch == ARCH_ARM32) return type == 26 || type == 96;
     return type == 3 || type == 43;
 }
 
 static bool needs_got_base(Arch arch, u32 type) {
     if (arch == ARCH_X64) return type == 25 || type == 26 || type == 29 || is_got_reloc(arch, type);
+    if (arch == ARCH_ARM64) return is_got_reloc(arch, type);
+    if (arch == ARCH_ARM32) return type == 24 || type == 25 || is_got_reloc(arch, type);
     return type == 9 || type == 10 || is_got_reloc(arch, type);
 }
 
@@ -120,7 +124,7 @@ static bool layout(ElfCtx* c, RelLayout* L, char* err, u32 err_cap) {
     }
 
     const u64 base = c->opts && c->opts->has_base ? c->opts->base : DEFAULT_BASE;
-    if (img->arch == ARCH_X86 && base + cur > 0xFFFFFFFFull) {
+    if (!arch_is_64(img->arch) && base + cur > 0xFFFFFFFFull) {
         snprintf(err, err_cap, "base 0x%llX leaves no room for the object", (unsigned long long)base);
         return false;
     }
@@ -175,6 +179,7 @@ static bool layout(ElfCtx* c, RelLayout* L, char* err, u32 err_cap) {
 // Symbol addresses, GOT slot contents, imports and image symbols.
 static void resolve_symbols(ElfCtx* c, RelLayout* L) {
     Image* img = c->img;
+    if (arch_is_arm(img->arch)) elf_parse_arm_mapping_syms(c, L->symtab, L->strtab, L->shndx, L->sec_rva);
     u32 ext_i = 0, got_i = 0;
     u64 common = 0;
     for (u32 i = 1; i < L->nsyms; ++i) {
@@ -206,7 +211,8 @@ static void resolve_symbols(ElfCtx* c, RelLayout* L) {
             va = s.value;
         } else if (shndx < c->shnum && L->sec_rva[shndx] != RVA_NONE) {
             va = img->base + L->sec_rva[shndx] + s.value;
-            mapped = s.value <= c->sh[shndx].size;
+            const u64 clean_off = (img->arch == ARCH_ARM32 && (type == STT_FUNC || type == STT_GNU_IFUNC)) ? (s.value & ~1ull) : s.value;
+            mapped = clean_off <= c->sh[shndx].size;
         }
         L->sym_va[i] = va;
         L->sym_mapped[i] = mapped;
@@ -217,7 +223,14 @@ static void resolve_symbols(ElfCtx* c, RelLayout* L) {
             vec_push(&c->relocs, slot);
         }
         if (!mapped || type == STT_SECTION || type == STT_FILE || type == STT_TLS) continue;
-        const Rva rva = (Rva)(va - img->base);
+        if (elf_is_arm_mapping_sym(img->arch, name, nullptr)) continue;
+        bool is_thumb = false;
+        const bool maybe_code = type == STT_FUNC || type == STT_GNU_IFUNC ||
+                                (type == STT_NOTYPE && img->arch == ARCH_ARM32 && (va & 1));
+        const Rva rva = maybe_code ? elf_code_rva(c, va, &is_thumb) : (Rva)(va - img->base);
+        if (rva == RVA_NONE) continue;
+        if (is_thumb && s.size > 0 && image_is_exec(img, rva))
+            vec_push(&c->thumb_hints, IsaRange{ rva, (u32)s.size, ISA_THUMB });
         const bool global = bind != STB_LOCAL;
         u8 kind = ISYM_LABEL;
         if (type == STT_FUNC || type == STT_GNU_IFUNC) kind = ISYM_FUNC;
@@ -230,6 +243,264 @@ static void resolve_symbols(ElfCtx* c, RelLayout* L) {
 }
 
 static bool write_sized(Image* img, Rva at, u64 v, u32 width) { return elf_write(img, at, v, width); }
+
+static u32 rd32_at(const Image* img, Rva at) { u32 v = 0; memcpy(&v, img->mem + at, 4); return v; }
+static u16 rd16_at(const Image* img, Rva at) { u16 v = 0; memcpy(&v, img->mem + at, 2); return v; }
+
+static void record_fixup(const Image* img, const RelLayout* L, Vec<ObjFixup>* fixups, Rva P, u32 sym, u8 width, bool pc, bool via_got) {
+    const u64 T = L->sym_va[sym] & (img->arch == ARCH_ARM32 ? ~1ull : ~0ull);
+    const Rva target = !via_got && L->sym_mapped[sym] && T >= img->base && T - img->base < img->mem_size ? (Rva)(T - img->base) : RVA_NONE;
+    vec_push(fixups, ObjFixup{ P, target, width, (u8)pc });
+}
+
+static void apply_reloc_arm64(ElfCtx* c, const RelLayout* L, const ElfSh& ts, u32 t, const ElfRel& rel, Vec<ObjFixup>* fixups, u32* bad) {
+    Image* img = c->img;
+    if (rel.type == 0) return;
+    if (rel.type >= 512 && rel.type <= 575) return;     // TLS relocations
+    const u32 width = (rel.type == 257 || rel.type == 260) ? 8 : (rel.type == 259 || rel.type == 262) ? 2 : 4;
+    if (rel.offset > ts.size || width > ts.size - rel.offset || rel.sym >= L->nsyms) { ++*bad; return; }
+    const Rva P = L->sec_rva[t] + (Rva)rel.offset;
+    const u64 P_va = img->base + P;
+    const u64 S = L->sym_va[rel.sym];
+    const i64 A = rel.addend;
+    const u64 SA = S + (u64)A;
+    auto page = [](u64 x) { return x & ~0xFFFull; };
+    switch (rel.type) {
+        case 257:   // R_AARCH64_ABS64
+            write_sized(img, P, SA, 8);
+            if (L->sym_mapped[rel.sym] || (S >= img->base && S - img->base < img->mem_size)) vec_push(&c->relocs, P);
+            record_fixup(img, L, fixups, P, rel.sym, 8, false, false);
+            return;
+        case 258:   // R_AARCH64_ABS32
+            write_sized(img, P, SA, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, false, false);
+            return;
+        case 259:   // R_AARCH64_ABS16
+            write_sized(img, P, SA, 2);
+            record_fixup(img, L, fixups, P, rel.sym, 2, false, false);
+            return;
+        case 260:   // R_AARCH64_PREL64
+            write_sized(img, P, SA - P_va, 8);
+            record_fixup(img, L, fixups, P, rel.sym, 8, true, false);
+            return;
+        case 261:   // R_AARCH64_PREL32
+            write_sized(img, P, SA - P_va, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        case 262:   // R_AARCH64_PREL16
+            write_sized(img, P, SA - P_va, 2);
+            record_fixup(img, L, fixups, P, rel.sym, 2, true, false);
+            return;
+        case 263: case 264: case 265: case 266: case 267: case 268: case 269: case 270: { // MOVW_UABS/SABS_G0..G3
+            const u32 shift = (rel.type == 263 || rel.type == 264) ? 0 : (rel.type == 265 || rel.type == 266) ? 16
+                            : (rel.type == 267 || rel.type == 268) ? 32 : 48;
+            u32 insn = rd32_at(img, P);
+            insn = (insn & ~(0xFFFFu << 5)) | (((u32)(SA >> shift) & 0xFFFFu) << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, false, false);
+            return;
+        }
+        case 273: case 280: {   // LD_PREL_LO19, CONDBR19
+            u32 insn = rd32_at(img, P);
+            const u32 imm19 = (u32)((SA - P_va) >> 2) & 0x7FFFFu;
+            insn = (insn & ~(0x7FFFFu << 5)) | (imm19 << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 274: {             // R_AARCH64_ADR_PREL_LO21
+            u32 insn = rd32_at(img, P);
+            const u32 imm = (u32)(SA - P_va);
+            insn = (insn & ~0x60FFFFE0u) | ((imm & 3u) << 29) | (((imm >> 2) & 0x7FFFFu) << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 275: case 276: {   // R_AARCH64_ADR_PREL_PG_HI21(_NC)
+            u32 insn = rd32_at(img, P);
+            const u32 imm = (u32)((i64)(page(SA) - page(P_va)) >> 12);
+            insn = (insn & ~0x60FFFFE0u) | ((imm & 3u) << 29) | (((imm >> 2) & 0x7FFFFu) << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 277: case 278: case 284: case 285: case 286: case 299: {   // ADD_ABS_LO12_NC, LDST{8,16,32,64,128}_ABS_LO12_NC
+            const u32 shift = rel.type == 284 ? 1 : rel.type == 285 ? 2 : rel.type == 286 ? 3 : rel.type == 299 ? 4 : 0;
+            u32 insn = rd32_at(img, P);
+            const u32 imm12 = (((u32)SA & 0xFFFu) >> shift) & 0xFFFu;
+            insn = (insn & ~(0xFFFu << 10)) | (imm12 << 10);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, false, false);
+            return;
+        }
+        case 279: {             // R_AARCH64_TSTBR14
+            u32 insn = rd32_at(img, P);
+            const u32 imm14 = (u32)((SA - P_va) >> 2) & 0x3FFFu;
+            insn = (insn & ~(0x3FFFu << 5)) | (imm14 << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 282: case 283: {   // R_AARCH64_JUMP26, R_AARCH64_CALL26
+            u32 insn = rd32_at(img, P);
+            const u32 imm26 = (u32)((SA - P_va) >> 2) & 0x03FFFFFFu;
+            insn = (insn & ~0x03FFFFFFu) | imm26;
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 311: {             // R_AARCH64_ADR_GOT_PAGE
+            if (L->got_slot[rel.sym] == RVA_NONE) { ++*bad; return; }
+            const u64 G = img->base + L->got_slot[rel.sym];
+            u32 insn = rd32_at(img, P);
+            const u32 imm = (u32)((i64)(page(G) - page(P_va)) >> 12);
+            insn = (insn & ~0x60FFFFE0u) | ((imm & 3u) << 29) | (((imm >> 2) & 0x7FFFFu) << 5);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, true);
+            return;
+        }
+        case 312: {             // R_AARCH64_LD64_GOT_LO12_NC
+            if (L->got_slot[rel.sym] == RVA_NONE) { ++*bad; return; }
+            const u64 G = img->base + L->got_slot[rel.sym];
+            u32 insn = rd32_at(img, P);
+            const u32 imm12 = (((u32)G & 0xFFFu) >> 3) & 0xFFFu;
+            insn = (insn & ~(0xFFFu << 10)) | (imm12 << 10);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, false, true);
+            return;
+        }
+        default:
+            ++c->info->reloc_unsupported;
+            return;
+    }
+}
+
+static void apply_reloc_arm32(ElfCtx* c, const RelLayout* L, const ElfSh& ts, u32 t, const ElfRel& rel, bool rela, u64 GOT,
+                              Vec<ObjFixup>* fixups, u32* bad) {
+    Image* img = c->img;
+    if (rel.type == 0 || rel.type == 40) return;        // R_ARM_NONE, R_ARM_V4BX
+    if ((rel.type >= 17 && rel.type <= 19) || (rel.type >= 103 && rel.type <= 108)) return; // TLS
+    if (rel.offset > ts.size || 4 > ts.size - rel.offset || rel.sym >= L->nsyms) { ++*bad; return; }
+    const Rva P = L->sec_rva[t] + (Rva)rel.offset;
+    const u64 P_va = img->base + P;
+    const u64 S = L->sym_va[rel.sym];
+    const u32 T = (u32)(S & 1u);
+    const u64 S_clean = S & ~1ull;
+    switch (rel.type) {
+        case 2: case 38: {      // R_ARM_ABS32, R_ARM_TARGET1
+            const i64 A = rela ? rel.addend : (i64)(i32)rd32_at(img, P);
+            write_sized(img, P, S + (u64)A, 4);
+            if (L->sym_mapped[rel.sym] || (S_clean >= img->base && S_clean - img->base < img->mem_size)) vec_push(&c->relocs, P);
+            record_fixup(img, L, fixups, P, rel.sym, 4, false, false);
+            return;
+        }
+        case 3: {               // R_ARM_REL32
+            const i64 A = rela ? rel.addend : (i64)(i32)rd32_at(img, P);
+            write_sized(img, P, S + (u64)A - P_va, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 42: {              // R_ARM_PREL31
+            const u32 orig = rd32_at(img, P);
+            const i32 imp = (i32)((orig & 0x7FFFFFFFu) | ((orig & 0x40000000u) ? 0x80000000u : 0u));
+            const i64 A = rela ? rel.addend : (i64)imp;
+            const u32 val = (u32)((i64)(S + (u64)A) - (i64)P_va);
+            write_sized(img, P, (orig & 0x80000000u) | (val & 0x7FFFFFFFu), 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 1: case 28: case 29: { // R_ARM_PC24, R_ARM_CALL, R_ARM_JUMP24
+            u32 insn = rd32_at(img, P);
+            const i64 A = rela ? rel.addend : (i64)((i32)((insn & 0x00FFFFFFu) << 8) >> 6);
+            const i64 delta = rela ? ((i64)(S_clean + (u64)A) - (i64)(P_va + 8)) : ((i64)(S_clean + (u64)A) - (i64)P_va);
+            if (rel.type == 28 && T) {
+                const u32 h = ((u32)delta >> 1) & 1u;
+                insn = 0xFA000000u | (h << 24) | (((u32)delta >> 2) & 0x00FFFFFFu);
+            } else {
+                insn = (insn & 0xFF000000u) | (((u32)delta >> 2) & 0x00FFFFFFu);
+            }
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 10: case 30: {     // R_ARM_THM_CALL, R_ARM_THM_JUMP24
+            u16 hw1 = rd16_at(img, P), hw2 = rd16_at(img, P + 2);
+            i64 A = rel.addend;
+            if (!rela) {
+                const u32 sb = (hw1 >> 10) & 1u;
+                const u32 j1 = (hw2 >> 13) & 1u, j2 = (hw2 >> 11) & 1u;
+                const u32 i1 = (~(j1 ^ sb)) & 1u, i2 = (~(j2 ^ sb)) & 1u;
+                const u32 imm25 = (sb << 24) | (i1 << 23) | (i2 << 22) | (((u32)hw1 & 0x3FFu) << 12) | (((u32)hw2 & 0x7FFu) << 1);
+                A = (i64)((i32)(imm25 << 7) >> 7);
+            }
+            i64 delta;
+            if (rel.type == 10 && !T) {     // Thumb BL -> BLX (ARM target)
+                const u64 base_p = (P_va + 4) & ~3ull;
+                delta = rela ? ((i64)(S_clean + (u64)A) - (i64)base_p) : ((i64)(S_clean + (u64)A + 4) - (i64)base_p);
+                hw2 &= ~0x1001u;
+            } else {
+                delta = rela ? ((i64)(S_clean + (u64)A) - (i64)(P_va + 4)) : ((i64)(S_clean + (u64)A) - (i64)P_va);
+                if (rel.type == 10) hw2 |= 0x1000u;
+            }
+            const u32 u = (u32)delta;
+            const u32 sb = (u >> 24) & 1u, i1 = (u >> 23) & 1u, i2 = (u >> 22) & 1u;
+            const u32 j1 = (~i1 ^ sb) & 1u, j2 = (~i2 ^ sb) & 1u;
+            hw1 = (u16)((hw1 & 0xF800u) | (sb << 10) | ((u >> 12) & 0x3FFu));
+            hw2 = (u16)((hw2 & 0xD000u) | (j1 << 13) | (j2 << 11) | ((u >> 1) & 0x7FFu));
+            if (rel.type == 10 && !T) hw2 &= ~1u;
+            write_sized(img, P, hw1, 2);
+            write_sized(img, P + 2, hw2, 2);
+            record_fixup(img, L, fixups, P, rel.sym, 4, true, false);
+            return;
+        }
+        case 43: case 44: case 45: case 46: {   // R_ARM_MOVW_ABS_NC, MOVT_ABS, MOVW_PREL_NC, MOVT_PREL
+            u32 insn = rd32_at(img, P);
+            const u16 imp = (u16)(((insn & 0x000F0000u) >> 4) | (insn & 0x0FFFu));
+            const i64 A = rela ? rel.addend : (i64)(i16)imp;
+            const bool pcrel = rel.type == 45 || rel.type == 46;
+            u32 val = (u32)(S + (u64)A - (pcrel ? P_va : 0));
+            if (rel.type == 44 || rel.type == 46) val >>= 16;
+            const u32 imm = val & 0xFFFFu;
+            insn = (insn & ~0x000F0FFFu) | ((imm & 0xF000u) << 4) | (imm & 0x0FFFu);
+            write_sized(img, P, insn, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, pcrel, false);
+            return;
+        }
+        case 47: case 48: case 49: case 50: {   // R_ARM_THM_MOVW_ABS_NC, THM_MOVT_ABS, THM_MOVW_PREL_NC, THM_MOVT_PREL
+            u16 hw1 = rd16_at(img, P), hw2 = rd16_at(img, P + 2);
+            const u16 imp = (u16)((((u32)hw1 & 0x000Fu) << 12) | (((u32)hw1 & 0x0400u) << 1) |
+                                  (((u32)hw2 & 0x7000u) >> 4) | ((u32)hw2 & 0x00FFu));
+            const i64 A = rela ? rel.addend : (i64)(i16)imp;
+            const bool pcrel = rel.type == 49 || rel.type == 50;
+            u32 val = (u32)(S + (u64)A - (pcrel ? P_va : 0));
+            if (rel.type == 48 || rel.type == 50) val >>= 16;
+            const u32 imm = val & 0xFFFFu;
+            hw1 = (u16)((hw1 & 0xFBF0u) | ((imm >> 12) & 0xFu) | (((imm >> 11) & 1u) << 10));
+            hw2 = (u16)((hw2 & 0x8F00u) | (((imm >> 8) & 0x7u) << 12) | (imm & 0xFFu));
+            write_sized(img, P, hw1, 2);
+            write_sized(img, P + 2, hw2, 2);
+            record_fixup(img, L, fixups, P, rel.sym, 4, pcrel, false);
+            return;
+        }
+        case 24: case 25: case 26: case 96: {   // GOTOFF32, BASE_PREL, GOT_BREL, GOT_PREL
+            const i64 A = rela ? rel.addend : (i64)(i32)rd32_at(img, P);
+            u64 v = 0;
+            if (rel.type == 24) v = S + (u64)A - GOT;
+            else if (rel.type == 25) v = GOT + (u64)A - P_va;
+            else {
+                if (L->got_slot[rel.sym] == RVA_NONE) { ++*bad; return; }
+                const u64 G = img->base + L->got_slot[rel.sym];
+                v = rel.type == 26 ? (G + (u64)A - GOT) : (G + (u64)A - P_va);
+            }
+            write_sized(img, P, v, 4);
+            record_fixup(img, L, fixups, P, rel.sym, 4, rel.type == 25 || rel.type == 96, rel.type == 26 || rel.type == 96);
+            return;
+        }
+        default:
+            ++c->info->reloc_unsupported;
+            return;
+    }
+}
 
 static void apply_relocs(ElfCtx* c, RelLayout* L) {
     Image* img = c->img;
@@ -249,6 +520,8 @@ static void apply_relocs(ElfCtx* c, RelLayout* L) {
             ElfRel rel;
             if (!elf_read_rel(c, tab, k, rela, &rel)) break;
             ++c->info->reloc_count;
+            if (img->arch == ARCH_ARM64) { apply_reloc_arm64(c, L, ts, t, rel, &fixups, &bad); continue; }
+            if (img->arch == ARCH_ARM32) { apply_reloc_arm32(c, L, ts, t, rel, rela, GOT, &fixups, &bad); continue; }
             u32 width = 0;
             bool pc = false, ptr_site = false;
             u8 what = 0;                // 0: S, 1: GOT slot, 2: GOT base, 3: S - GOT, 4: slot - GOT, 5: size
@@ -363,6 +636,7 @@ bool elf_load_rel(ElfCtx* c, char* err, u32 err_cap) {
     resolve_symbols(c, &L);
     apply_relocs(c, &L);
 
+    elf_load_arm_exidx(c, L.sec_rva);
     for (u32 i = 1; i < c->shnum; ++i) {
         if (L.sec_rva[i] == RVA_NONE) continue;
         const ElfSh& s = c->sh[i];
@@ -372,7 +646,7 @@ bool elf_load_rel(ElfCtx* c, char* err, u32 err_cap) {
                 if (L.sec_rva[i] + off + c->ptr > img->mem_size) break;
                 u64 va = 0;
                 memcpy(&va, img->mem + L.sec_rva[i] + off, c->ptr);
-                const Rva r = image_rva(img, va);
+                const Rva r = elf_code_rva(c, va);
                 if (r != RVA_NONE && image_is_exec(img, r)) vec_push(&c->starts, r);
             }
         }

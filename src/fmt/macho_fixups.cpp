@@ -60,15 +60,29 @@ static void rebase_stream(MachoLoader* L, const u8* p, const u8* end) {
     if (!ok || bad) mwarn(L->img, "bad rebase opcodes");
 }
 
+namespace {
+struct ThreadedBind {
+    const char* name;
+    i32 ord;
+    u8 type;
+};
+}  // namespace
+
 // `lazy`: entries are separated by DONE opcodes and the stream continues.
 static void bind_stream(MachoLoader* L, const u8* p, const u8* end, bool lazy, bool weak) {
     u64 seg = 0, off = 0, done = 0;
     i64 ord = 0;
     const char* name = nullptr;
-    bool ok = true, bad = false;
+    bool ok = true, bad = false, threaded_mode = false;
+    Vec<ThreadedBind> threaded = {};
     const u64 ptr = L->ptr;
     u8 type = 1;
     auto emit = [&](void) {
+        if (threaded_mode) {
+            if (threaded.count < MAX_BINDS) vec_push(&threaded, ThreadedBind{ name, (i32)ord, type });
+            ++done;
+            return;
+        }
         const Rva r = seg_offset_rva(L, seg, off);
         if (r == RVA_NONE) bad = true;
         else if (name && type == 1) {
@@ -109,10 +123,48 @@ static void bind_stream(MachoLoader* L, const u8* p, const u8* end, bool lazy, b
                 for (u64 i = 0; i < n && done < MAX_BINDS && !bad; ++i) { emit(); off += skip; }
                 break;
             }
-            default: ok = false; break;                                      // THREADED (arm64e) and unknown
+            case 0xD0: {                                                     // BIND_OPCODE_THREADED (arm64e)
+                if (imm == 0x00) {                                           // SET_BIND_ORDINAL_TABLE_SIZE_ULEB
+                    (void)read_uleb(&p, end, &ok);
+                    threaded.count = 0;
+                    threaded_mode = true;
+                } else if (imm == 0x01) {                                    // APPLY
+                    u64 cur_off = off;
+                    for (u64 step = 0; step < MAX_REBASES && done < MAX_BINDS; ++step, ++done) {
+                        const Rva r = seg_offset_rva(L, seg, cur_off);
+                        if (r == RVA_NONE || !in_mem(L->img, r, 8)) { bad = true; break; }
+                        const u64 v = rd64(L->img->mem + r);
+                        const bool auth = (v >> 63) != 0;
+                        const bool is_bind = ((v >> 62) & 1u) != 0;
+                        const u32 next = (u32)(v >> 51) & 0x7FFu;
+                        if (is_bind) {
+                            const u32 idx = (u32)(v & 0xFFFFu);
+                            if (idx < threaded.count && threaded.data[idx].name) {
+                                const ThreadedBind& tb = threaded.data[idx];
+                                if (tb.type == 1) add_import(L, r, tb.name, weak && !tb.ord ? "" : dylib_name(L, tb.ord));
+                            } else {
+                                bad = true;
+                            }
+                            put_ptr(L, r, 0);
+                        } else {
+                            const u64 val = auth ? (L->mi->header_vmaddr + (v & 0xFFFFFFFFull))
+                                                 : ((((v >> 43) & 0xFFull) << 56) | (v & 0x7FFFFFFFFFFull));
+                            put_ptr(L, r, val);
+                            vec_push(&L->relocs, r);
+                        }
+                        if (!next) break;
+                        cur_off += (u64)next * 8;
+                    }
+                } else {
+                    ok = false;
+                }
+                break;
+            }
+            default: ok = false; break;
         }
         if (bad) break;
     }
+    vec_free(&threaded);
     if (!ok || bad) mwarn(L->img, "bad %sbind opcodes", lazy ? "lazy " : weak ? "weak " : "");
 }
 
@@ -127,8 +179,9 @@ void macho_dyld_info(MachoLoader* L) {
 // ---- chained fixups ----
 
 enum : u16 {
-    PTR_64 = 2, PTR_32 = 3, PTR_32_CACHE = 4, PTR_32_FIRMWARE = 5, PTR_64_OFFSET = 6, PTR_64_KERNEL_CACHE = 8,
-    PTR_X86_64_KERNEL_CACHE = 11,
+    PTR_ARM64E = 1, PTR_64 = 2, PTR_32 = 3, PTR_32_CACHE = 4, PTR_32_FIRMWARE = 5, PTR_64_OFFSET = 6,
+    PTR_ARM64E_USERLAND = 7, PTR_64_KERNEL_CACHE = 8, PTR_ARM64E_USERLAND24 = 9, PTR_ARM64E_SHARED_CACHE = 10,
+    PTR_X86_64_KERNEL_CACHE = 11, PTR_ARM64E_FIRMWARE = 12,
 };
 
 namespace {
@@ -143,6 +196,38 @@ struct ChainedImport {
 static u32 chained_one(MachoLoader* L, Rva r, u16 fmt, u32 max_valid, const ChainedImport* imps, u32 nimp, bool* bad) {
     Image* img = L->img;
     const u64 hdr = L->mi->header_vmaddr;
+    if (fmt == PTR_ARM64E || fmt == PTR_ARM64E_USERLAND || fmt == PTR_ARM64E_USERLAND24 || fmt == PTR_ARM64E_FIRMWARE) {
+        const u64 v = rd64(img->mem + r);
+        const bool auth = (v >> 63) != 0;
+        const bool is_bind = ((v >> 62) & 1u) != 0;
+        const u32 next = (u32)(v >> 51) & 0x7FFu;
+        if (is_bind) {
+            const u32 ord = (u32)(v & (fmt == PTR_ARM64E_USERLAND24 ? 0xFFFFFFu : 0xFFFFu));
+            if (ord < nimp && L->imports.count < MAX_BINDS) add_import(L, r, imps[ord].name, dylib_name(L, imps[ord].ordinal));
+            else *bad = true;
+            put_ptr(L, r, 0);
+        } else {
+            if (auth) {
+                put_ptr(L, r, hdr + (v & 0xFFFFFFFFull));
+            } else {
+                const u64 target = v & 0x7FFFFFFFFFFull, high8 = (v >> 43) & 0xFFull;
+                const bool offset_from_hdr = fmt == PTR_ARM64E_USERLAND || fmt == PTR_ARM64E_USERLAND24;
+                put_ptr(L, r, (high8 << 56) | (offset_from_hdr ? (hdr + target) : target));
+            }
+            vec_push(&L->relocs, r);
+        }
+        return next;
+    }
+    if (fmt == PTR_ARM64E_SHARED_CACHE) {
+        const u64 v = rd64(img->mem + r);
+        const bool auth = (v >> 63) != 0;
+        const u32 next = (u32)(v >> 52) & 0x7FFu;
+        const u64 runtime_off = v & 0x3FFFFFFFFull;
+        const u64 high8 = auth ? 0 : ((v >> 34) & 0xFFull);
+        put_ptr(L, r, (high8 << 56) | (hdr + runtime_off));
+        vec_push(&L->relocs, r);
+        return next;
+    }
     if (fmt == PTR_64 || fmt == PTR_64_OFFSET) {
         const u64 v = rd64(img->mem + r);
         const u32 next = (u32)(v >> 51) & 0xFFF;
@@ -197,10 +282,16 @@ static u32 chained_one(MachoLoader* L, Rva r, u16 fmt, u32 max_valid, const Chai
     return 0;
 }
 
-static u32 chain_stride(u16 fmt) { return fmt == PTR_X86_64_KERNEL_CACHE ? 1 : 4; }
+static u32 chain_stride(u16 fmt) {
+    if (fmt == PTR_X86_64_KERNEL_CACHE) return 1;
+    if (fmt == PTR_ARM64E || fmt == PTR_ARM64E_USERLAND || fmt == PTR_ARM64E_USERLAND24 || fmt == PTR_ARM64E_SHARED_CACHE) return 8;
+    return 4;
+}
 
 static bool chained_format_ok(u16 fmt, bool is64) {
-    if (is64) return fmt == PTR_64 || fmt == PTR_64_OFFSET || fmt == PTR_64_KERNEL_CACHE || fmt == PTR_X86_64_KERNEL_CACHE;
+    if (is64) return fmt == PTR_64 || fmt == PTR_64_OFFSET || fmt == PTR_64_KERNEL_CACHE || fmt == PTR_X86_64_KERNEL_CACHE ||
+                     fmt == PTR_ARM64E || fmt == PTR_ARM64E_USERLAND || fmt == PTR_ARM64E_USERLAND24 ||
+                     fmt == PTR_ARM64E_SHARED_CACHE || fmt == PTR_ARM64E_FIRMWARE;
     return fmt == PTR_32 || fmt == PTR_32_CACHE || fmt == PTR_32_FIRMWARE;
 }
 
@@ -452,7 +543,13 @@ static bool sect_relocs_ok(const MachoLoader* L, const MachoSection* s) {
 
 enum { X86_64_UNSIGNED = 0, X86_64_SIGNED = 1, X86_64_BRANCH = 2, X86_64_GOT_LOAD = 3, X86_64_GOT = 4,
        X86_64_SUBTRACTOR = 5, X86_64_TLV = 9 };
+enum { ARM64_UNSIGNED = 0, ARM64_SUBTRACTOR = 1, ARM64_BRANCH26 = 2, ARM64_PAGE21 = 3, ARM64_PAGEOFF12 = 4,
+       ARM64_GOT_LOAD_PAGE21 = 5, ARM64_GOT_LOAD_PAGEOFF12 = 6, ARM64_POINTER_TO_GOT = 7,
+       ARM64_TLVP_LOAD_PAGE21 = 8, ARM64_TLVP_LOAD_PAGEOFF12 = 9, ARM64_ADDEND = 10 };
+enum { ARM_VANILLA = 0, ARM_PAIR = 1, ARM_SECTDIFF = 2, ARM_LOCAL_SECTDIFF = 3, ARM_PB_LA_PTR = 4,
+       ARM_BR24 = 5, THUMB_BR22 = 6, ARM_HALF = 8, ARM_HALF_SECTDIFF = 9 };
 enum { GENERIC_VANILLA = 0, GENERIC_PAIR = 1, GENERIC_SECTDIFF = 2, GENERIC_LOCAL_SECTDIFF = 4 };
+static constexpr u16 MACHO_ARM_THUMB_DEF = 0x0008;
 
 u32 macho_object_slots(MachoLoader* L) {
     const MachoInfo* mi = L->mi;
@@ -469,10 +566,14 @@ u32 macho_object_slots(MachoLoader* L) {
             Reloc r;
             read_reloc(L, s, i, &r);
             if (r.scattered || !r.ext || r.symnum >= L->nsyms || L->sym_slot[r.symnum] != RVA_NONE) continue;
+            if (L->img->arch == ARCH_ARM64 && r.type == ARM64_ADDEND) continue;
             NList nl;
             nlist_at(L, r.symnum, &nl);
             const bool undef = (nl.type & N_TYPE) == N_UNDF;
-            const bool got = L->is64 && (r.type == X86_64_GOT_LOAD || r.type == X86_64_GOT);
+            bool got = false;
+            if (L->img->arch == ARCH_X64) got = r.type == X86_64_GOT_LOAD || r.type == X86_64_GOT;
+            else if (L->img->arch == ARCH_ARM64)
+                got = r.type == ARM64_GOT_LOAD_PAGE21 || r.type == ARM64_GOT_LOAD_PAGEOFF12 || r.type == ARM64_POINTER_TO_GOT;
             if (undef || got) L->sym_slot[r.symnum] = count++;
         }
     }
@@ -510,6 +611,18 @@ static u64 field(const MachoLoader* L, Rva site, u32 length) {
     return v;
 }
 
+static u32 arm64_pageoff_shift(u32 insn) {
+    if ((insn & 0x1F000000u) == 0x11000000u) return 0;          // ADD/SUB immediate
+    if ((insn & 0x3B000000u) == 0x39000000u) {                  // LDR/STR unsigned offset
+        const u32 size = (insn >> 30) & 3u;
+        const u32 is_simd = (insn >> 26) & 1u;
+        const u32 opc = (insn >> 22) & 3u;
+        if (is_simd && size == 0 && (opc & 2u)) return 4;       // 128-bit Q
+        return size;
+    }
+    return 0;
+}
+
 // Objects keep the addresses their sections have in the file, so only extern relocations (whose field holds
 // just the addend on x86-64, or the value relative to address 0 on i386) need patching. Non-extern absolute
 // pointers become pointer sites as they are.
@@ -522,16 +635,113 @@ void macho_object_relocs(MachoLoader* L) {
         const Rva t = target >= img->base && target - img->base < img->mem_size ? (Rva)(target - img->base) : RVA_NONE;
         vec_push(&fixups, ObjFixup{ site, t, (u8)(1u << length), (u8)pcrel });
     };
+    auto fill_got = [&](u32 symnum) {
+        if (L->sym_slot && symnum < L->nsyms) {
+            NList nl;
+            nlist_at(L, symnum, &nl);
+            if ((nl.type & N_TYPE) != N_UNDF) {
+                const Rva slot = L->sym_slot[symnum];
+                put_ptr(L, slot, nl.value);
+                vec_push(&L->relocs, slot);
+            }
+        }
+    };
     u64 total = 0;
     for (u32 si = 0; si < mi->sect_count && total < MAX_REBASES; ++si) {
         const MachoSection* s = &mi->sects[si];
         if (!sect_relocs_ok(L, s)) continue;
+        i64 pending_addend = 0;
+        Rva addend_site = RVA_NONE;
         for (u32 i = 0; i < s->nreloc && total < MAX_REBASES; ++i, ++total) {
             Reloc r;
             read_reloc(L, s, i, &r);
             if (r.addr >= s->size) { ++bad; continue; }
             const Rva site = s->rva + r.addr;
             const u64 P = img->base + site;
+            if (img->arch == ARCH_ARM64) {
+                if (r.type == ARM64_ADDEND) {
+                    pending_addend = (i64)((i32)(r.symnum << 8) >> 8);
+                    addend_site = site;
+                    continue;
+                }
+                const i64 addend = addend_site == site ? pending_addend : 0;
+                addend_site = RVA_NONE;
+                if (r.type == ARM64_TLVP_LOAD_PAGE21 || r.type == ARM64_TLVP_LOAD_PAGEOFF12) continue;
+                if (r.type == ARM64_SUBTRACTOR) {
+                    if (i + 1 >= s->nreloc) { ++bad; break; }
+                    Reloc a;
+                    read_reloc(L, s, ++i, &a);
+                    u64 sa = 0, sb = 0;
+                    if (r.ext && !extern_target(L, r.symnum, false, &sb)) { ++bad; continue; }
+                    if (a.ext && !extern_target(L, a.symnum, false, &sa)) { ++bad; continue; }
+                    if (r.ext || a.ext) patch(L, site, r.length, field(L, site, r.length) + sa - sb);
+                    fix(site, r.length, 0, false);
+                    continue;
+                }
+                if (!r.ext) {
+                    if (r.type == ARM64_UNSIGNED && r.length == 3 && in_mem(img, site, 8)) vec_push(&L->relocs, site);
+                    fix(site, r.length, 0, r.pcrel);
+                    continue;
+                }
+                const bool got = r.type == ARM64_GOT_LOAD_PAGE21 || r.type == ARM64_GOT_LOAD_PAGEOFF12 || r.type == ARM64_POINTER_TO_GOT;
+                u64 S;
+                if (!extern_target(L, r.symnum, got, &S)) { ++bad; continue; }
+                if (got) fill_got(r.symnum);
+                const u64 SA = S + (u64)addend;
+                switch (r.type) {
+                    case ARM64_UNSIGNED: {
+                        const u64 A = field(L, site, r.length);
+                        patch(L, site, r.length, S + A);
+                        if (r.length == 3) vec_push(&L->relocs, site);
+                        fix(site, r.length, S, false);
+                        break;
+                    }
+                    case ARM64_BRANCH26:
+                        if (in_mem(img, site, 4)) {
+                            u32 insn = rd32(img->mem + site);
+                            const u32 imm26 = (u32)((SA - P) >> 2) & 0x03FFFFFFu;
+                            insn = (insn & ~0x03FFFFFFu) | imm26;
+                            patch(L, site, 2, insn);
+                        }
+                        fix(site, 2, S, true);
+                        break;
+                    case ARM64_PAGE21:
+                    case ARM64_GOT_LOAD_PAGE21:
+                        if (in_mem(img, site, 4)) {
+                            u32 insn = rd32(img->mem + site);
+                            const u64 target = got ? S : SA;
+                            const u32 imm = (u32)((i64)((target & ~0xFFFull) - (P & ~0xFFFull)) >> 12);
+                            insn = (insn & ~0x60FFFFE0u) | ((imm & 3u) << 29) | (((imm >> 2) & 0x7FFFFu) << 5);
+                            patch(L, site, 2, insn);
+                        }
+                        fix(site, 2, got ? 0 : S, true);
+                        break;
+                    case ARM64_PAGEOFF12:
+                    case ARM64_GOT_LOAD_PAGEOFF12:
+                        if (in_mem(img, site, 4)) {
+                            u32 insn = rd32(img->mem + site);
+                            const u64 target = got ? S : SA;
+                            const u32 shift = got ? 3u : arm64_pageoff_shift(insn);
+                            const u32 imm12 = (((u32)target & 0xFFFu) >> shift) & 0xFFFu;
+                            insn = (insn & ~(0xFFFu << 10)) | (imm12 << 10);
+                            patch(L, site, 2, insn);
+                        }
+                        fix(site, 2, got ? 0 : S, false);
+                        break;
+                    case ARM64_POINTER_TO_GOT:
+                        if (r.pcrel) {
+                            patch(L, site, 2, S - P);
+                            fix(site, 2, 0, true);
+                        } else {
+                            patch(L, site, r.length, S);
+                            if (r.length == 3) vec_push(&L->relocs, site);
+                            fix(site, r.length, 0, false);
+                        }
+                        break;
+                    default: break;
+                }
+                continue;
+            }
             if (L->is64) {
                 if (r.type == X86_64_SUBTRACTOR) {           // pair: SUBTRACTOR (B) + UNSIGNED (A): A - B + addend
                     if (i + 1 >= s->nreloc) { ++bad; break; }
@@ -552,21 +762,74 @@ void macho_object_relocs(MachoLoader* L) {
                 const bool got = r.type == X86_64_GOT_LOAD || r.type == X86_64_GOT;
                 u64 S;
                 if (!extern_target(L, r.symnum, got, &S)) { ++bad; continue; }
-                if (got && L->sym_slot && r.symnum < L->nsyms) {          // GOT slot of a defined symbol: holds it
-                    NList nl;
-                    nlist_at(L, r.symnum, &nl);
-                    if ((nl.type & N_TYPE) != N_UNDF) {
-                        const Rva slot = L->sym_slot[r.symnum];
-                        put_ptr(L, slot, nl.value);
-                        vec_push(&L->relocs, slot);
-                    }
-                }
+                if (got) fill_got(r.symnum);
                 const u64 A = field(L, site, r.length);
                 fix(site, r.length, got ? 0 : S, r.pcrel);
                 if (r.pcrel) patch(L, site, r.length, S + A - (P + (1u << r.length)));
                 else {
                     patch(L, site, r.length, S + A);
                     if (r.type == X86_64_UNSIGNED && r.length == 3) vec_push(&L->relocs, site);
+                }
+            } else if (img->arch == ARCH_ARM32) {
+                if (r.scattered) {
+                    fix(site, r.length, 0, r.pcrel);
+                    if (r.type == ARM_SECTDIFF || r.type == ARM_LOCAL_SECTDIFF || r.type == ARM_PB_LA_PTR ||
+                        r.type == ARM_HALF || r.type == ARM_HALF_SECTDIFF) ++i;
+                    else if (r.type == ARM_VANILLA && !r.pcrel && r.length == 2 && in_mem(img, site, 4)) vec_push(&L->relocs, site);
+                    continue;
+                }
+                if (r.type == ARM_HALF || r.type == ARM_HALF_SECTDIFF) { ++i; continue; }
+                if (!r.ext) {
+                    if (r.type == ARM_VANILLA && !r.pcrel && r.length == 2 && in_mem(img, site, 4)) vec_push(&L->relocs, site);
+                    fix(site, r.length, 0, r.pcrel);
+                    continue;
+                }
+                u64 S;
+                if (!extern_target(L, r.symnum, false, &S)) { ++bad; continue; }
+                NList nl = {};
+                nlist_at(L, r.symnum, &nl);
+                const bool thumb_target = ((nl.desc & MACHO_ARM_THUMB_DEF) != 0) || ((S & 1u) != 0);
+                const u64 S_clean = S & ~1ull;
+                if (r.type == ARM_VANILLA) {
+                    fix(site, r.length, S_clean, r.pcrel);
+                    patch(L, site, r.length, field(L, site, r.length) + (thumb_target ? (S_clean | 1u) : S_clean));
+                    if (!r.pcrel && r.length == 2) vec_push(&L->relocs, site);
+                } else if (r.type == ARM_BR24 && in_mem(img, site, 4)) {
+                    u32 insn = rd32(img->mem + site);
+                    const i64 A = (i64)((i32)((insn & 0x00FFFFFFu) << 8) >> 6);
+                    const i64 delta = (i64)(S_clean + (u64)A) - (i64)P;
+                    if (thumb_target && (insn & 0x0F000000u) == 0x0B000000u) {
+                        const u32 h = ((u32)delta >> 1) & 1u;
+                        insn = 0xFA000000u | (h << 24) | (((u32)delta >> 2) & 0x00FFFFFFu);
+                    } else {
+                        insn = (insn & 0xFF000000u) | (((u32)delta >> 2) & 0x00FFFFFFu);
+                    }
+                    patch(L, site, 2, insn);
+                    fix(site, 2, S_clean, true);
+                } else if (r.type == THUMB_BR22 && in_mem(img, site, 4)) {
+                    u16 hw1 = rd16(img->mem + site), hw2 = rd16(img->mem + site + 2);
+                    const u32 sb = (hw1 >> 10) & 1u;
+                    const u32 j1 = (hw2 >> 13) & 1u, j2 = (hw2 >> 11) & 1u;
+                    const u32 i1 = (~(j1 ^ sb)) & 1u, i2 = (~(j2 ^ sb)) & 1u;
+                    const u32 imm25 = (sb << 24) | (i1 << 23) | (i2 << 22) | (((u32)hw1 & 0x3FFu) << 12) | (((u32)hw2 & 0x7FFu) << 1);
+                    const i64 A = (i64)((i32)(imm25 << 7) >> 7);
+                    i64 delta;
+                    if (!thumb_target) {
+                        delta = (i64)(S_clean + (u64)A + 4) - (i64)((P + 4) & ~3ull);
+                        hw2 &= ~0x1001u;
+                    } else {
+                        delta = (i64)(S_clean + (u64)A) - (i64)P;
+                        hw2 |= 0x1000u;
+                    }
+                    const u32 u = (u32)delta;
+                    const u32 ns = (u >> 24) & 1u, ni1 = (u >> 23) & 1u, ni2 = (u >> 22) & 1u;
+                    const u32 nj1 = (~ni1 ^ ns) & 1u, nj2 = (~ni2 ^ ns) & 1u;
+                    hw1 = (u16)((hw1 & 0xF800u) | (ns << 10) | ((u >> 12) & 0x3FFu));
+                    hw2 = (u16)((hw2 & 0xD000u) | (nj1 << 13) | (nj2 << 11) | ((u >> 1) & 0x7FFu));
+                    if (!thumb_target) hw2 &= ~1u;
+                    patch(L, site, 1, hw1);
+                    patch(L, site + 2, 1, hw2);
+                    fix(site, 2, S_clean, true);
                 }
             } else {
                 if (r.scattered) {

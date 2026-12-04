@@ -182,19 +182,11 @@ MF_MANIFEST_REGISTER(s_manifest);
 
 // ---- metadata tables ----
 
-struct SeqPoint {
-    u32 method;                 // MethodDef rid
-    u32 il;
-    u32 doc;                    // Document rid
-    u32 sl, sc, el, ec;
-    bool hidden;
-};
-
 struct TabState {
     const CliModule* c;
     const CliMeta* pdb;         // embedded or next to the file, null
     CliMeta ext;                // a portable PDB read from beside the file
-    SeqPoint* seq; u32 seq_count;
+    CliSeqPoint* seq; u32 seq_count;
 };
 
 bool read_file_pdb(const MfSource* src, TabState* st) {
@@ -227,61 +219,22 @@ bool read_file_pdb(const MfSource* src, TabState* st) {
 void decode_seq(const MfSource* src, TabState* st) {
     const CliMeta* p = st->pdb;
     const u32 rows = p ? cli_rows(p, CLT_METHODDEBUGINFO) : 0;
-    Vec<SeqPoint> v = {};
-    for (u32 r = 1; r <= rows && v.count < (1u << 22); ++r) {
-        const u8* b;
-        u32 n;
-        if (!cli_blob(p, cli_cell(p, CLT_METHODDEBUGINFO, r, 1), &b, &n) || !n) continue;
-        const u8* q = b;
-        const u8* end = b + n;
-        u32 local_sig, doc = cli_cell(p, CLT_METHODDEBUGINFO, r, 0);
-        if (!cli_uncompress(&q, end, &local_sig)) continue;
-        if (!doc && !cli_uncompress(&q, end, &doc)) continue;
-        u32 il = 0, line = 0, col = 0;
-        bool first = true, first_visible = true;
-        while (q < end) {
-            u32 d_il;
-            if (!cli_uncompress(&q, end, &d_il)) break;
-            if (!first && d_il == 0) {                  // document record
-                if (!cli_uncompress(&q, end, &doc)) break;
-                continue;
-            }
-            il = first ? d_il : il + d_il;
-            first = false;
-            u32 dlines;
-            if (!cli_uncompress(&q, end, &dlines)) break;
-            i32 dcols;
-            if (dlines == 0) {
-                u32 u;
-                if (!cli_uncompress(&q, end, &u)) break;
-                dcols = (i32)u;
-            } else if (!cli_uncompress_signed(&q, end, &dcols)) break;
-            SeqPoint sp = { r, il, doc, 0, 0, 0, 0, false };
-            if (dlines == 0 && dcols == 0) {
-                sp.hidden = true;
-            } else {
-                if (first_visible) {
-                    u32 a, c;
-                    if (!cli_uncompress(&q, end, &a) || !cli_uncompress(&q, end, &c)) break;
-                    line = a;
-                    col = c;
-                    first_visible = false;
-                } else {
-                    i32 a, c;
-                    if (!cli_uncompress_signed(&q, end, &a) || !cli_uncompress_signed(&q, end, &c)) break;
-                    line += (u32)a;
-                    col += (u32)c;
-                }
-                sp.sl = line;
-                sp.sc = col;
-                sp.el = line + dlines;
-                sp.ec = col + (u32)dcols;
-            }
-            if (!vec_push(&v, sp)) break;
+    Vec<CliSeqPoint> v = {};
+    Vec<CliSeqPoint> scratch = {};
+    constexpr u32 MAX_TOTAL = 1u << 22;
+    constexpr u32 MAX_PER_METHOD = 65536;
+    if (rows && vec_reserve(&scratch, MAX_PER_METHOD)) {
+        for (u32 r = 1; r <= rows && v.count < MAX_TOTAL; ++r) {
+            const u32 room = MAX_TOTAL - v.count;
+            const u32 cap = room < MAX_PER_METHOD ? room : MAX_PER_METHOD;
+            const u32 n = cli_pdb_decode_method_seq(p, r, scratch.data, cap);
+            for (u32 i = 0; i < n; ++i)
+                if (!vec_push(&v, scratch.data[i])) break;
         }
     }
-    st->seq = arena_push_array<SeqPoint>(src->arena, v.count ? v.count : 1);
-    if (st->seq && v.count) memcpy(st->seq, v.data, (size_t)v.count * sizeof(SeqPoint));
+    vec_free(&scratch);
+    st->seq = arena_push_array<CliSeqPoint>(src->arena, v.count ? v.count : 1);
+    if (st->seq && v.count) memcpy(st->seq, v.data, (size_t)v.count * sizeof(CliSeqPoint));
     st->seq_count = st->seq ? v.count : 0;
     vec_free(&v);
 }
@@ -299,25 +252,6 @@ void* open_state(const MfSource* src) {
 const CliMeta* meta_of(const TabState* st, u8 table) {
     if (!st || !st->c) return nullptr;
     return table >= CLT_DOCUMENT ? st->pdb : &st->c->meta;
-}
-
-// Document name blob: separator byte + parts (blob indices of UTF-8 pieces).
-void doc_name(const CliMeta* p, u32 blob, CliOut* o) {
-    const u8* b;
-    u32 n;
-    if (!cli_blob(p, blob, &b, &n) || !n) return;
-    const u8* q = b + 1;
-    const u8* end = b + n;
-    bool firstp = true;
-    while (q < end) {
-        u32 part;
-        if (!cli_uncompress(&q, end, &part)) break;
-        if (!firstp && b[0]) { const char sep = (char)b[0]; cli_put(o, &sep, 1); }
-        firstp = false;
-        const u8* s;
-        u32 sn;
-        if (part && cli_blob(p, part, &s, &sn)) cli_put(o, (const char*)s, sn);
-    }
 }
 
 // Short text for a token: type / member names, else the row's name column.
@@ -342,7 +276,7 @@ void token_text(const TabState* st, u32 tok, CliOut* o, bool with_token = true) 
             cli_put(o, cli_string(m, cli_cell(m, CLT_MEMBERREF, cli_tok_rid(tok), 1)));
             return;
         }
-        case CLT_DOCUMENT: doc_name(m, cli_cell(m, CLT_DOCUMENT, cli_tok_rid(tok), 0), o); return;
+        case CLT_DOCUMENT: cli_pdb_doc_name(m, cli_cell(m, CLT_DOCUMENT, cli_tok_rid(tok), 0), o); return;
         default: break;
     }
     const CliTableDesc* d = cli_table_desc(t);
@@ -399,7 +333,7 @@ bool generic_cell(const TabState* st, u8 table, u32 row, u32 col, MfCell* out, c
                 const u32 ctor = cli_coded_token(CLC_CUSTOMATTRIBUTETYPE, cli_cell(m, table, rid, 1));
                 if (cli_blob(m, v, &p, &n)) cli_ca_text(&o, m, ctor, p, n);
             } else if (table == CLT_DOCUMENT && c == 0) {
-                doc_name(m, v, &o);
+                cli_pdb_doc_name(m, v, &o);
             } else {
                 const u8* p;
                 u32 n;
@@ -547,7 +481,7 @@ const MfColumn SEQ_COLS[] = { { "method", MFC_HEX, 10 }, { "il", MFC_HEX, 6 }, {
 u32 seq_rows(const MfSource*, void* st) { const TabState* s = (const TabState*)st; return s ? s->seq_count : 0; }
 bool seq_cell(const MfSource*, void* stp, u32 row, u32 col, MfCell* out, char* buf, u32 cap) {
     const TabState* st = (const TabState*)stp;
-    const SeqPoint& s = st->seq[row];
+    const CliSeqPoint& s = st->seq[row];
     CliOut o = cli_out(buf, cap);
     switch (col) {
         case 0: out->num = cli_tok(CLT_METHODDEF, s.method); return true;
@@ -564,7 +498,7 @@ bool seq_cell(const MfSource*, void* stp, u32 row, u32 col, MfCell* out, char* b
         case 6: out->num = s.ec; return !s.hidden;
         case 7:
             if (s.hidden) cli_put(&o, "(hidden) ");
-            doc_name(st->pdb, cli_cell(st->pdb, CLT_DOCUMENT, s.doc, 0), &o);
+            cli_pdb_doc_name(st->pdb, cli_cell(st->pdb, CLT_DOCUMENT, s.doc, 0), &o);
             out->str = buf;
             return true;
     }
@@ -614,11 +548,18 @@ bool r2r_cell(const MfSource*, void* stp, u32 row, u32 col, MfCell* out, char* b
     const CliR2rMethod& x = st->c->r2r_methods[row];
     CliOut o = cli_out(buf, cap);
     switch (col) {
-        case 0: out->num = cli_tok(CLT_METHODDEF, x.method_rid); return true;
+        case 0: out->num = x.method_rid ? cli_tok(CLT_METHODDEF, x.method_rid) : 0; return true;
         case 1: out->num = x.begin; return true;
         case 2: out->num = x.end > x.begin ? x.end - x.begin : 0; return true;
-        case 3: out->num = st->c->bodies[x.method_rid - 1].hdr != RVA_NONE ? st->c->bodies[x.method_rid - 1].code : RVA_NONE; return true;
-        case 4: cli_member_text(&o, &st->c->meta, cli_tok(CLT_METHODDEF, x.method_rid), nullptr); out->str = buf; return true;
+        case 3:
+            out->num = x.method_rid && x.method_rid <= cli_rows(&st->c->meta, CLT_METHODDEF) && st->c->bodies[x.method_rid - 1].hdr != RVA_NONE
+                           ? st->c->bodies[x.method_rid - 1].code : RVA_NONE;
+            return true;
+        case 4:
+            if (x.name && x.name[0]) cli_put(&o, x.name);
+            else if (x.method_rid) cli_member_text(&o, &st->c->meta, cli_tok(CLT_METHODDEF, x.method_rid), nullptr);
+            out->str = buf;
+            return true;
     }
     return false;
 }

@@ -20,7 +20,7 @@ const Expect EXPECT[] = {
       { "super.onCreate(", "this.setContentView(0x7F090000);", "(TextView)this.findViewById(", "new StringBuilder().append(",
         "Log.i(\"peregrine\", ", "new MainActivity$0().run();" } },
     { "com.peregrine.apk.Payloads.sparse", { "switch (x)", "case 0x11170:", "case 10:", "return 4;" } },
-    { "com.peregrine.apk.Payloads.packed", { "switch (x - 1)", "return 500;", "return 0;" } },
+    { "com.peregrine.apk.Payloads.packed", { "switch (x)", "case 1:", "case 5:", "return 500;", "return 0;" } },
     { "com.peregrine.fx.Flow.resources",
       { "new ByteArrayInputStream(data)", "try {", "} catch (Throwable ", ".addSuppressed(", ".close();", "throw " } },
     { "com.peregrine.fx.Flow.sync", { "__monitor_enter(out);", "out.add(\"synced\");", "__monitor_exit(" } },

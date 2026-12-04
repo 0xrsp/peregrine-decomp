@@ -30,7 +30,7 @@ const Expect EXPECT[] = {
       { "try {", "} catch (DivideByZeroException v", "throw new InvalidOperationException(\"wrapped\", v", "} finally {", "++;",
         "} catch (InvalidOperationException) {", "} catch {", "__monitor_enter(" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Program::Main",
-      { "new Circle(2.0)", ".Changed += ", ".Radius = 3.0;", "Console.WriteLine(", "args.Length", ".MoveNext()", ".Dispose();",
+      { "new Circle(2.0)", ".Changed += ", ".Radius = 3.0;", "Console.WriteLine(", "args.Length", ".MoveNext()", "using (",
         "int Peregrine.Fixture.Program::Main(string[] args)" } },
     { "dotnet_cs_basic.exe", "Peregrine.Fixture.Program::Switch",
       { "string Peregrine.Fixture.Program::Switch(string key)", "new Dictionary<string, int>(7)", ".Add(\"seven\", 6);",

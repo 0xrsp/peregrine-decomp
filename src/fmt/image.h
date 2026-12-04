@@ -5,7 +5,10 @@
 
 struct Arena;
 
-enum Arch : u8 { ARCH_NONE, ARCH_X86, ARCH_X64, ARCH_X86_16 };
+enum Arch : u8 { ARCH_NONE, ARCH_X86, ARCH_X64, ARCH_X86_16, ARCH_ARM32, ARCH_ARM64 };
+inline bool arch_is_x86(Arch a) { return a == ARCH_X86 || a == ARCH_X64 || a == ARCH_X86_16; }
+inline bool arch_is_arm(Arch a) { return a == ARCH_ARM32 || a == ARCH_ARM64; }
+inline bool arch_is_64(Arch a) { return a == ARCH_X64 || a == ARCH_ARM64; }
 
 enum Format : u8 {
     FMT_UNKNOWN, FMT_PE, FMT_TE, FMT_ELF, FMT_MACHO, FMT_COFF_OBJ, FMT_ELF_REL, FMT_MACHO_OBJ, FMT_RAW,
@@ -21,17 +24,25 @@ enum Format : u8 {
 // Instruction set of a code range (docs/MANAGED.md §2.4, fmt/vm/isa.h). The x86 rows wrap arch/x86 (Zydis); the VM
 // rows are registered by the format code (ISA_REGISTER). Image.isa is the default for the whole image, IsaRange
 // marks code whose ISA differs (IL bodies inside a mixed-mode .NET image).
-enum Isa : u8 { ISA_X86_16, ISA_X86, ISA_X64, ISA_WASM, ISA_CIL, ISA_DALVIK, ISA_JVM, ISA_PYC,
+enum Isa : u8 { ISA_X86_16, ISA_X86, ISA_X64, ISA_ARM32, ISA_THUMB, ISA_ARM64,
+                ISA_WASM, ISA_CIL, ISA_DALVIK, ISA_JVM, ISA_PYC,
                 ISA_TEST,           // tests/ only: proves the seam with a toy bytecode
                 ISA_COUNT };
 inline bool isa_is_x86(u8 isa) { return isa <= ISA_X64; }
+inline bool isa_is_arm(u8 isa) { return isa >= ISA_ARM32 && isa <= ISA_ARM64; }
+inline bool isa_is_native(u8 isa) { return isa <= ISA_ARM64; }
+inline bool isa_is_vm(u8 isa) { return isa > ISA_ARM64 && isa < ISA_COUNT; }
 struct IsaRange { Rva rva; u32 size; u8 isa; };
 
 // How the image's addresses relate to the file (MANAGED.md §2.3). Saved in the .pgdb with LAYOUT_VERSION: a layout
 // change would move user records (bundle members are placed by this code, not by the file).
 enum ImageLayout : u8 { LAYOUT_REAL, LAYOUT_FLAT, LAYOUT_BUNDLE };
 
-enum Abi : u8 { ABI_NONE, ABI_WIN64, ABI_WIN32, ABI_SYSV64, ABI_SYSV32, ABI_DARWIN64, ABI_DARWIN32, ABI_UEFI };
+enum Abi : u8 {
+    ABI_NONE, ABI_WIN64, ABI_WIN32, ABI_SYSV64, ABI_SYSV32, ABI_DARWIN64, ABI_DARWIN32, ABI_UEFI,
+    ABI_WIN64_ARM64, ABI_WIN32_ARM, ABI_AAPCS64, ABI_AAPCS32, ABI_DARWIN_ARM64, ABI_DARWIN_ARM32,
+    ABI_UEFI_ARM64, ABI_UEFI_ARM32,
+};
 
 // Symbol provided by the file itself (ELF symtab / dynsym, Mach-O nlist, COFF symbol table, ...). PE exports and
 // imports keep their own tables; this one is for everything else.
@@ -178,8 +189,17 @@ struct Image {
 };
 // ISA of the code at `rva`: the IsaRange covering it, else the image default.
 u8 image_isa_at(const Image* img, Rva rva);
-// Default ISA for an x86 arch (ISA_X86_16 / ISA_X86 / ISA_X64).
-inline u8 isa_of_arch(Arch a) { return a == ARCH_X86_16 ? (u8)ISA_X86_16 : a == ARCH_X86 ? (u8)ISA_X86 : (u8)ISA_X64; }
+// Default ISA for a native arch.
+inline u8 isa_of_arch(Arch a) {
+    switch (a) {
+        case ARCH_X86_16: return ISA_X86_16;
+        case ARCH_X86:    return ISA_X86;
+        case ARCH_X64:    return ISA_X64;
+        case ARCH_ARM32:  return ISA_ARM32;
+        case ARCH_ARM64:  return ISA_ARM64;
+        default:          return ISA_X64;
+    }
+}
 
 // Detects the format (or uses opts->format) and calls the matching loader (fmt/load.cpp). `opts` may be null.
 bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
@@ -204,7 +224,7 @@ inline bool image_is_exec(const Image* img, Rva rva) {
 }
 // Pointer-sized value stored at `rva` (8 bytes on x64, 4 on x86, 2 on x86-16: a near offset in its segment); false if
 // it doesn't fit in the image.
-inline u32 image_ptr_size(const Image* img) { return img->arch == ARCH_X64 ? 8 : img->arch == ARCH_X86_16 ? 2 : 4; }
+inline u32 image_ptr_size(const Image* img) { return arch_is_64(img->arch) ? 8 : img->arch == ARCH_X86_16 ? 2 : 4; }
 bool image_read_ptr(const Image* img, Rva rva, u64* out);
 // x86-16 far pointer (offset, segment) at `rva` as a linear address (seg * 16 + off).
 bool image_read_far_ptr(const Image* img, Rva rva, u64* linear);

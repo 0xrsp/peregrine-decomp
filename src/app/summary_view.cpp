@@ -244,7 +244,8 @@ void summary_view_draw() {
         kv("Symbols", "%u, function starts %u", img->sym_count, img->func_start_count);
     }
     if (img->debug.present) kv("PDB", "%s", img->debug.pdb_path);
-    if (!isa_is_x86(img->isa) || img->isa_range_count) kv("ISA", "%s%s", isa_name(img->isa), img->isa_range_count ? " + bytecode ranges" : "");
+    if (!isa_is_native(img->isa) || img->isa_range_count)
+        kv("ISA", "%s%s", isa_name(img->isa), img->isa_range_count ? (img->vm ? " + bytecode ranges" : " + mixed ISA ranges") : "");
     if (const VmModule* m = img->vm)
         kv("Module", "%s: %u types, %u methods, %u refs, %u literals", isa_name(m->isa), m->type_count, m->method_count, m->ref_count,
            m->string_count);

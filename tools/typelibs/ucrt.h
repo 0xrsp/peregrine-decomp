@@ -46,3 +46,6 @@
 #include <wctype.h>
 #include <vcruntime.h>
 #include <intrin.h>
+
+int main(int argc, char** argv, char** envp);
+int wmain(int argc, wchar_t** argv, wchar_t** envp);

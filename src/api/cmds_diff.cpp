@@ -461,7 +461,8 @@ static bool cmd_corpus(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
             const CorpusProg& p = c.progs.data[i];
             out_obj_begin(o, nullptr);
             out_u64(o, "functions", p.func_count, 7);
-            out_text(o, "  %-6s ", p.arch == ARCH_X64 ? "x64" : p.arch == ARCH_X86 ? "x86" : p.arch == ARCH_X86_16 ? "x86-16" : "?");
+            out_text(o, "  %-6s ", p.arch == ARCH_X64 ? "x64" : p.arch == ARCH_X86 ? "x86" : p.arch == ARCH_X86_16 ? "x86-16"
+                                 : p.arch == ARCH_ARM64 ? "arm64" : p.arch == ARCH_ARM32 ? "arm32" : "?");
             out_str(o, "label", corpus_name(&c, p.name));
             out_text(o, "\n");
             out_obj_end(o);

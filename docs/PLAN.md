@@ -1,9 +1,11 @@
 # peregrine-decomp — What's left
 
 Milestones M0–M12 are done (relative parity with Ghidra / Binary Ninja for x86 in native formats), and so are the
-managed / bytecode / packaged formats M13–M18 + T4 for group A (as built: [MANAGED.md](MANAGED.md)) and the emulator
-sandbox (steps 1–5). This file lists only the work that remains; remove items as they land. Architecture, decisions
-and measurements: [DESIGN.md](DESIGN.md).
+managed / bytecode / packaged formats M13–M18 + T4 for group A (as built: [MANAGED.md](MANAGED.md)), the emulator
+sandbox (steps 1–5), and the Wave 1–2 native analysis & decompiler sweeps on `feat/analysis-decomp-arm`. This file
+lists only the work that remains; remove items as they land. Detailed continuation plans: [HANDOFF_PLAN.md](HANDOFF_PLAN.md)
+(remaining Managed T4 + Group B + ARM32/ARM64 via vendored VIXL) and [ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md) (future
+unified `pgisa` x86/ARM encoder+decoder). Architecture, decisions and measurements: [DESIGN.md](DESIGN.md).
 
 ## Later (in scope, not started)
 
@@ -59,38 +61,8 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 h
 - **GUI**: rebindable keys; search over the decompiler output; saving moved graph nodes / views in the database;
   graph node grouping; first-frame `members_view` cost (~230 ms on libcef.dll).
 - **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
-- **Analysis**: feed VSA results back into the analysis (indirect jumps / calls); jump-reached fragments that analysis
-  splits into their own function (deadlock.exe sub_140011B60) should belong to their parent.
-- **Program main** (DESIGN.md §6.5):
-  - Static-CRT main with no signature names on the helpers is taken as narrow; the helpers' code doesn't show it.
-  - Delphi, Go and Rust entry points (`main.main` / `std::rt::lang_start`), and x86 ELF PIE when the GOT slot isn't
-    resolved.
-- **Run-time imports** (DESIGN.md §6.5):
-  - API hashing left over (the catalog covers the rest, DESIGN.md §12 2026-12-02):
-    - Algorithms outside the catalog: run the walker in the emulator's function mode (x64) against a fake PEB whose
-      loader list holds the real System32 DLLs mapped at their bases; the export address table read it makes
-      names the export, whatever the hash. Would also run SysWhispers / RecycledGate stubs up to the `syscall`.
-    - Data-only hashes: donut's instance (`iv`, then `maru(api) ^ maru(dll)` per API, plaintext before the encrypted
-      part); hash arrays walked by a loop (a table of dwords passed to the resolver).
-    - SysWhispers 1: per-build SSN chains (`cmp [rax+120h], build` ... `mov eax, ssn`) against j00ru's tables.
-    - Hell's Gate `HellDescent(...)` calls named through `HellsGate(table.X.wSystemCall)` (the entry's hash).
-    - Plain-string walkers (peb_lookup, FreshyCalls' `CallSyscall("NtX")`, BananaPhone's `GetSysID("NtX")`) as
-      resolvers by name; HashDB rows not ported (chrysalis, d0nut, danabot, single_camper, murmur2_lummas, crc64).
-    - CallObfuscator (`.cobf` TLS callback rewriting the IAT) and VMProtect / Themida import stubs.
-    - Big programs that only look like API hashing: libcef.dll still finds ~3.9 k uncracked candidates in
-      ~4.2 k "lookups" (`dynimports --all`) and tries 1.03 M schemes (~2 s of crack). Fewer hash functions (a hash
-      loop next to an export walker it is reached from), or a cap on seeds / XOR keys per group.
-  - Names held in a table and resolved in a loop (`try_get_function_slow`, CRT `module_names` arrays).
-  - Names from stack strings or decrypted at run time (xorstr): needs the emulator's function mode.
-  - `LdrGetProcedureAddress` / `MmGetSystemRoutineAddress` (`ANSI_STRING` / `UNICODE_STRING` arguments).
-  - Calls through an ordinal lookup (`GetProcAddress(h, (LPCSTR)9)`) are unnamed in decompiled C
-    (`an_dynimport_use` needs a name); no delay-load fixture (the no-CRT link has no delayimp helper).
-  - x86 stdcall pops are known only for the resolver functions: after any other stdcall call without `add esp` the
-    esp offset is unknown (dynimp.c x86 /O2 `fx_from_built`: `swprintf_s` pops merged into a later `add esp`).
-  - Handles that meet at a join (`h = Plat_FindModuleByName("engine2"); if (!h) h = Plat_LoadModule("engine2")`) and
-    looked-up library loaders by name (`*LoadModule`): deadlock.exe's `Source2Main` has no library.
-  - `project_add_dependencies` (image only) doesn't see run-time libraries of programs it adds: only implicit
-    projects do.
+- **Run-time imports**: no delay-load fixture (the no-CRT link has no delayimp helper).
+- **Unified ISA engine**: future `pgisa` x86/ARM encoder+decoder to replace Zydis + VIXL ([ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md)).
 - **Projects (GUI)**: remove a program, add files through a dialog, show `dyn_` links in the callers table with
   their kind.
 - **Debug info / formats**: `.dwp` packages; DWARF in relocatable `.o` (relocations not applied); ObjC1 protocols /
@@ -179,39 +151,12 @@ Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' not
 
 ## Decompiler leftovers
 
-From the two sweeps over deadlock.exe (DESIGN.md §14: gotos 1 540 → 523, `__insert` 233 → 18, `in_` reads 235 → 10).
+Native structuring, data-flow, type/expression, role-name, call-summary, intrinsic, and parallel-pipeline items from
+the deadlock.exe sweeps landed in Wave 2 (`aaf87b3`). Remaining speed follow-ups:
 
-- **Structuring**: ~290 forward skips out of nested ifs into multi-predecessor joins (incl. `__crt_strtox` digit-range
-  chains that need IR-level reverse jump threading), ~80 multi-exit loop exits, `sub ecx, 1; jz` switch chains through
-  a phi not seen as compare trees, shared return tails over the copy limit; irreducible regions (no node splitting);
-  `__except` handlers inside the function and Itanium landing pads inlined (still references); x86 SEH try levels as
-  blocks; `call f; int3` after a returning function prints `__debugbreak()`; an inlined `__finally` printing
-  `return f(...)`.
-- **Data flow**: 18 `__insert` (16-byte struct values built on the stack, partial writes before an `int` argument,
-  `_alloca_probe`); 47 locals read before assignment (`_ReturnAddress()` as `arg_0`, values only known from a branch
-  condition); x86 `_SEH_prolog4` frames give ~3 000 `in_ebp` in SysWOW64 kernel32; x86 inlined /GS with `push eax`;
-  `fldcw` dropped (rounding mode); x86 64-bit returns in edx:eax lose the high half.
-- **Types / expressions**: variadic signatures print spilled registers instead of `...`; function-pointer parameters
-  print as invalid C (`long long (*)(void) a1`); double parameters as `__int64`; 38 `return 0xFFFFFFFF` in functions
-  whose return was voted unsigned; 347 `(char *)p + n` that match no field; a stack local named like a parameter
-  (`arg_20`); x86 `ja` bound checks printed signed.
-- **Role names** (`DFO_NAMES`, flag words `fl<n>` done): loop counters / indexes, booleans, lengths / sizes; stack
-  slots without debug names (`var_18` used as flags); flag words split by a `(int)` truncation get two names (`fl1` /
-  `fl2` in an x64 /O2 loop).
-- **Calls**: SysV x86-64 va_start (register save area) not detected; argument positions a callee doesn't read print
-  whatever the register holds; one over-approximated summary (sub_14001F978); x86 two-level switch not resolved in
-  `__libm_error_support`.
-- **Intrinsics**: `rdrand`, `rdtscp`, `rdpmc`, `lock cmpxchg16b` (`_InterlockedCompareExchange128`), `repe cmps` /
-  `scas`, `lsl`.
-- **Speed**: the target is < 50 ms per large function; ntdll sub_1801152C4 (9 162 instructions) takes ~110–150 ms
-  (optimizer sweeps over ~29 k ops, twice because of the re-lift; the optimizer is incremental since 2026-12-02, not
-  re-measured per function), sub_18010F59C 67–88 ms.
-- **Speed, after the profiler pass** (DESIGN.md §12 / §14, 2026-12-02): the parallel export's main thread spends ~1/3
-  waiting and the rest emitting refed functions and replaying; ideas: PIR snapshots in memos (a failed nested replay
-  skips the PIR stage), claims so two workers don't infer the same callee, the segment heap (CRT heap contention).
-  The single-function `decompile` / GUI path gets no threads yet (nested type decompiles could be speculated the same
-  way). The emitter still copies prototypes through `decomp_proto` (~1 %; `decomp_proto_ref` exists). `open` is
-  1.1–1.5 s for 16 DLLs, the largest share in cfg and discovery.
+- **Speed**: re-measure very large functions (`ntdll` `sub_1801152C4`, `sub_18010F59C`) against the < 50 ms target now
+  that the incremental optimizer and pre-lift escape scan are in place; segment-heap / CRT heap contention profiling on
+  parallel export; `open` is 1.1–1.5 s for 16 DLLs (largest share in CFG and discovery).
 
 ## Open questions
 

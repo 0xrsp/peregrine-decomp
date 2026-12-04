@@ -7,8 +7,10 @@
 // Field lists are tables keyed by layout version (version * 10), from the libil2cpp headers of each Unity release and
 // the published descriptions of the 35+ layouts: no per-version branches in the decoder.
 #include "fmt/il2cpp/il2.h"
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -28,13 +30,13 @@ const SecSpec k_secs[IL2S_COUNT] = {
     { 0, ANY }, { 0, ANY },
     { 0, 241 },                 // rgctxEntries
     { 0, ANY }, { 0, ANY },     // images, assemblies
-    { 0, 245 }, { 0, 245 },     // metadataUsageLists / Pairs
-    { 0, ANY }, { 0, ANY },     // fieldRefs, referencedAssemblies
-    { 0, 272 }, { 0, 272 },     // attributesInfo, attributeTypes
-    { 290, ANY }, { 290, ANY }, // attributeData, attributeDataRange
-    { 0, ANY }, { 0, ANY }, { 0, ANY },     // unresolved virtual call types / ranges, WinRT type names
-    { 270, ANY },               // windowsRuntimeStrings
-    { 0, ANY },                 // exportedTypeDefinitions
+    { 190, 245 }, { 190, 245 }, // metadataUsageLists / Pairs (v19..24.5)
+    { 190, ANY }, { 200, ANY }, // fieldRefs (v19+), referencedAssemblies (v20+)
+    { 210, 272 }, { 210, 272 }, // attributesInfo, attributeTypes (v21..27.2)
+    { 290, ANY }, { 290, ANY }, // attributeData, attributeDataRange (v29+)
+    { 220, ANY }, { 220, ANY }, { 230, ANY },   // unresolved virtual call types / ranges (v22+), WinRT type names (v23+)
+    { 270, ANY },               // windowsRuntimeStrings (v27+)
+    { 240, ANY },               // exportedTypeDefinitions (v24+)
 };
 
 struct FieldSpec {
@@ -47,7 +49,7 @@ struct FieldSpec {
 
 const FieldSpec k_typedef[] = {
     { F(Il2TypeDef, name), 4, 0, ANY }, { F(Il2TypeDef, ns), 4, 0, ANY },
-    { SKIP, 4, 0, 240 },                            // customAttributeIndex
+    { SKIP, 4, 210, 240 },                          // customAttributeIndex (v21..24.0)
     { F(Il2TypeDef, byval_type), SZ_TI, 0, ANY },
     { SKIP, SZ_TI, 0, 245 },                        // byrefTypeIndex
     { F(Il2TypeDef, declaring), SZ_TI, 0, ANY }, { F(Il2TypeDef, parent), SZ_TI, 0, ANY },
@@ -62,42 +64,42 @@ const FieldSpec k_typedef[] = {
     { F(Il2TypeDef, field_count), 2, 0, ANY }, { SKIP, 2, 0, ANY },   // event_count
     { F(Il2TypeDef, nested_count), 2, 0, ANY }, { F(Il2TypeDef, vtable_count), 2, 0, ANY },
     { SKIP, 2, 0, ANY }, { SKIP, 2, 0, ANY },       // interfaces_count, interface_offsets_count
-    { F(Il2TypeDef, bitfield), 4, 0, ANY }, { F(Il2TypeDef, token), 4, 0, ANY },
+    { F(Il2TypeDef, bitfield), 4, 0, ANY }, { F(Il2TypeDef, token), 4, 190, ANY },
 };
 
 const FieldSpec k_method[] = {
     { F(Il2Method, name), 4, 0, ANY }, { F(Il2Method, declaring), SZ_TDI, 0, ANY }, { F(Il2Method, ret_type), SZ_TI, 0, ANY },
     { SKIP, 4, 310, ANY },                          // returnParameterToken
     { F(Il2Method, param_start), SZ_PI, 0, ANY },
-    { SKIP, 4, 0, 240 },                            // customAttributeIndex
+    { SKIP, 4, 210, 240 },                          // customAttributeIndex (v21..24.0)
     { F(Il2Method, generic_container), SZ_GCI, 0, ANY },
     { F(Il2Method, method_index), 4, 0, 241 },
     { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 }, { SKIP, 4, 0, 241 },  // invoker, delegateWrapper, rgctx
-    { F(Il2Method, token), 4, 0, ANY },
+    { F(Il2Method, token), 4, 190, ANY },
     { F(Il2Method, flags), 2, 0, ANY }, { F(Il2Method, iflags), 2, 0, ANY }, { F(Il2Method, slot), 2, 0, ANY },
     { F(Il2Method, param_count), 2, 0, ANY },
 };
 
 const FieldSpec k_param[] = {
-    { F(Il2Param, name), 4, 0, ANY }, { F(Il2Param, token), 4, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Param, type), SZ_TI, 0, ANY },
+    { F(Il2Param, name), 4, 0, ANY }, { F(Il2Param, token), 4, 190, ANY }, { SKIP, 4, 210, 240 }, { F(Il2Param, type), SZ_TI, 0, ANY },
 };
 
 const FieldSpec k_field[] = {
-    { F(Il2Field, name), 4, 0, ANY }, { F(Il2Field, type), SZ_TI, 0, ANY }, { SKIP, 4, 0, 240 }, { F(Il2Field, token), 4, 0, ANY },
+    { F(Il2Field, name), 4, 0, ANY }, { F(Il2Field, type), SZ_TI, 0, ANY }, { SKIP, 4, 210, 240 }, { F(Il2Field, token), 4, 190, ANY },
 };
 
 const FieldSpec k_image[] = {
     { F(Il2ImageDef, name), 4, 0, ANY }, { F(Il2ImageDef, assembly), 4, 0, ANY }, { F(Il2ImageDef, type_start), SZ_TDI, 0, ANY },
-    { F(Il2ImageDef, type_count), 4, 0, ANY }, { SKIP, SZ_TDI, 0, ANY }, { SKIP, 4, 0, ANY },   // exported types
-    { F(Il2ImageDef, entry_point), 4, 0, ANY }, { F(Il2ImageDef, token), 4, 0, ANY },
+    { F(Il2ImageDef, type_count), 4, 0, ANY }, { SKIP, SZ_TDI, 240, ANY }, { SKIP, 4, 240, ANY },   // exported types (v24+)
+    { F(Il2ImageDef, entry_point), 4, 0, ANY }, { F(Il2ImageDef, token), 4, 190, ANY },
     { SKIP, 4, 241, ANY }, { SKIP, 4, 241, ANY },   // customAttributeStart / Count
 };
 
 struct AsmDef { i32 image; };
 const FieldSpec k_assembly[] = {
-    { F(AsmDef, image), 4, 0, ANY }, { SKIP, 4, 0, ANY },               // token (24.1+) / customAttributeIndex (24.0)
+    { F(AsmDef, image), 4, 0, ANY }, { SKIP, 4, 210, ANY },             // token (24.1+) / customAttributeIndex (21..24.0)
     { SKIP, 4, 380, ANY },                                              // moduleToken
-    { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },                           // referencedAssemblyStart / Count
+    { SKIP, 4, 200, ANY }, { SKIP, 4, 200, ANY },                       // referencedAssemblyStart / Count (v20+)
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, 243 },      // aname: name, culture, hashValueIndex
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },  // publicKey, hash_alg / len, flags
     { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY }, { SKIP, 4, 0, ANY },  // major, minor, build, revision
@@ -112,6 +114,9 @@ const FieldSpec k_usage_list[] = { { F(Il2UsageList, start), 4, 0, ANY }, { F(Il
 const FieldSpec k_gparam[] = {
     { F(Il2GenericParam, owner), SZ_GCI, 0, ANY }, { F(Il2GenericParam, name), 4, 0, ANY }, { F(Il2GenericParam, cstart), 2, 0, ANY },
     { F(Il2GenericParam, ccount), 2, 0, ANY }, { F(Il2GenericParam, num), 2, 0, ANY }, { F(Il2GenericParam, flags), 2, 0, ANY },
+};
+const FieldSpec k_field_defval[] = {
+    { F(Il2FieldDefVal, field), 4, 0, ANY }, { F(Il2FieldDefVal, type), SZ_TI, 0, ANY }, { F(Il2FieldDefVal, data), 4, 0, ANY },
 };
 #undef F
 
@@ -162,7 +167,18 @@ void decode(const u8* p, const FieldSpec* s, u32 n, const Layout& l, void* out, 
 u32 rd32(const u8* p) { u32 v; memcpy(&v, p, 4); return v; }
 
 u32 candidates(u32 raw, u16* out) {
+    if (raw >= 104 && raw <= 120) {
+        out[0] = (u16)(raw * 10);
+        out[1] = (u16)(raw * 10 + 1);
+        return 2;
+    }
     switch (raw) {
+    case 16: out[0] = 160; return 1;
+    case 19: out[0] = 190; return 1;
+    case 20: out[0] = 200; return 1;
+    case 21: out[0] = 210; return 1;
+    case 22: out[0] = 220; return 1;
+    case 23: out[0] = 230; return 1;
     case 24: out[0] = 240; out[1] = 241; out[2] = 242; out[3] = 244; return 4;
     case 27: out[0] = 270; return 1;
     case 29: out[0] = 290; return 1;
@@ -189,6 +205,14 @@ bool read_header(const u8* d, u64 size, Layout* l) {
         pos += desc;
     }
     l->header = pos;
+    // Unity 6.x (104+): allow 1..8 extra trailing 12-byte section descriptors before the first section's bytes.
+    if (l->ver >= 1040 && (l->ver % 10) == 1) {
+        u32 min_off = 0xFFFFFFFFu;
+        for (u32 s = 0; s < IL2S_COUNT; ++s)
+            if (l->size[s] && l->off[s] < min_off) min_off = l->off[s];
+        if (min_off != 0xFFFFFFFFu && min_off > pos && min_off <= size && (min_off - pos) % 12 == 0 && (min_off - pos) <= 12 * 8)
+            l->header = min_off;
+    }
     l->isz[0] = l->isz[1] = l->isz[2] = l->isz[3] = 4;
     if (l->ver < 380) return true;
     // 38+: widths from the table sizes; TypeIndex's from the parameter records (name, token, TypeIndex), else the
@@ -269,9 +293,129 @@ void warn(Il2Meta* m, const char* text) {
     snprintf(m->warnings + n, sizeof(m->warnings) - n, "%s%s", n ? "; " : "", text);
 }
 
+f64 shannon_entropy(const u8* d, u64 size) {
+    const u64 n = size < 65536 ? size : 65536;
+    if (!n) return 0.0;
+    u32 freq[256] = {};
+    for (u64 i = 0; i < n; ++i) ++freq[d[i]];
+    f64 h = 0.0;
+    const f64 inv = 1.0 / (f64)n;
+    for (u32 c : freq) {
+        if (!c) continue;
+        const f64 p = (f64)c * inv;
+        h -= p * log2(p);
+    }
+    return h;
+}
+
+bool match_candidates(const u8* d, u64 size, u32* raw_out, Layout* l_out, Counts* c_out) {
+    if (size < 16 || rd32(d) != IL2_SANITY) return false;
+    const u32 raw = rd32(d + 4);
+    u16 cand[8];
+    const u32 nc = candidates(raw, cand);
+    if (!nc) return false;
+    for (u32 i = 0; i < nc; ++i) {
+        Layout l = {};
+        Counts c = {};
+        l.ver = cand[i];
+        if (validate(d, size, &l, &c)) {
+            *raw_out = raw;
+            *l_out = l;
+            *c_out = c;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Auto-probes light obfuscation (1-byte XOR, 4-byte repeating XOR, or shifted header within 256 bytes),
+// accepting only candidates that pass full layout validation.
+bool probe_obfuscated(Il2Meta* m, Arena* arena, const u8* data, u64 size, u32* raw_out, Layout* l_out, Counts* c_out) {
+    constexpr u64 MAX_XOR_PROBE = 256ull << 20;
+    if (size >= 16 && size <= MAX_XOR_PROBE) {
+        const u32 m0 = rd32(data);
+        const u32 key4 = m0 ^ IL2_SANITY;
+        const u8 b0 = (u8)(key4 & 0xFF);
+        const bool is_xor1 = key4 == (u32)(b0 | (b0 << 8) | (b0 << 16) | (b0 << 24));
+        const u32 raw_x = rd32(data + 4) ^ key4;
+        u16 cand[8];
+        if (key4 && candidates(raw_x, cand) > 0) {
+            u8* tmp = (u8*)malloc((size_t)size);
+            if (tmp) {
+                const u8 kb[4] = { (u8)(key4 & 0xFF), (u8)((key4 >> 8) & 0xFF), (u8)((key4 >> 16) & 0xFF), (u8)((key4 >> 24) & 0xFF) };
+                for (u64 i = 0; i < size; ++i) tmp[i] = data[i] ^ kb[i & 3];
+                if (match_candidates(tmp, size, raw_out, l_out, c_out)) {
+                    u8* copy = (u8*)arena_push_raw(arena, size, 8);
+                    if (copy) {
+                        memcpy(copy, tmp, (size_t)size);
+                        free(tmp);
+                        m->data = copy;
+                        m->size = size;
+                        char w[96];
+                        if (is_xor1) snprintf(w, sizeof(w), "decoded 1-byte XOR obfuscation (key 0x%02X)", b0);
+                        else snprintf(w, sizeof(w), "decoded 4-byte XOR obfuscation (key 0x%08X)", key4);
+                        warn(m, w);
+                        return true;
+                    }
+                }
+                free(tmp);
+            }
+        }
+    }
+    const u64 max_shift = size > 16 ? (size - 16 < 256 ? size - 16 : 256) : 0;
+    for (u64 off = 1; off <= max_shift; ++off) {
+        if (rd32(data + off) != IL2_SANITY) continue;
+        if (match_candidates(data + off, size - off, raw_out, l_out, c_out)) {
+            m->data = data + off;
+            m->size = size - off;
+            char w[64];
+            snprintf(w, sizeof(w), "skipped %llu-byte leading header", (unsigned long long)off);
+            warn(m, w);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Unity IL2CPP v29+ compressed unsigned / signed 32-bit integer (libil2cpp/utils/MemoryRead.h).
+bool read_compressed_u32(const u8* p, const u8* end, u32* out) {
+    if (p >= end) return false;
+    const u8 b = p[0];
+    if (b < 0x80) { *out = b; return true; }
+    if ((b & 0xC0) == 0x80) {
+        if (end - p < 2) return false;
+        *out = ((u32)(b & ~0x80u) << 8) | p[1];
+        return true;
+    }
+    if ((b & 0xE0) == 0xC0) {
+        if (end - p < 4) return false;
+        *out = ((u32)(b & ~0xC0u) << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3];
+        return true;
+    }
+    if (b == 0xF0) {
+        if (end - p < 5) return false;
+        memcpy(out, p + 1, 4);
+        return true;
+    }
+    if (b == 0xFE) { *out = 0xFFFFFFFEu; return true; }
+    if (b == 0xFF) { *out = 0xFFFFFFFFu; return true; }
+    return false;
+}
+
+bool read_compressed_i32(const u8* p, const u8* end, i32* out) {
+    u32 u = 0;
+    if (!read_compressed_u32(p, end, &u)) return false;
+    if (u == 0xFFFFFFFFu) { *out = (-2147483647 - 1); return true; }
+    const bool neg = (u & 1u) != 0;
+    u >>= 1;
+    *out = neg ? -(i32)(u + 1u) : (i32)u;
+    return true;
+}
+
 }  // namespace
 
 const char* il2_ver_text(u16 ver, char* buf, u32 cap) {
+    if (ver >= 1040) { snprintf(buf, cap, "%u", ver / 10); return buf; }
     if (ver % 10) snprintf(buf, cap, "%u.%u", ver / 10, ver % 10);
     else snprintf(buf, cap, "%u", ver / 10);
     return buf;
@@ -283,29 +427,36 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     m->size = size;
     if (!data || size < 16) { snprintf(err, err_cap, "metadata file too small"); return false; }
     if (size > 0x7FFFFFFFu) { snprintf(err, err_cap, "metadata file too large (%llu bytes)", (unsigned long long)size); return false; }
-    const u32 magic = rd32(data);
-    if (magic != IL2_SANITY) {
-        snprintf(err, err_cap, "global-metadata.dat has no IL2CPP magic (%08X instead of FAB11BAF): encrypted or modified", magic);
-        return false;
-    }
-    m->raw_version = rd32(data + 4);
-    u16 cand[8];
-    const u32 nc = candidates(m->raw_version, cand);
-    if (!nc) {
-        snprintf(err, err_cap, "unsupported IL2CPP metadata version %d (supported: 24, 27, 29, 31, 35, 38, 39)", (i32)m->raw_version);
-        return false;
-    }
     Layout l = {};
     Counts c = {};
     bool ok = false;
-    for (u32 i = 0; i < nc && !ok; ++i) {
-        l.ver = cand[i];
-        ok = validate(data, size, &l, &c);
-    }
-    if (!ok) {
-        snprintf(err, err_cap, "IL2CPP metadata version %u: no known layout matches (scrambled header or record fields?)",
-                 m->raw_version);
-        return false;
+    const u32 magic = rd32(data);
+    if (magic != IL2_SANITY) {
+        if (!probe_obfuscated(m, arena, data, size, &m->raw_version, &l, &c)) {
+            const f64 ent = shannon_entropy(data, size);
+            snprintf(err, err_cap, "global-metadata.dat has no IL2CPP magic (%08X instead of FAB11BAF, entropy %.2f bits/byte): %s",
+                     magic, ent, ent >= 7.5 ? "likely strongly encrypted or compressed" : "encrypted or modified");
+            return false;
+        }
+        ok = true;
+    } else {
+        m->raw_version = rd32(data + 4);
+        u16 cand[8];
+        const u32 nc = candidates(m->raw_version, cand);
+        if (!nc) {
+            snprintf(err, err_cap, "unsupported IL2CPP metadata version %d (supported: 16, 19-24, 27, 29, 31, 35, 38, 39, 104+)",
+                     (i32)m->raw_version);
+            return false;
+        }
+        for (u32 i = 0; i < nc && !ok; ++i) {
+            l.ver = cand[i];
+            ok = validate(data, size, &l, &c);
+        }
+        if (!ok) {
+            snprintf(err, err_cap, "IL2CPP metadata version %u: no known layout matches (scrambled header or record fields?)",
+                     m->raw_version);
+            return false;
+        }
     }
     const u16 ver = l.ver;
     m->ver = ver;
@@ -323,6 +474,7 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     static const Il2UsagePair up_init = {};
     static const Il2UsageList ul_init = {};
     static const Il2GenericParam g_init = { -1, 0, 0, 0, 0, 0 };
+    static const Il2FieldDefVal fdv_init = { -1, -1, -1 };
     m->types = table(m, arena, IL2S_TYPEDEFS, k_typedef, ARRAY_COUNT(k_typedef), l, &m->type_count, td_init);
     m->methods = table(m, arena, IL2S_METHODS, k_method, ARRAY_COUNT(k_method), l, &m->method_count, m_init);
     m->params = table(m, arena, IL2S_PARAMS, k_param, ARRAY_COUNT(k_param), l, &m->param_count, p_init);
@@ -333,12 +485,13 @@ bool il2_meta_parse(Il2Meta* m, Arena* arena, const u8* data, u64 size, char* er
     m->usage_pairs = table(m, arena, IL2S_USAGE_PAIRS, k_usage_pair, ARRAY_COUNT(k_usage_pair), l, &m->usage_pair_count, up_init);
     m->usage_lists = table(m, arena, IL2S_USAGE_LISTS, k_usage_list, ARRAY_COUNT(k_usage_list), l, &m->usage_list_count, ul_init);
     m->gparams = table(m, arena, IL2S_GENERIC_PARAMS, k_gparam, ARRAY_COUNT(k_gparam), l, &m->gparam_count, g_init);
+    m->field_defvals = table(m, arena, IL2S_FIELD_DEFVALS, k_field_defval, ARRAY_COUNT(k_field_defval), l, &m->field_defval_count, fdv_init);
     const u32 nsz = l.isz[1];
     m->nested_count = nsz ? m->sec_size[IL2S_NESTED] / nsz : 0;
     if (m->nested_count) {
         m->nested = arena_push_array<i32>(arena, m->nested_count);
         if (m->nested) {
-            const u8* np = data + m->sec_off[IL2S_NESTED];
+            const u8* np = m->data + m->sec_off[IL2S_NESTED];
             if (nsz == 4) {
                 memcpy(m->nested, np, (size_t)m->nested_count * 4);
             } else {
@@ -412,4 +565,82 @@ bool il2_meta_literal(const Il2Meta* m, u32 index, const char** text, u32* len) 
     *text = (const char*)m->data + m->sec_off[IL2S_STRLIT_DATA] + (u32)s.data;
     *len = s.len;
     return true;
+}
+
+bool il2_field_defval_int(const Il2Meta* m, u32 field_index, u8 elem_type, i64* out) {
+    if (!m || !m->field_defvals || !m->field_defval_count || !m->sec_size[IL2S_DEFVAL_DATA]) return false;
+    // FieldDefaultValues is sorted by fieldIndex in standard metadata; binary search first, linear fallback if unsorted.
+    u32 lo = 0, hi = m->field_defval_count;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2;
+        if (m->field_defvals[mid].field < (i32)field_index) lo = mid + 1;
+        else hi = mid;
+    }
+    const Il2FieldDefVal* dv = (lo < m->field_defval_count && m->field_defvals[lo].field == (i32)field_index) ? &m->field_defvals[lo] : nullptr;
+    if (!dv) {
+        for (u32 i = 0; i < m->field_defval_count; ++i)
+            if (m->field_defvals[i].field == (i32)field_index) { dv = &m->field_defvals[i]; break; }
+    }
+    if (!dv || dv->data < 0 || (u32)dv->data >= m->sec_size[IL2S_DEFVAL_DATA]) return false;
+    const u8* p = m->data + m->sec_off[IL2S_DEFVAL_DATA] + (u32)dv->data;
+    const u8* end = m->data + m->sec_off[IL2S_DEFVAL_DATA] + m->sec_size[IL2S_DEFVAL_DATA];
+    switch (elem_type) {
+    case IL2T_BOOLEAN: case IL2T_U1:
+        if (end - p < 1) return false;
+        *out = (i64)p[0];
+        return true;
+    case IL2T_I1:
+        if (end - p < 1) return false;
+        *out = (i64)(i8)p[0];
+        return true;
+    case IL2T_U2: case IL2T_CHAR: {
+        if (end - p < 2) return false;
+        u16 v; memcpy(&v, p, 2);
+        *out = (i64)v;
+        return true;
+    }
+    case IL2T_I2: {
+        if (end - p < 2) return false;
+        i16 v; memcpy(&v, p, 2);
+        *out = (i64)v;
+        return true;
+    }
+    case IL2T_I4: {
+        if (m->ver >= 290) {
+            i32 v = 0;
+            if (!read_compressed_i32(p, end, &v)) return false;
+            *out = (i64)v;
+            return true;
+        }
+        if (end - p < 4) return false;
+        i32 v; memcpy(&v, p, 4);
+        *out = (i64)v;
+        return true;
+    }
+    case IL2T_U4: {
+        if (m->ver >= 290) {
+            u32 v = 0;
+            if (!read_compressed_u32(p, end, &v)) return false;
+            *out = (i64)v;
+            return true;
+        }
+        if (end - p < 4) return false;
+        u32 v; memcpy(&v, p, 4);
+        *out = (i64)v;
+        return true;
+    }
+    case IL2T_I8: {
+        if (end - p < 8) return false;
+        i64 v; memcpy(&v, p, 8);
+        *out = v;
+        return true;
+    }
+    case IL2T_U8: {
+        if (end - p < 8) return false;
+        u64 v; memcpy(&v, p, 8);
+        *out = (i64)v;
+        return true;
+    }
+    default: return false;
+    }
 }

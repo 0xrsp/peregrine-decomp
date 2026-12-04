@@ -1186,6 +1186,25 @@ bool dwarf_open(Dwarf* d, const DwarfSections* secs, const DwarfSections* const*
         } else b->oom = true;
     }
 
+    // File-scope / static DW_TAG_variable records with DWL_ADDR, sorted by address.
+    Vec<DwGlobal> globals = {};
+    for (u32 i = 0; i < b->vars.count && !b->oom; ++i) {
+        const DwVar& v = b->vars.data[i];
+        if ((v.kind != DWV_GLOBAL && v.kind != DWV_STATIC) || (v.flags & DWVF_DECLARATION) || !v.name ||
+            !v.loc_count || v.first_loc >= b->locs.count)
+            continue;
+        const DwLoc& l = b->locs.data[v.first_loc];
+        if (l.kind != DWL_ADDR) continue;
+        if (!vec_push(&globals, DwGlobal{ (u64)l.value, i, v.name, v.type })) b->oom = true;
+    }
+    if (globals.count > 1 && !b->oom) {
+        DwGlobal* tmp = (DwGlobal*)malloc((size_t)globals.count * sizeof(DwGlobal));
+        if (tmp) {
+            radix_sort(globals.data, tmp, globals.count, [](const DwGlobal& g) { return g.addr; });
+            free(tmp);
+        } else b->oom = true;
+    }
+
     d->stats.dies = (u32)(b->dies > 0xFFFFFFFFull ? 0xFFFFFFFFu : b->dies);
     bool ok = !b->oom;
     Arena* a = &d->arena;
@@ -1197,7 +1216,9 @@ bool dwarf_open(Dwarf* d, const DwarfSections* secs, const DwarfSections* const*
          freeze(a, &b->enums, &d->enumerators, &d->enumerator_count) &&
          freeze(a, &b->params, &d->type_params, &d->type_param_count) && freeze(a, &b->dims, &d->dims, &d->dim_count) &&
          freeze(a, &b->files, &d->files, &d->file_count) && freeze(a, &b->lines, &d->lines, &d->line_count) &&
-         freeze(a, &by_addr, &d->funcs_by_addr, &d->funcs_by_addr_count);
+         freeze(a, &by_addr, &d->funcs_by_addr, &d->funcs_by_addr_count) &&
+         freeze(a, &globals, &d->globals, &d->global_count);
+    vec_free(&globals);
     vec_free(&by_addr);
     build_free(b);
     free(b);

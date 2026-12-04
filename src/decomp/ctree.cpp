@@ -508,7 +508,8 @@ void ct_place_decls(CTree* t, bool top, bool keep_unused) {
             const CNode& sn = t->nodes.data[s];
             if (sn.kind == CS_FOR && ct_node_has_var(t, s, v)) {
                 // `for (int i = 0; ...)`: the init assigns the variable without reading it
-                if (sn.var == v && !(sn.flags & CSF_DECL) && sn.e[0] != NONE && !jumped_into(v, w.pre.data[s], w.post.data[s])) {
+                if (sn.var == v && !(sn.flags & CSF_DECL) && !(cv.flags & CVF_FNPTR) && sn.e[0] != NONE &&
+                    !jumped_into(v, w.pre.data[s], w.post.data[s])) {
                     in_for = true;
                     break;
                 }
@@ -693,8 +694,9 @@ static void p_children(Printer* p, u32 n, u32 depth) {
 
 static void p_decl_prefix(Printer* p, u32 var) {
     if (var >= p->t->vars.count) return;
-    p_run(p, p->t->vars.data[var].type);
-    p_tok(p, DTK_SPACE, p->s_sp);
+    const CVar& v = p->t->vars.data[var];
+    p_run(p, v.type);
+    if (!(v.flags & CVF_FNPTR)) p_tok(p, DTK_SPACE, p->s_sp);
 }
 
 // The body of a statement-like node on the current line (no indentation, no newline).
@@ -705,6 +707,8 @@ static void p_simple(Printer* p, u32 n) {
         case CS_STMT:
             if (c.flags & CSF_DECL) p_decl_prefix(p, c.var);
             p_run(p, c.e[0]);
+            if ((c.flags & CSF_DECL) && c.var < p->t->vars.count && (p->t->vars.data[c.var].flags & CVF_FNPTR))
+                p_run(p, p->t->vars.data[c.var].suffix);
             p_run(p, c.e[1]);
             p_run(p, c.e[2]);
             p_tok(p, DTK_PUNCT, p->s_semi);
@@ -728,7 +732,7 @@ static void p_simple(Printer* p, u32 n) {
         case CS_DECL: {
             const CVar& v = p->t->vars.data[c.var];
             p_run(p, v.type);
-            p_tok(p, DTK_SPACE, p->s_sp);
+            if (!(v.flags & CVF_FNPTR)) p_tok(p, DTK_SPACE, p->s_sp);
             p_run(p, v.name);
             p_run(p, v.suffix);
             p_tok(p, DTK_PUNCT, p->s_semi);

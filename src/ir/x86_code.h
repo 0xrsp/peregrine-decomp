@@ -148,7 +148,11 @@ inline int reg_bit(ZydisRegister r) { return (u32)r <= ZYDIS_REGISTER_MAX_VALUE 
 // Call target classification.
 // CALLEE_GUARD_CHECK: `call [__guard_check_icall_fptr]` (CFG validates the target in ecx / rcx: no effect on the C);
 // CALLEE_GUARD_DISPATCH: `call [__guard_dispatch_icall_fptr]`, an indirect call of the target in rax.
-enum CalleeKind : u8 { CALLEE_UNKNOWN, CALLEE_FUNC, CALLEE_IMPORT, CALLEE_CHKSTK, CALLEE_COOKIE, CALLEE_GUARD_CHECK, CALLEE_GUARD_DISPATCH };
+enum CalleeKind : u8 {
+    CALLEE_UNKNOWN, CALLEE_FUNC, CALLEE_IMPORT, CALLEE_CHKSTK, CALLEE_COOKIE,
+    CALLEE_GUARD_CHECK, CALLEE_GUARD_DISPATCH,
+    CALLEE_SEH_PROLOG, CALLEE_SEH_EPILOG,
+};
 u8 callee_of(Decompiler* dc, const DInsn* d, u32* func, const Import** imp);
 // Distinct branch / call targets that look like __security_check_cookie, at most 2. callee_of takes the first one it
 // meets as the cookie check: with one candidate, which function is decompiled first doesn't matter.

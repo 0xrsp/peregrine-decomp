@@ -6,7 +6,9 @@
 // the divisor estimated from one large input. Any sequence that computes the same function (MSVC, clang, GCC,
 // 32-bit via 64-bit multiplies, shifts by 32 or high-half TRUNCs) folds the same way.
 #include "ir/pir.h"
+#include "analysis/graalvm.h"
 #include "decomp/decomp.h"
+#include "fmt/dotnet/cli_module.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -464,39 +466,56 @@ static bool drop_cookie(PirFunc* f) {
         if (vals[i].kind == V_CONST && !vals[i].vf && vals[i].c == cookie) { has_cookie = true; break; }
     if (!has_cookie) return false;
     bool changed = false;
-    for (u32 i = 0; i < f->ops.count; ++i) {
-        PirOp* op = &f->ops.data[i];
-        if (op->flags & OPF_DEAD || op->kind != P_STORE || !pir_is_stack_const(f, op->src[0])) continue;
-        u32 v = op->src[1];
-        const PirOp* d = pir_def(f, v);
-        if (d && d->kind == P_XOR) {
-            const bool s0 = pir_is_stack_const(f, d->src[0]), s1 = pir_is_stack_const(f, d->src[1]);
-            if (!s0 && !s1) continue;
-            v = s0 ? d->src[1] : d->src[0];
-            d = pir_def(f, v);
+    auto strip_copy = [&](u32 v) {
+        for (u32 step = 0; step < 8 && v != NONE; ++step) {
+            const PirOp* d = pir_def(f, v);
+            if (!d || d->kind != P_COPY || d->src[0] == NONE || d->src[0] == v) break;
+            v = d->src[0];
         }
-        if (!d || d->kind != P_LOAD || !pir_is_int(f, d->src[0]) || f->vals.data[d->src[0]].c != cookie) continue;
-        op->kind = P_COPY;                                  // memory out = memory in
-        op->src[0] = op->src[2];
-        op->src[1] = op->src[2] = NONE;
-        op->nsrc = 1;
-        op->size = 0;
-        changed = true;
-    }
-    // Inlined checks (clang): cookie == saved ^ sp always holds; the failure path becomes unreachable. Only a compare
-    // of the cookie with an `x ^ stack pointer` value: the CRT also uses the cookie as its pointer-encoding key
-    // (`_rotr64(p ^ cookie, cookie & 63)`), and comparing a loaded value with the encoded null is a real test.
-    auto xor_sp = [&](u32 v) {
-        const PirOp* d = pir_def(f, v);
-        return d && d->kind == P_XOR && (pir_is_stack_const(f, d->src[0]) || pir_is_stack_const(f, d->src[1]));
+        return v;
     };
+    auto is_cookie_load = [&](u32 v) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        return d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie;
+    };
+    auto xor_sp = [&](u32 v, u32* other = nullptr) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        if (!d || d->kind != P_XOR) return false;
+        const bool s0 = pir_is_stack_const(f, strip_copy(d->src[0]));
+        const bool s1 = pir_is_stack_const(f, strip_copy(d->src[1]));
+        if (!s0 && !s1) return false;
+        if (other) *other = s0 ? d->src[1] : d->src[0];
+        return true;
+    };
+    auto xor_cookie = [&](u32 v, u32* other = nullptr) {
+        const PirOp* d = pir_def(f, strip_copy(v));
+        if (!d || d->kind != P_XOR) return false;
+        const bool c0 = is_cookie_load(d->src[0]), c1 = is_cookie_load(d->src[1]);
+        if (!c0 && !c1) return false;
+        if (other) *other = c0 ? d->src[1] : d->src[0];
+        return true;
+    };
+    // Inlined checks (clang / MSVC x86): `(saved ^ frame_ptr) == load(cookie)` or `(saved ^ load(cookie)) == frame_ptr`
+    // (or `((saved ^ frame_ptr) ^ load(cookie)) == 0`) always holds; the failure path becomes unreachable. Only matches
+    // when combined with a stack frame pointer (`pir_is_stack_const`, e.g. sp or ebp == sp - 4): the CRT also uses the
+    // cookie as its pointer-encoding key (`_rotr64(p ^ cookie, cookie & 63)`), and comparing against encoded null is real.
     for (u32 i = 0; i < f->ops.count; ++i) {
         PirOp* op = &f->ops.data[i];
         if (op->flags & OPF_DEAD || (op->kind != P_EQ && op->kind != P_NE)) continue;
         bool hit = false;
-        for (u32 k = 0; k < 2; ++k) {
-            const PirOp* d = pir_def(f, op->src[k]);
-            hit |= d && d->kind == P_LOAD && pir_is_int(f, d->src[0]) && f->vals.data[d->src[0]].c == cookie && xor_sp(op->src[1 - k]);
+        for (u32 k = 0; k < 2 && !hit; ++k) {
+            const u32 a = op->src[k], b = op->src[1 - k];
+            if (is_cookie_load(a) && xor_sp(b)) hit = true;
+            else if (pir_is_stack_const(f, strip_copy(a)) && xor_cookie(b)) hit = true;
+            else if (pir_is_int(f, a) && f->vals.data[a].c == 0) {
+                const PirOp* db = pir_def(f, strip_copy(b));
+                if (db && db->kind == P_XOR) {
+                    const u32 x = db->src[0], y = db->src[1];
+                    hit = (is_cookie_load(x) && xor_sp(y)) || (is_cookie_load(y) && xor_sp(x)) ||
+                          (pir_is_stack_const(f, strip_copy(x)) && xor_cookie(y)) ||
+                          (pir_is_stack_const(f, strip_copy(y)) && xor_cookie(x));
+                }
+            }
         }
         if (!hit) continue;
         const u32 c = pir_const(f, op->kind == P_EQ ? 1 : 0, 1);
@@ -507,18 +526,323 @@ static bool drop_cookie(PirFunc* f) {
         op->src[1] = NONE;
         changed = true;
     }
+    // Drop prologue cookie stores (both escaped P_STORE and non-escaped stack-slot P_COPY such as `push eax`).
+    for (u32 i = 0; i < f->ops.count; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if (op->flags & OPF_DEAD) continue;
+        if (op->kind == P_STORE && pir_is_stack_const(f, op->src[0])) {
+            u32 v = op->src[1], inner = v;
+            if (xor_sp(v, &inner)) v = inner;
+            if (!is_cookie_load(v)) continue;
+            op->kind = P_COPY;                              // memory out = memory in
+            op->src[0] = op->src[2];
+            op->src[1] = op->src[2] = NONE;
+            op->nsrc = 1;
+            op->size = 0;
+            changed = true;
+        } else if (op->kind == P_COPY && op->dst != NONE && op->nsrc == 1) {
+            const u32 loc = f->vals.data[op->dst].loc;
+            if (loc == NONE || f->locs.data[loc].space != LS_STACK) continue;
+            u32 inner = NONE;
+            if (!xor_sp(op->src[0], &inner) || !is_cookie_load(inner)) continue;
+            const u32 z = pir_const(f, 0, op->size);
+            op = &f->ops.data[i];
+            op->src[0] = z;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+namespace {
+
+const char* strip_rt_prefix(const char* s) {
+    if (!s) return "";
+    if (!strncmp(s, "__imp_", 6)) s += 6;
+    else if (!strncmp(s, "imp_", 4)) s += 4;
+    if (!strncmp(s, "j_", 2)) s += 2;
+    while (*s == '_') ++s;
+    return s;
+}
+
+const char* rt_callee_name(PirFunc* f, u32 tval) {
+    if (!f->prog || tval == NONE) return nullptr;
+    const Image* img = &f->prog->img;
+    Rva target = RVA_NONE;
+    if (pir_is_int(f, tval)) {
+        target = image_rva(img, pir_cval(f, tval));
+    } else if (const PirOp* ld = pir_def(f, tval)) {
+        if (ld->kind == P_LOAD && pir_is_int(f, ld->src[0]))
+            target = image_rva(img, pir_cval(f, ld->src[0]));
+    }
+    if (target == RVA_NONE) return nullptr;
+    if (f->an) {
+        const u32 fn = an_func_at(f->an, target);
+        if (fn != NONE && f->an->funcs[fn].name && f->an->funcs[fn].name[0]) return f->an->funcs[fn].name;
+    }
+    if (const Symbol* sym = program_symbol_at(f->prog, target)) {
+        if (sym->display && sym->display[0]) return sym->display;
+        if (sym->name && sym->name[0]) return sym->name;
+    }
+    for (u32 i = 0; i < img->import_count; ++i)
+        if (img->imports[i].iat == target && img->imports[i].name) return img->imports[i].name;
+    return nullptr;
+}
+
+// Returns 0 = not a write barrier, 2 = 2-arg (dest, val), 3 = 3-arg IL2CPP (obj, dest, val).
+u32 write_barrier_kind(const char* raw) {
+    if (!raw || !raw[0]) return 0;
+    const char* s = strip_rt_prefix(raw);
+    if (!strcmp(s, "il2cpp_gc_wbarrier_set_field")) return 3;
+    if (!strcmp(s, "il2cpp_codegen_write_barrier")) return 2;
+    if (strstr(s, "ByRefAssignRef") != nullptr) return 0;   // advances both pointers: not a plain store
+    if (!strcmp(s, "RhpAssignRef") || !strncmp(s, "RhpAssignRef_", 13) ||
+        !strcmp(s, "RhpCheckedAssignRef") || !strncmp(s, "RhpCheckedAssignRef_", 20) ||
+        !strcmp(s, "R2R_WriteBarrier") || !strncmp(s, "R2R_WriteBarrier", 16) ||
+        !strcmp(s, "JIT_WriteBarrier") || !strncmp(s, "JIT_WriteBarrier_", 17) ||
+        !strcmp(s, "JIT_CheckedWriteBarrier") || !strncmp(s, "JIT_CheckedWriteBarrier_", 24) ||
+        !strcmp(s, "CORINFO_HELP_ASSIGN_REF") || !strcmp(s, "CORINFO_HELP_CHECKED_ASSIGN_REF"))
+        return 2;
+    return 0;
+}
+
+u32 peel_copies(PirFunc* f, u32 v) {
+    for (u32 step = 0; step < 8 && v != NONE; ++step) {
+        const PirOp* d = pir_def(f, v);
+        if (!d || d->kind != P_COPY || d->src[0] == NONE || d->src[0] == v) break;
+        v = d->src[0];
+    }
+    return v;
+}
+
+bool addr_base_off(PirFunc* f, u32 addr, u32* base_out, i64* off_out) {
+    const u32 a = peel_copies(f, addr);
+    if (a == NONE || pir_is_const(f, a)) return false;
+    if (const PirOp* d = pir_def(f, a)) {
+        if ((d->kind == P_ADD || d->kind == P_SUB) && d->nsrc == 2 && pir_is_int(f, d->src[1])) {
+            const u32 b = peel_copies(f, d->src[0]);
+            if (b != NONE && !pir_is_const(f, b)) {
+                const i64 c = pir_sext(pir_cval(f, d->src[1]), vsz(f, d->src[1]));
+                *base_out = b;
+                *off_out = d->kind == P_ADD ? c : -c;
+                return true;
+            }
+        }
+    }
+    *base_out = a;
+    *off_out = 0;
+    return true;
+}
+
+bool is_entry_r14(PirFunc* f, u32 v) {
+    v = peel_copies(f, v);
+    if (v == NONE || v >= f->vals.count) return false;
+    const PirVal& x = f->vals.data[v];
+    if (x.kind != V_SSA || x.def != NONE || x.loc == NONE || x.loc >= f->locs.count) return false;
+    const PirLoc& loc = f->locs.data[x.loc];
+    return loc.space == LS_REG && loc.reg == AR_R14;
+}
+
+bool heap_disp_const(PirFunc* f, u32 v, i64* disp_out) {
+    for (u32 step = 0; step < 8 && v != NONE; ++step) {
+        if (pir_is_int(f, v)) {
+            const u32 sz = vsz(f, v);
+            const u64 c = pir_cval(f, v);
+            *disp_out = sz < 8 ? (i64)pir_sext(c, sz) : (i64)c;
+            return true;
+        }
+        const PirOp* d = pir_def(f, v);
+        if (!d) return false;
+        if (d->kind == P_COPY || d->kind == P_ZEXT || d->kind == P_SEXT) {
+            if (d->kind == P_ZEXT && pir_is_int(f, d->src[0])) {
+                *disp_out = (i64)(pir_cval(f, d->src[0]) & pir_mask(vsz(f, d->src[0])));
+                return true;
+            }
+            v = d->src[0];
+            continue;
+        }
+        if (d->kind == P_SHL && d->nsrc == 2 && pir_is_int(f, d->src[0]) && pir_is_int(f, d->src[1])) {
+            const u64 sh = pir_cval(f, d->src[1]);
+            if (sh <= 8) {
+                *disp_out = (i64)(pir_cval(f, d->src[0]) << sh);
+                return true;
+            }
+        }
+        if (d->kind == P_MUL && d->nsrc == 2 && pir_is_int(f, d->src[0]) && pir_is_int(f, d->src[1])) {
+            const u64 a = pir_cval(f, d->src[0]), b = pir_cval(f, d->src[1]);
+            if (a <= (1ull << 30) && b <= 64) {
+                *disp_out = (i64)(a * b);
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+bool collapse_write_barriers(PirFunc* f) {
+    bool changed = false;
+    const u32 no = f->ops.count;
+    for (u32 i = 0; i < no; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if ((op->flags & (OPF_DEAD | OPF_NORET)) || op->kind != P_CALL || op->dst == NONE) continue;
+        const u32* s = pir_srcs(f, op);
+        const char* name = rt_callee_name(f, s[0]);
+        const u32 wbk = write_barrier_kind(name);
+        if (!wbk) continue;
+        const u32 need = wbk == 3 ? 5u : 4u;
+        if (op->nsrc < need) continue;
+        const u32 mem_in = s[1];
+        const u32 dest_arg = wbk == 3 ? s[3] : s[2];
+        const u32 val_arg = wbk == 3 ? s[4] : s[3];
+        if (dest_arg == NONE || val_arg == NONE || mem_in == NONE) continue;
+        // Never collapse if any live P_CALLOUT consumes a return value from this call.
+        bool has_live_callout = false;
+        for (u32 j = 0; j < no; ++j) {
+            const PirOp& co = f->ops.data[j];
+            if (!(co.flags & OPF_DEAD) && co.kind == P_CALLOUT && co.src[0] == op->dst) {
+                has_live_callout = true;
+                break;
+            }
+        }
+        if (has_live_callout) continue;
+        op->kind = P_STORE;
+        const u8 val_sz = val_arg < f->vals.count && f->vals.data[val_arg].size ? f->vals.data[val_arg].size : (u8)f->ptr;
+        op->size = val_sz;
+        op->nsrc = 3;
+        op->src[0] = dest_arg;
+        op->src[1] = val_arg;
+        op->src[2] = mem_in;
+        op->aux = 0;
+        op->aux2 = 0;
+        op->flags &= (u8)~(OPF_TAIL | OPF_NORET);
+        changed = true;
+    }
+    return changed;
+}
+
+bool hide_null_probes(PirFunc* f) {
+    const u32 nv = f->vals.count, no = f->ops.count;
+    if (!nv || !no) return false;
+    u32* uses = (u32*)calloc(nv, sizeof(u32));
+    if (!uses) return false;
+    for (u32 i = 0; i < no; ++i) {
+        const PirOp& op = f->ops.data[i];
+        if (op.flags & (OPF_DEAD | OPF_HIDE)) continue;
+        const u32* s = pir_srcs(f, &op);
+        for (u32 k = 0; k < op.nsrc; ++k)
+            if (s[k] < nv) ++uses[s[k]];
+    }
+    auto is_probe_load = [&](u32 oi, u32* base_out, u32* flag_user_out) -> bool {
+        const PirOp& op = f->ops.data[oi];
+        if ((op.flags & (OPF_DEAD | OPF_HIDE)) || op.kind != P_LOAD || op.dst == NONE || op.aux != 0) return false;
+        i64 off = 0;
+        if (!addr_base_off(f, op.src[0], base_out, &off) || off != 0) return false;
+        *flag_user_out = NONE;
+        if (uses[op.dst] == 0) return true;
+        if (uses[op.dst] != 1) return false;
+        for (u32 j = 0; j < no; ++j) {
+            const PirOp& u = f->ops.data[j];
+            if (u.flags & (OPF_DEAD | OPF_HIDE)) continue;
+            const u32* s = pir_srcs(f, &u);
+            bool reads = false;
+            for (u32 k = 0; k < u.nsrc; ++k)
+                if (s[k] == op.dst) { reads = true; break; }
+            if (!reads) continue;
+            if ((u.kind == P_FLAGS || u.kind == P_AND || u.kind == P_SUB) && u.dst != NONE && uses[u.dst] == 0) {
+                *flag_user_out = j;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    };
+    bool changed = false;
+    for (u32 b = 0; b < f->blocks.count; ++b) {
+        const PirBlock& pb = f->blocks.data[b];
+        for (u32 p = 0; p < pb.count; ++p) {
+            const u32 oi = f->order.data[pb.first + p];
+            u32 base = NONE, flag_user = NONE;
+            if (!is_probe_load(oi, &base, &flag_user)) continue;
+            // Followed in the same block by a real load or store dereferencing [base + 0..4095].
+            bool followed_by_deref = false;
+            for (u32 q = p + 1; q < pb.count; ++q) {
+                const u32 oj = f->order.data[pb.first + q];
+                const PirOp& o2 = f->ops.data[oj];
+                if (o2.flags & (OPF_DEAD | OPF_HIDE)) continue;
+                if (o2.kind != P_LOAD && o2.kind != P_STORE) continue;
+                u32 b2 = NONE;
+                i64 off2 = 0;
+                if (addr_base_off(f, o2.src[0], &b2, &off2) && b2 == base && off2 >= 0 && off2 < 4096) {
+                    u32 dummy_b = NONE, dummy_f = NONE;
+                    if (o2.kind == P_STORE || !is_probe_load(oj, &dummy_b, &dummy_f)) {
+                        followed_by_deref = true;
+                        break;
+                    }
+                }
+            }
+            if (!followed_by_deref) continue;
+            f->ops.data[oi].flags |= OPF_DEAD | OPF_HIDE;
+            if (flag_user != NONE) f->ops.data[flag_user].flags |= OPF_DEAD | OPF_HIDE;
+            changed = true;
+        }
+    }
+    free(uses);
+    return changed;
+}
+
+bool fold_graal_heap_refs(PirFunc* f) {
+    if (!f->prog || !f->prog->gvm || f->ptr != 8) return false;
+    const GvmInfo* g = f->prog->gvm;
+    if (!g->heap_size || g->uncompressed_refs || g->heap_base < 0) return false;
+    bool changed = false;
+    const u32 no = f->ops.count;
+    for (u32 i = 0; i < no; ++i) {
+        PirOp* op = &f->ops.data[i];
+        if ((op->flags & OPF_DEAD) || op->kind != P_ADD || op->nsrc != 2 || op->size != 8) continue;
+        i64 disp = 0;
+        bool hit = false;
+        if (is_entry_r14(f, op->src[0]) && heap_disp_const(f, op->src[1], &disp)) hit = true;
+        else if (is_entry_r14(f, op->src[1]) && heap_disp_const(f, op->src[0], &disp)) hit = true;
+        if (!hit) continue;
+        const i64 rva = g->heap_base + disp;
+        if (rva < (i64)g->heap || rva >= (i64)g->heap + (i64)g->heap_size) continue;
+        const u32 cv = pir_const(f, f->prog->img.base + (u64)rva, 8);
+        f->vals.data[cv].vf |= VF_RVA;
+        op = &f->ops.data[i];
+        op->kind = P_COPY;
+        op->nsrc = 1;
+        op->src[0] = cv;
+        op->src[1] = NONE;
+        op->aux = 0;
+        op->aux2 = 0;
+        changed = true;
+    }
+    return changed;
+}
+
+}  // namespace
+
+bool pir_runtime_idioms(PirFunc* f) {
+    if (!f || f->vm) return false;
+    bool changed = false;
+    changed |= collapse_write_barriers(f);
+    changed |= hide_null_probes(f);
+    changed |= fold_graal_heap_refs(f);
     return changed;
 }
 
 bool pir_idioms(PirFunc* f) {
+    const bool has_rt = f->prog && (f->prog->il2 || f->prog->nao || f->prog->gvm || cli_module_of(&f->prog->img));
+    const bool rt = has_rt && (!f->dc || !(f->dc->opt.fold_off & DFO_RUNTIME)) && pir_runtime_idioms(f);
     const bool dropped = drop_cookie(f);
     const bool folded = fold_divisions(f);
     bool folded2 = false;
-    if (dropped || folded) {
+    if (rt || dropped || folded) {
         const bool optimized = pir_optimize(f);
         // remainders of the divisions found above
         if (folded || optimized) folded2 = fold_divisions(f);
     }
     const bool rot = fold_select_rot(f);
-    return dropped || folded || folded2 || rot;
+    return rt || dropped || folded || folded2 || rot;
 }

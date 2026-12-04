@@ -46,6 +46,7 @@ enum CsVarFlags : u8 {
     CVF_PREDECL = 4,                // declared by text spliced in (inlined callee bodies)
     CVF_USED = 8,                   // occurs in the output (declaration placement)
     CVF_SLOT = 16,                  // a stack slot other variables name too (its stores are never dead)
+    CVF_FNPTR = 32,                 // function-pointer decl: type ends at '*', suffix is ')(...)' (no space before name)
 };
 
 struct CNode {

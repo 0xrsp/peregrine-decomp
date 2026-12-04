@@ -9,6 +9,8 @@
 #include "ir/vl.h"
 #include "fmt/vm/dex.h"
 #include "fmt/vm/isa.h"
+#include "fmt/vm/java_desc.h"
+#include "fmt/vm/kotlin_meta.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -16,14 +18,27 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
 
 namespace {
 
-enum RegKind : u8 { RK_UNKNOWN, RK_INT, RK_WIDE, RK_FLOAT, RK_DOUBLE, RK_REF };
+enum RegKind : u8 {
+    RK_UNKNOWN = 0,
+    RK_ZERO32,                  // 32-bit literal 0 (int 0 / null / 0.0f)
+    RK_CONST32,                 // 32-bit non-zero literal (int / float)
+    RK_CONST64,                 // 64-bit literal (long / double)
+    RK_INT,
+    RK_WIDE,
+    RK_FLOAT,
+    RK_DOUBLE,
+    RK_REF,
+    RK_CONFLICT,
+};
+
+struct RegType {
+    u8 kind;                    // RegKind
+    u32 type_idx;               // DEX type_idx when kind == RK_REF (DEX_NONE = unknown)
+};
 
 constexpr u32 MAX_REGS = 65536, MAX_PARAMS = 255;
 
-struct BlkState {
-    u8 seen, lifted;
-    u32 first;                  // DL.kind_pool: register kinds at entry
-};
+struct EhEdge { u32 from, to; };
 
 struct DL {
     VlBuild b;
@@ -41,10 +56,11 @@ struct DL {
     u32* reg_loc;               // [reg * 2 + wide] -> location, NONE until used
     u32* param_loc;
     u8* param_wide;
-    u8* kinds;                  // current register kinds
-    BlkState* bs;
-    Vec<u8> kind_pool;
-    Vec<u32> work;
+    u8* kinds;                  // current concrete register kinds
+    RegType* blk_in;            // [nb * nregs]: inferred entry types from iterative pass (null if skipped)
+    u8* insn_kind;              // [fn->insn_count]: resolved kind for const / aget instructions
+    u32 n_fn_insns;
+    u32 cur_insn_idx;           // index within fn->insns (0..n_fn_insns-1)
     u32 pending;                // result of the last invoke / filled-new-array (move-result), NONE
     u8 pending_kind;
     u32 nblocks;
@@ -230,6 +246,173 @@ bool arith_23x(u16 op, u32* i, u8* k) {
     return false;
 }
 
+// ---- d8 ExternalSyntheticLambdaN detection & invoke-custom ----
+
+// Returns true if `class_type_idx` is a d8/r8 thin synthetic lambda wrapper whose SAM method delegates directly
+// to a single target method; sets `*impl_out` to that target's dex method_idx.
+bool dex_d8_lambda_impl(const DL* L, u32 class_type_idx, u32* impl_out) {
+    *impl_out = DEX_NONE;
+    if (!L->df || !L->df->type_map || class_type_idx >= L->df->h.type_ids_size) return false;
+    char cls[256];
+    if (!dex_type_text(L->img->mem, L->df, class_type_idx, cls, sizeof(cls))) return false;
+    if (!strstr(cls, "$$ExternalSyntheticLambda") && !strstr(cls, "-$Lambda$")) return false;
+    const u32 tm = L->df->type_map[class_type_idx];
+    if (tm == DEX_NONE || (tm & DEX_REF) || tm >= L->mod->type_count) return false;
+    const VmType& vt = L->mod->types[tm];
+    // Find the single concrete non-<init>/non-<clinit> SAM method.
+    u32 sam_vmm = VM_NONE;
+    for (u32 m = vt.first_method; m < vt.first_method + vt.method_count && m < L->mod->method_count; ++m) {
+        const char* nm = vm_str(L->mod, L->mod->methods[m].name);
+        if (!strcmp(nm, "<init>") || !strcmp(nm, "<clinit>")) continue;
+        if (L->mod->methods[m].code == RVA_NONE || !L->mod->methods[m].code_size) continue;
+        if (sam_vmm != VM_NONE) return false;           // multiple non-ctor methods: not a simple lambda wrapper
+        sam_vmm = m;
+    }
+    if (sam_vmm == VM_NONE || sam_vmm >= L->dm->method_count) return false;
+    const DexMethodInfo& smi = L->dm->methods[sam_vmm];
+    if (smi.file != L->df->index || !smi.code_off) return false;
+    const Rva start = L->mod->methods[sam_vmm].code;
+    const u32 bytes = L->mod->methods[sam_vmm].code_size;
+    if (start >= L->img->mem_size || bytes > L->img->mem_size - start || bytes > 160) return false;
+    u32 target_idx = DEX_NONE;
+    u32 invoke_count = 0;
+    for (u32 off = 0; off < bytes;) {
+        DexInsn in;
+        if (!dex_insn_parse(L->img->mem + start + off, bytes - off, &in) || !in.units) return false;
+        const u16 op = in.op;
+        // Reject branches, switches, allocations, throws, field writes (e.g. R8-inlined bodies).
+        if ((op >= 0x22 && op <= 0x3D) || (op >= 0x4B && op <= 0x51) ||
+            (op >= 0x59 && op <= 0x5F) || (op >= 0x67 && op <= 0x6D))
+            return false;
+        if ((op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78)) {
+            DexMethodId mid;
+            if (!dex_method_id(L->img->mem, L->df, in.index, &mid)) return false;
+            char owner[128], mname[64];
+            dex_type_text(L->img->mem, L->df, mid.class_idx, owner, sizeof(owner));
+            dex_string_text(L->img->mem, L->df, mid.name_idx, mname, sizeof(mname));
+            if (!strcmp(mname, "<init>")) return false;
+            // Ignore primitive boxing/unboxing helpers around the delegate call.
+            const bool box = !strncmp(owner, "Ljava/lang/", 11) &&
+                             (!strcmp(mname, "valueOf") || strstr(mname, "Value"));
+            if (!box) {
+                ++invoke_count;
+                if (invoke_count > 1) return false;
+                target_idx = in.index;
+            }
+        }
+        off += in.units * 2;
+    }
+    if (invoke_count == 1 && target_idx != DEX_NONE) {
+        *impl_out = target_idx;
+        return true;
+    }
+    return false;
+}
+
+void lift_invoke_custom(DL* L, const DexInsn& in) {
+    DexCallSite cs;
+    if (!dex_call_site_parse(L->img->mem, L->df, in.index, &cs)) {
+        pir_warn(L->f, "bad call_site %u", in.index);
+        L->ok = false;
+        return;
+    }
+    char proto[512];
+    dex_proto_text(L->img->mem, L->df, cs.proto_idx, proto, sizeof(proto));
+    u8 pk[64], rk;
+    const u32 np = parse_proto(proto, pk, 60, &rk);
+    u32 regs[260];
+    u32 nr = 0;
+    if (in.range) for (u32 i = 0; i < in.range_count && nr < 255; ++i) regs[nr++] = in.range_first + i;
+    else for (u32 i = 0; i < in.nregs; ++i) regs[nr++] = in.regs[i];
+    u32 args[66];
+    u32 ri = 0, na = 0;
+    for (u32 i = 0; i < np && ri < nr && na < 62; ++i) {
+        const bool wide = kind_wide(pk[i]);
+        args[1 + na++] = rd(L, regs[ri], wide);
+        ri += wide ? 2 : 1;
+    }
+    char bsm[256] = "";
+    if (cs.bsm_method != DEX_NONE) dex_method_text(L->img->mem, L->df, cs.bsm_method, false, bsm, sizeof(bsm));
+    char cname[64] = "";
+    if (cs.name_idx != DEX_NONE) dex_string_text(L->img->mem, L->df, cs.name_idx, cname, sizeof(cname));
+
+    const char* nm = "__indy";
+    u32 first = 0;
+    if (strstr(bsm, "LambdaMetafactory")) {
+        nm = "__lambda";
+        // Bootstrap static arg 1 (cs.args[1]): implementation MethodHandle.
+        if (cs.arg_count >= 2 && cs.args[1].type == 0x16) {
+            u16 mk = 0;
+            u32 mt = DEX_NONE;
+            if (dex_method_handle_info(L->img->mem, L->df, cs.args[1].value, &mk, &mt) && mk >= 4 && mk <= 8) {
+                args[0] = method_const(L, mt);
+                first = 1;
+            }
+        }
+    } else if (strstr(bsm, "StringConcatFactory")) {
+        nm = "__concat";
+        // Collect dynamic args + any bootstrap string constants (keeping VF_RVA valid NUL-terminated VmStrings).
+        if (strstr(bsm, "WithConstants") && cs.arg_count >= 1 && cs.args[0].type == 0x17) {
+            const u8* rec = nullptr;
+            u32 rlen = 0;
+            Rva rrva = RVA_NONE;
+            if (dex_string(L->img->mem, L->df, cs.args[0].value, &rec, &rlen, &rrva, nullptr)) {
+                Vec<u32> pieces = {};
+                u32 next_arg = 0, next_const = 1;
+                bool pure_placeholders = true;
+                for (u32 k = 0; k < rlen; ++k)
+                    if (rec[k] != 1 && rec[k] != 2) { pure_placeholders = false; break; }
+                if (pure_placeholders) {
+                    for (u32 k = 0; k < rlen; ++k) {
+                        if (rec[k] == 1 && next_arg < na) vec_push(&pieces, args[1 + next_arg++]);
+                        else if (rec[k] == 2 && next_const < cs.arg_count) {
+                            const DexCallSiteArg& ca = cs.args[next_const++];
+                            Rva crva = RVA_NONE;
+                            if (ca.type == 0x17 && dex_string(L->img->mem, L->df, ca.value, nullptr, nullptr, &crva, nullptr))
+                                vec_push(&pieces, vb_const_flag(&L->b, L->img->base + crva, 4, VF_RVA));
+                            else if (ca.type == 0x04)
+                                vec_push(&pieces, vb_const(&L->b, ca.value, 4));
+                        }
+                    }
+                } else {
+                    vec_push(&pieces, vb_const_flag(&L->b, L->img->base + rrva, 4, VF_RVA));
+                    for (u32 i = 0; i < na; ++i) vec_push(&pieces, args[1 + i]);
+                }
+                while (pieces.count > 15) {
+                    const u32 inner = vb_intrin(&L->b, "__concat", 4, pieces.data, 15, false);
+                    pieces.data[14] = inner;
+                    memmove(pieces.data, pieces.data + 14, (pieces.count - 14) * sizeof(u32));
+                    pieces.count -= 14;
+                }
+                const u32 r = vb_intrin(&L->b, "__concat", 4, pieces.data, pieces.count, true);
+                vec_free(&pieces);
+                if (rk != RK_UNKNOWN) { L->pending = r; L->pending_kind = rk; }
+                return;
+            }
+        }
+    } else if (strstr(bsm, "SwitchBootstraps")) {
+        nm = strstr(bsm, "enumSwitch") ? "__enum_switch" : "__type_switch";
+    } else if (strstr(bsm, "ObjectMethods")) {
+        if (!strcmp(cname, "equals")) nm = "__record_equals";
+        else if (!strcmp(cname, "hashCode")) nm = "__record_hashCode";
+        else if (!strcmp(cname, "toString")) nm = "__record_toString";
+        else nm = "__record_method";
+        if (cs.arg_count >= 2 && cs.args[1].type == 0x17) {
+            Rva nrva = RVA_NONE;
+            if (dex_string(L->img->mem, L->df, cs.args[1].value, nullptr, nullptr, &nrva, nullptr)) {
+                args[0] = vb_const_flag(&L->b, L->img->base + nrva, 4, VF_RVA);
+                first = 1;
+            }
+        }
+    }
+    const u32 cnt = (na < 14 ? na : 14) + first;
+    const u32 r = vb_intrin(&L->b, nm, rk == RK_UNKNOWN ? 4 : kind_size(rk), args + 1 - first, cnt, true);
+    if (rk != RK_UNKNOWN) {
+        L->pending = r;
+        L->pending_kind = rk;
+    }
+}
+
 // invoke-kind {regs}, method: arguments grouped by the proto (wide parameters take two registers)
 void lift_invoke(DL* L, const DexInsn& in, u16 op) {
     const bool range = op >= 0x74 && op <= 0x78;
@@ -257,8 +440,20 @@ void lift_invoke(DL* L, const DexInsn& in, u16 op) {
     PirFunc* f = L->f;
     char name[64];
     dex_string_text(L->img->mem, L->df, mid.name_idx, name, sizeof(name));
-    // new-instance vX + invoke-direct {vX, ...} <init> -> new T(...) into vX
+    // new-instance vX + invoke-direct {vX, ...} <init> -> new T(...) into vX (or __lambda for d8 wrappers)
     if (base == 0x70 && !strcmp(name, "<init>") && this_reg != NONE && this_reg < L->nregs && L->alloc_reg_val[this_reg] != NONE) {
+        const u32 alloc = L->alloc_reg_val[this_reg];
+        u32 impl_mid = DEX_NONE;
+        if (dex_d8_lambda_impl(L, mid.class_idx, &impl_mid)) {
+            u32 la[16];
+            u32 ln = 0;
+            la[ln++] = method_const(L, impl_mid);
+            for (u32 i = 1; i < na && ln < 15; ++i) la[ln++] = args[i];
+            const u32 lam = vb_intrin(&L->b, "__lambda", 4, la, ln, true);
+            for (u32 r = 0; r < L->nregs; ++r)
+                if (L->alloc_reg_val[r] == alloc) wr(L, r, lam, RK_REF);
+            return;
+        }
         u32 a[66];
         u32 n = 0;
         a[n++] = method_const(L, in.index);
@@ -268,8 +463,6 @@ void lift_invoke(DL* L, const DexInsn& in, u16 op) {
         if (call == NONE) { L->ok = false; return; }
         f->ops.data[call].aux = VNEW_OBJECT;
         const u32 obj = vb_tmp_aux(&L->b, P_CALLOUT, 4, CO_INT, 0, 1, L->b.mem);
-        // every register still holding the uninitialized object gets the new one
-        const u32 alloc = L->alloc_reg_val[this_reg];
         // R8 calls a superclass constructor on a merged / emptied class (new-instance Square + Rect.<init>): the
         // object's class is the new-instance's, so the expression names that instruction
         const PirOp* ad = pir_def(f, alloc);
@@ -307,6 +500,17 @@ void lift_field(DL* L, const DexInsn& in, u16 op) {
     DexFieldId fid;
     u8 k = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
     if (dex_field_id(L->img->mem, L->df, in.index, &fid)) {
+        // d8 stateless lambda singleton: Outer$$ExternalSyntheticLambda0.INSTANCE -> __lambda(impl)
+        if (stat && !put && v == 2) {
+            char fnm[32];
+            u32 impl_mid = DEX_NONE;
+            if (dex_string_text(L->img->mem, L->df, fid.name_idx, fnm, sizeof(fnm)) && !strcmp(fnm, "INSTANCE") &&
+                dex_d8_lambda_impl(L, fid.class_idx, &impl_mid)) {
+                const u32 a[1] = { method_const(L, impl_mid) };
+                wr(L, in.regs[0], vb_intrin(&L->b, "__lambda", 4, a, 1, true), RK_REF);
+                return;
+            }
+        }
         char t[8];
         dex_type_text(L->img->mem, L->df, fid.type_idx, t, sizeof(t));
         if (t[0] == 'F') k = RK_FLOAT;
@@ -333,7 +537,12 @@ void lift_array(DL* L, const DexInsn& in, u16 op) {
     const u32 v = op - (put ? 0x4B : 0x44);          // plain, wide, object, boolean, byte, char, short
     static const u8 size[7] = { 4, 8, 4, 1, 1, 2, 2 };
     static const u8 sign[7] = { 1, 1, 0, 0, 1, 0, 1 };
-    const u8 k = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
+    u8 k = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
+    if (!put && L->insn_kind && L->cur_insn_idx < L->n_fn_insns) {
+        const u8 ik = L->insn_kind[L->cur_insn_idx];
+        if (v == 0 && ik == RK_FLOAT) k = RK_FLOAT;
+        else if (v == 1 && ik == RK_DOUBLE) k = RK_DOUBLE;
+    }
     const u32 arr = rd(L, in.regs[1]), idx = rd(L, in.regs[2]);
     if (put) {
         const u32 val = vb_resize(&L->b, rd(L, in.regs[0], v == 1), size[v], false);
@@ -383,7 +592,11 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
     if (op >= 0xB0 && op <= 0xCF && arith_23x((u16)(op - 0x20), &i, &k)) { binop(L, arith_kind(i, k), A, A, B, k); return; }
     switch (op) {
         case 0x00: return;                                              // nop (payloads never get here)
-        case 0x01: case 0x02: case 0x03: wr(L, A, rd(L, B), B < L->nregs && L->kinds[B] == RK_FLOAT ? RK_FLOAT : RK_INT); return;
+        case 0x01: case 0x02: case 0x03: {
+            const u8 bk = B < L->nregs ? L->kinds[B] : RK_UNKNOWN;
+            wr(L, A, rd(L, B), bk == RK_FLOAT ? RK_FLOAT : bk == RK_REF ? RK_REF : RK_INT);
+            return;
+        }
         case 0x04: case 0x05: case 0x06: wr(L, A, rd(L, B, true), B < L->nregs && L->kinds[B] == RK_DOUBLE ? RK_DOUBLE : RK_WIDE); return;
         case 0x07: case 0x08: case 0x09: {
             const u32 alloc = B < L->nregs ? L->alloc_reg_val[B] : NONE;
@@ -407,8 +620,22 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
         case 0x0E: vb_ret(&L->b, NONE); return;
         case 0x0F: case 0x11: vb_ret(&L->b, vb_resize(&L->b, rd(L, A), f->ret_size ? f->ret_size : 4, false)); return;
         case 0x10: vb_ret(&L->b, rd(L, A, true)); return;
-        case 0x12: case 0x13: case 0x14: case 0x15: wr(L, A, vb_const(&L->b, (u64)in.lit, 4), RK_INT); return;
-        case 0x16: case 0x17: case 0x18: case 0x19: wr(L, A, vb_const(&L->b, (u64)in.lit, 8), RK_WIDE); return;
+        case 0x12: case 0x13: case 0x14: case 0x15: {
+            const u8 ik = L->insn_kind && L->cur_insn_idx < L->n_fn_insns ? L->insn_kind[L->cur_insn_idx] : RK_UNKNOWN;
+            if (ik == RK_REF && in.lit == 0) {
+                wr(L, A, vb_const_flag(&L->b, 0, 4, VF_NULL), RK_REF);
+            } else if (ik == RK_FLOAT) {
+                wr(L, A, vb_const(&L->b, (u64)(u32)in.lit, 4), RK_FLOAT);
+            } else {
+                wr(L, A, vb_const(&L->b, (u64)in.lit, 4), RK_INT);
+            }
+            return;
+        }
+        case 0x16: case 0x17: case 0x18: case 0x19: {
+            const u8 ik = L->insn_kind && L->cur_insn_idx < L->n_fn_insns ? L->insn_kind[L->cur_insn_idx] : RK_UNKNOWN;
+            wr(L, A, vb_const(&L->b, (u64)in.lit, 8), ik == RK_DOUBLE ? RK_DOUBLE : RK_WIDE);
+            return;
+        }
         case 0x1A: case 0x1B: {                                         // const-string
             VmInsn vi;
             IsaCtx ctx = {};
@@ -496,9 +723,8 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
                 memcpy(&d, p + 8 + 4 * j, 4);
                 t[j] = (Rva)((i64)rva + (i64)d * 2);
             }
-            u32 idx = rd(L, A);
-            if (first) idx = vb_tmp(&L->b, P_SUB, 4, 2, idx, vb_const(&L->b, (u64)(i64)first, 4));
-            vb_switch(&L->b, idx, t, size, rva + in.units * 2);
+            const u32 idx = rd(L, A);
+            vb_switch(&L->b, idx, t, size, rva + in.units * 2, (i64)first);
             return;
         }
         case 0x2C: {                                                    // sparse-switch: a chain of compares
@@ -590,9 +816,549 @@ void lift_insn(DL* L, Rva rva, u32 avail, u32 blk, u32* extra_succ, u32* n_extra
         binop(L, kk[j], A, B, lit, RK_INT, true);
         return;
     }
+    if (op == 0xFC || op == 0xFD) { lift_invoke_custom(L, in); return; }
+    if (op == 0xFE || op == 0xFF) {
+        const u32 a[1] = { vb_const(&L->b, (op == 0xFE ? 0x60000000u : 0x70000000u) | in.index, 4) };
+        wr(L, A, vb_intrin(&L->b, "__ldc", 4, a, 1, false), RK_REF);
+        return;
+    }
     const char* name = dex_op_name(op);
     pir_warn(f, "unsupported Dalvik instruction %s at %llX", name ? name : "?", (unsigned long long)(L->img->base + rva));
     L->ok = false;
+}
+
+// ---- iterative forward+backward register type inference (<= 16 iterations) ----
+
+RegType reg_join(RegType a, RegType b) {
+    if (a.kind == RK_UNKNOWN) return b;
+    if (b.kind == RK_UNKNOWN) return a;
+    if (a.kind == RK_CONFLICT || b.kind == RK_CONFLICT) return RegType{ RK_CONFLICT, DEX_NONE };
+    if (a.kind == b.kind) {
+        if (a.kind == RK_REF) {
+            if (a.type_idx == b.type_idx) return a;
+            if (a.type_idx == DEX_NONE) return b;
+            if (b.type_idx == DEX_NONE) return a;
+            return RegType{ RK_REF, DEX_NONE };
+        }
+        return a;
+    }
+    if (a.kind == RK_ZERO32) {
+        if (b.kind == RK_INT || b.kind == RK_FLOAT || b.kind == RK_REF || b.kind == RK_CONST32) return b;
+        return RegType{ RK_CONFLICT, DEX_NONE };
+    }
+    if (b.kind == RK_ZERO32) {
+        if (a.kind == RK_INT || a.kind == RK_FLOAT || a.kind == RK_REF || a.kind == RK_CONST32) return a;
+        return RegType{ RK_CONFLICT, DEX_NONE };
+    }
+    if (a.kind == RK_CONST32 && (b.kind == RK_INT || b.kind == RK_FLOAT)) return b;
+    if (b.kind == RK_CONST32 && (a.kind == RK_INT || a.kind == RK_FLOAT)) return a;
+    if (a.kind == RK_CONST64 && (b.kind == RK_WIDE || b.kind == RK_DOUBLE)) return b;
+    if (b.kind == RK_CONST64 && (a.kind == RK_WIDE || a.kind == RK_DOUBLE)) return a;
+    return RegType{ RK_CONFLICT, DEX_NONE };
+}
+
+bool reg_eq(RegType a, RegType b) { return a.kind == b.kind && a.type_idx == b.type_idx; }
+
+u8 concrete_kind(u8 k) {
+    switch (k) {
+        case RK_ZERO32: case RK_CONST32: case RK_INT: return RK_INT;
+        case RK_CONST64: case RK_WIDE: return RK_WIDE;
+        case RK_FLOAT: case RK_DOUBLE: case RK_REF: return k;
+        default: return RK_UNKNOWN;
+    }
+}
+
+u8 arr_elem_kind(const DL* L, u32 arr_type_idx, u8 fallback_wide) {
+    if (arr_type_idx == DEX_NONE) return RK_UNKNOWN;
+    char t[32];
+    if (!dex_type_text(L->img->mem, L->df, arr_type_idx, t, sizeof(t)) || t[0] != '[') return RK_UNKNOWN;
+    if (!fallback_wide) {
+        if (t[1] == 'F') return RK_FLOAT;
+        if (t[1] == 'I') return RK_INT;
+    } else {
+        if (t[1] == 'D') return RK_DOUBLE;
+        if (t[1] == 'J') return RK_WIDE;
+    }
+    return RK_UNKNOWN;
+}
+
+void dalvik_infer_types(DL* L, Arena* ar, const u8* pkinds, const u32* ptypes, u8 ret_kind, const Vec<EhEdge>& eh) {
+    const u32 nb = L->nblocks;
+    const u32 nr = L->nregs;
+    if (!nb || !nr || (u64)nb * nr > 2000000ull || !L->n_fn_insns) return;
+    const u32 total = nb * nr;
+    RegType* in_t = arena_push_array<RegType>(ar, total);
+    RegType* out_t = arena_push_array<RegType>(ar, total);
+    RegType* use_in = arena_push_array<RegType>(ar, total);
+    RegType* cur = arena_push_array<RegType>(ar, nr + 1);
+    RegType* dem = arena_push_array<RegType>(ar, nr + 1);
+    u8* ik = arena_push_array<u8>(ar, L->n_fn_insns + 1);
+    if (!in_t || !out_t || !use_in || !cur || !dem || !ik) return;
+    for (u32 i = 0; i < total; ++i) {
+        in_t[i] = RegType{ RK_UNKNOWN, DEX_NONE };
+        out_t[i] = RegType{ RK_UNKNOWN, DEX_NONE };
+        use_in[i] = RegType{ RK_UNKNOWN, DEX_NONE };
+    }
+    memset(ik, RK_UNKNOWN, L->n_fn_insns);
+
+    // Seed entry block with parameter kinds + DEX type_idxs.
+    const u32 entry = L->f->entry;
+    if (entry < nb && L->nparams) {
+        u32 r = L->nregs >= L->ins ? L->nregs - L->ins : 0;
+        for (u32 p = 0; p < L->nparams && r < nr; ++p) {
+            in_t[entry * nr + r] = RegType{ pkinds[p], pkinds[p] == RK_REF ? ptypes[p] : DEX_NONE };
+            r += L->param_wide[p] ? 2 : 1;
+        }
+    }
+
+    const u32 fn_first_insn = nb ? L->a->blocks[L->fn->first_block].first_insn : 0;
+    auto ins_index = [&](u32 abs_idx) -> u32 {
+        return abs_idx >= fn_first_insn && abs_idx - fn_first_insn < L->n_fn_insns ? abs_idx - fn_first_insn : NONE;
+    };
+
+    for (u32 iter = 0; iter < 16; ++iter) {
+        bool changed = false;
+
+        // ---- Forward pass ----
+        for (u32 b = 0; b < nb; ++b) {
+            memcpy(cur, in_t + b * nr, (size_t)nr * sizeof(RegType));
+            const Block& blk = L->a->blocks[L->fn->first_block + b];
+            RegType pend = { RK_UNKNOWN, DEX_NONE };
+            for (u32 k = 0; k < blk.insn_count; ++k) {
+                const u32 abs_i = blk.first_insn + k;
+                const u32 ii = ins_index(abs_i);
+                const Insn& ins = L->a->insns[abs_i];
+                DexInsn in;
+                if (!dex_insn_parse(L->img->mem + ins.rva, L->fn->end > ins.rva ? L->fn->end - ins.rva : 0, &in)) break;
+                const u16 op = in.op;
+                const u32 A = in.nregs > 0 ? in.regs[0] : 0, B = in.nregs > 1 ? in.regs[1] : 0;
+                if (op != 0x0A && op != 0x0B && op != 0x0C && op != 0x00) pend = { RK_UNKNOWN, DEX_NONE };
+                auto setr = [&](u32 r, RegType rt, bool wide = false) {
+                    if (r < nr) cur[r] = rt;
+                    if (wide && r + 1 < nr) cur[r + 1] = RegType{ RK_UNKNOWN, DEX_NONE };
+                };
+                u32 ai;
+                u8 ak;
+                if (arith_23x(op, &ai, &ak) || (op >= 0xB0 && op <= 0xCF && arith_23x((u16)(op - 0x20), &ai, &ak))) {
+                    setr(A, RegType{ ak, DEX_NONE }, kind_wide(ak));
+                } else if (op >= 0xD0 && op <= 0xE2) {
+                    setr(A, RegType{ RK_INT, DEX_NONE });
+                } else if ((op >= 0x52 && op <= 0x58) || (op >= 0x60 && op <= 0x66)) {
+                    const u32 v = (op >= 0x60 ? op - 0x60 : op - 0x52) % 7;
+                    u8 fk = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
+                    u32 fti = DEX_NONE;
+                    DexFieldId fid;
+                    if (dex_field_id(L->img->mem, L->df, in.index, &fid)) {
+                        char t[8];
+                        if (dex_type_text(L->img->mem, L->df, fid.type_idx, t, sizeof(t))) {
+                            if (t[0] == 'F') fk = RK_FLOAT;
+                            else if (t[0] == 'D') fk = RK_DOUBLE;
+                            else if (t[0] == 'L' || t[0] == '[') { fk = RK_REF; fti = fid.type_idx; }
+                        }
+                    }
+                    setr(A, RegType{ fk, fti }, kind_wide(fk));
+                } else if ((op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78)) {
+                    DexMethodId mid;
+                    if (dex_method_id(L->img->mem, L->df, in.index, &mid)) {
+                        u32 rti = DEX_NONE;
+                        dex_proto_types(L->img->mem, L->df, mid.proto_idx, nullptr, 0, &rti);
+                        char rt[8] = "";
+                        if (rti != DEX_NONE) dex_type_text(L->img->mem, L->df, rti, rt, sizeof(rt));
+                        const u8 rkk = desc_kind(rt[0]);
+                        pend = RegType{ rkk, rkk == RK_REF ? rti : DEX_NONE };
+                    }
+                } else if (op == 0xFC || op == 0xFD) {
+                    DexCallSite cs;
+                    if (dex_call_site_parse(L->img->mem, L->df, in.index, &cs)) {
+                        u32 rti = DEX_NONE;
+                        dex_proto_types(L->img->mem, L->df, cs.proto_idx, nullptr, 0, &rti);
+                        char rt[8] = "";
+                        if (rti != DEX_NONE) dex_type_text(L->img->mem, L->df, rti, rt, sizeof(rt));
+                        const u8 rkk = desc_kind(rt[0]);
+                        pend = RegType{ rkk, rkk == RK_REF ? rti : DEX_NONE };
+                    }
+                } else {
+                    switch (op) {
+                        case 0x01: case 0x02: case 0x03: setr(A, B < nr ? cur[B] : RegType{ RK_UNKNOWN, DEX_NONE }); break;
+                        case 0x04: case 0x05: case 0x06: setr(A, B < nr ? cur[B] : RegType{ RK_UNKNOWN, DEX_NONE }, true); break;
+                        case 0x07: case 0x08: case 0x09:
+                            setr(A, B < nr && cur[B].kind == RK_REF ? cur[B] : RegType{ RK_REF, DEX_NONE });
+                            break;
+                        case 0x0A: setr(A, pend.kind == RK_FLOAT ? pend : RegType{ RK_INT, DEX_NONE }); pend = { RK_UNKNOWN, DEX_NONE }; break;
+                        case 0x0B: setr(A, pend.kind == RK_DOUBLE ? pend : RegType{ RK_WIDE, DEX_NONE }, true); pend = { RK_UNKNOWN, DEX_NONE }; break;
+                        case 0x0C: setr(A, pend.kind == RK_REF ? pend : RegType{ RK_REF, DEX_NONE }); pend = { RK_UNKNOWN, DEX_NONE }; break;
+                        case 0x0D: setr(A, RegType{ RK_REF, DEX_NONE }); break;
+                        case 0x12: case 0x13: case 0x14: case 0x15: {
+                            const u8 res = ii != NONE ? ik[ii] : RK_UNKNOWN;
+                            if (res == RK_REF && in.lit == 0) setr(A, RegType{ RK_REF, DEX_NONE });
+                            else if (res == RK_FLOAT || res == RK_INT) setr(A, RegType{ res, DEX_NONE });
+                            else setr(A, RegType{ in.lit == 0 ? (u8)RK_ZERO32 : (u8)RK_CONST32, DEX_NONE });
+                            break;
+                        }
+                        case 0x16: case 0x17: case 0x18: case 0x19: {
+                            const u8 res = ii != NONE ? ik[ii] : RK_UNKNOWN;
+                            if (res == RK_DOUBLE || res == RK_WIDE) setr(A, RegType{ res, DEX_NONE }, true);
+                            else setr(A, RegType{ RK_CONST64, DEX_NONE }, true);
+                            break;
+                        }
+                        case 0x1A: case 0x1B: case 0x1C: case 0xFE: case 0xFF: setr(A, RegType{ RK_REF, DEX_NONE }); break;
+                        case 0x1F: case 0x22: case 0x23: setr(A, RegType{ RK_REF, in.index }); break;
+                        case 0x24: case 0x25: pend = RegType{ RK_REF, in.index }; break;
+                        case 0x20: case 0x21: case 0x2D: case 0x2E: case 0x2F: case 0x30: case 0x31:
+                            setr(A, RegType{ RK_INT, DEX_NONE });
+                            break;
+                        case 0x44: {
+                            u8 ek = B < nr ? arr_elem_kind(L, cur[B].type_idx, 0) : RK_UNKNOWN;
+                            if (ek == RK_UNKNOWN && ii != NONE && (ik[ii] == RK_INT || ik[ii] == RK_FLOAT)) ek = ik[ii];
+                            if (ek != RK_UNKNOWN && ii != NONE && ik[ii] == RK_UNKNOWN) { ik[ii] = ek; changed = true; }
+                            setr(A, RegType{ ek != RK_UNKNOWN ? ek : (u8)RK_CONST32, DEX_NONE });
+                            break;
+                        }
+                        case 0x45: {
+                            u8 ek = B < nr ? arr_elem_kind(L, cur[B].type_idx, 1) : RK_UNKNOWN;
+                            if (ek == RK_UNKNOWN && ii != NONE && (ik[ii] == RK_WIDE || ik[ii] == RK_DOUBLE)) ek = ik[ii];
+                            if (ek != RK_UNKNOWN && ii != NONE && ik[ii] == RK_UNKNOWN) { ik[ii] = ek; changed = true; }
+                            setr(A, RegType{ ek != RK_UNKNOWN ? ek : (u8)RK_CONST64, DEX_NONE }, true);
+                            break;
+                        }
+                        case 0x46: setr(A, RegType{ RK_REF, DEX_NONE }); break;
+                        case 0x47: case 0x48: case 0x49: case 0x4A: setr(A, RegType{ RK_INT, DEX_NONE }); break;
+                        case 0x7B: case 0x7C: case 0x84: case 0x87: case 0x8A: case 0x8D: case 0x8E: case 0x8F:
+                            setr(A, RegType{ RK_INT, DEX_NONE });
+                            break;
+                        case 0x7D: case 0x7E: case 0x81: case 0x88: case 0x8B:
+                            setr(A, RegType{ RK_WIDE, DEX_NONE }, true);
+                            break;
+                        case 0x7F: case 0x82: case 0x85: case 0x8C:
+                            setr(A, RegType{ RK_FLOAT, DEX_NONE });
+                            break;
+                        case 0x80: case 0x83: case 0x86: case 0x89:
+                            setr(A, RegType{ RK_DOUBLE, DEX_NONE }, true);
+                            break;
+                        default: break;
+                    }
+                }
+            }
+            for (u32 r = 0; r < nr; ++r) {
+                if (!reg_eq(out_t[b * nr + r], cur[r])) { out_t[b * nr + r] = cur[r]; changed = true; }
+            }
+            auto prop_to = [&](u32 s) {
+                if (s >= nb) return;
+                for (u32 r = 0; r < nr; ++r) {
+                    const RegType j = reg_join(in_t[s * nr + r], cur[r]);
+                    if (!reg_eq(in_t[s * nr + r], j)) { in_t[s * nr + r] = j; changed = true; }
+                }
+            };
+            for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count; ++e) {
+                const Edge& ed = L->a->edges[e];
+                if (ed.to >= L->fn->first_block && ed.to - L->fn->first_block < nb) prop_to(ed.to - L->fn->first_block);
+            }
+            for (u32 i = 0; i < eh.count; ++i)
+                if (eh.data[i].from == b) prop_to(eh.data[i].to);
+        }
+
+        // ---- Backward pass (demanded types from typed uses -> const/4 0, const, aget) ----
+        for (u32 b = nb; b-- > 0;) {
+            const Block& blk = L->a->blocks[L->fn->first_block + b];
+            for (u32 r = 0; r < nr; ++r) dem[r] = RegType{ RK_UNKNOWN, DEX_NONE };
+            auto pull_from = [&](u32 s) {
+                if (s >= nb) return;
+                for (u32 r = 0; r < nr; ++r) dem[r] = reg_join(dem[r], use_in[s * nr + r]);
+            };
+            for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count; ++e) {
+                const Edge& ed = L->a->edges[e];
+                if (ed.to >= L->fn->first_block && ed.to - L->fn->first_block < nb) pull_from(ed.to - L->fn->first_block);
+            }
+            for (u32 i = 0; i < eh.count; ++i)
+                if (eh.data[i].from == b) pull_from(eh.data[i].to);
+
+            auto demand = [&](u32 r, u8 k) {
+                if (r < nr && k != RK_UNKNOWN) dem[r] = reg_join(dem[r], RegType{ k, DEX_NONE });
+            };
+            for (u32 k = blk.insn_count; k-- > 0;) {
+                const u32 abs_i = blk.first_insn + k;
+                const u32 ii = ins_index(abs_i);
+                const Insn& ins = L->a->insns[abs_i];
+                DexInsn in;
+                if (!dex_insn_parse(L->img->mem + ins.rva, L->fn->end > ins.rva ? L->fn->end - ins.rva : 0, &in)) continue;
+                const u16 op = in.op;
+                const u32 A = in.nregs > 0 ? in.regs[0] : 0, B = in.nregs > 1 ? in.regs[1] : 0, C = in.nregs > 2 ? in.regs[2] : 0;
+
+                // Record backward resolution on ambiguous defs, then kill A.
+                if (op >= 0x12 && op <= 0x15 && A < nr && ii != NONE) {
+                    const u8 dk = dem[A].kind;
+                    if ((in.lit == 0 && (dk == RK_INT || dk == RK_FLOAT || dk == RK_REF)) ||
+                        (in.lit != 0 && (dk == RK_INT || dk == RK_FLOAT))) {
+                        const RegType j = reg_join(RegType{ ik[ii], DEX_NONE }, RegType{ dk, DEX_NONE });
+                        if (j.kind != ik[ii]) { ik[ii] = j.kind; changed = true; }
+                    }
+                    dem[A] = RegType{ RK_UNKNOWN, DEX_NONE };
+                    continue;
+                }
+                if (op >= 0x16 && op <= 0x19 && A < nr && ii != NONE) {
+                    const u8 dk = dem[A].kind;
+                    if (dk == RK_WIDE || dk == RK_DOUBLE) {
+                        const RegType j = reg_join(RegType{ ik[ii], DEX_NONE }, RegType{ dk, DEX_NONE });
+                        if (j.kind != ik[ii]) { ik[ii] = j.kind; changed = true; }
+                    }
+                    dem[A] = RegType{ RK_UNKNOWN, DEX_NONE };
+                    if (A + 1 < nr) dem[A + 1] = RegType{ RK_UNKNOWN, DEX_NONE };
+                    continue;
+                }
+                if (op == 0x44 && A < nr && ii != NONE) {
+                    const u8 dk = dem[A].kind;
+                    if (dk == RK_INT || dk == RK_FLOAT) {
+                        const RegType j = reg_join(RegType{ ik[ii], DEX_NONE }, RegType{ dk, DEX_NONE });
+                        if (j.kind != ik[ii]) { ik[ii] = j.kind; changed = true; }
+                    }
+                } else if (op == 0x45 && A < nr && ii != NONE) {
+                    const u8 dk = dem[A].kind;
+                    if (dk == RK_WIDE || dk == RK_DOUBLE) {
+                        const RegType j = reg_join(RegType{ ik[ii], DEX_NONE }, RegType{ dk, DEX_NONE });
+                        if (j.kind != ik[ii]) { ik[ii] = j.kind; changed = true; }
+                    }
+                }
+
+                // Move propagation (backward through moves).
+                if (op >= 0x01 && op <= 0x06) {
+                    if (A < nr && B < nr) {
+                        const RegType da = dem[A];
+                        dem[A] = RegType{ RK_UNKNOWN, DEX_NONE };
+                        if (op >= 0x04 && A + 1 < nr) dem[A + 1] = RegType{ RK_UNKNOWN, DEX_NONE };
+                        dem[B] = reg_join(dem[B], da);
+                    }
+                    continue;
+                }
+                if (op >= 0x07 && op <= 0x09) {
+                    if (A < nr) dem[A] = RegType{ RK_UNKNOWN, DEX_NONE };
+                    demand(B, RK_REF);
+                    continue;
+                }
+
+                // Kill defined register A for all other register-writing instructions.
+                if (dalvik_writes_reg((u8)op) && A < nr) {
+                    dem[A] = RegType{ RK_UNKNOWN, DEX_NONE };
+                }
+
+                // Demands from source operands.
+                u32 ai;
+                u8 ak;
+                if (arith_23x(op, &ai, &ak)) {
+                    const bool lshift = ak == RK_WIDE && ai >= 8;
+                    demand(B, ak);
+                    demand(C, lshift ? (u8)RK_INT : ak);
+                } else if (op >= 0xB0 && op <= 0xCF && arith_23x((u16)(op - 0x20), &ai, &ak)) {
+                    const bool lshift = ak == RK_WIDE && ai >= 8;
+                    demand(A, ak);
+                    demand(B, lshift ? (u8)RK_INT : ak);
+                } else if (op >= 0xD0 && op <= 0xE2) {
+                    demand(B, RK_INT);
+                } else if (op >= 0x52 && op <= 0x5F) {
+                    demand(B, RK_REF);
+                    if (op >= 0x59) {                           // iput*
+                        const u32 v = (op - 0x59) % 7;
+                        u8 fk = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
+                        DexFieldId fid;
+                        if (dex_field_id(L->img->mem, L->df, in.index, &fid)) {
+                            char t[8];
+                            if (dex_type_text(L->img->mem, L->df, fid.type_idx, t, sizeof(t))) {
+                                if (t[0] == 'F') fk = RK_FLOAT;
+                                else if (t[0] == 'D') fk = RK_DOUBLE;
+                                else if (t[0] == 'L' || t[0] == '[') fk = RK_REF;
+                            }
+                        }
+                        demand(A, fk);
+                    }
+                } else if (op >= 0x67 && op <= 0x6D) {          // sput*
+                    const u32 v = (op - 0x67) % 7;
+                    u8 fk = v == 1 ? RK_WIDE : v == 2 ? RK_REF : RK_INT;
+                    DexFieldId fid;
+                    if (dex_field_id(L->img->mem, L->df, in.index, &fid)) {
+                        char t[8];
+                        if (dex_type_text(L->img->mem, L->df, fid.type_idx, t, sizeof(t))) {
+                            if (t[0] == 'F') fk = RK_FLOAT;
+                            else if (t[0] == 'D') fk = RK_DOUBLE;
+                            else if (t[0] == 'L' || t[0] == '[') fk = RK_REF;
+                        }
+                    }
+                    demand(A, fk);
+                } else if ((op >= 0x6E && op <= 0x72) || (op >= 0x74 && op <= 0x78) || op == 0xFC || op == 0xFD) {
+                    u32 proto_idx = DEX_NONE;
+                    bool inst = true;
+                    if (op == 0xFC || op == 0xFD) {
+                        DexCallSite cs;
+                        if (dex_call_site_parse(L->img->mem, L->df, in.index, &cs)) proto_idx = cs.proto_idx;
+                        inst = false;
+                    } else {
+                        const u16 base = op >= 0x74 ? (u16)(op - 6) : op;
+                        inst = base != 0x71;
+                        DexMethodId mid;
+                        if (dex_method_id(L->img->mem, L->df, in.index, &mid)) proto_idx = mid.proto_idx;
+                    }
+                    if (proto_idx != DEX_NONE) {
+                        char proto[512];
+                        dex_proto_text(L->img->mem, L->df, proto_idx, proto, sizeof(proto));
+                        u8 ppk[64], prk;
+                        const u32 pnp = parse_proto(proto, ppk, 60, &prk);
+                        u32 regs[260], nrr = 0;
+                        if (in.range) for (u32 j = 0; j < in.range_count && nrr < 255; ++j) regs[nrr++] = in.range_first + j;
+                        else for (u32 j = 0; j < in.nregs; ++j) regs[nrr++] = in.regs[j];
+                        u32 ri = 0;
+                        if (inst && ri < nrr) demand(regs[ri++], RK_REF);
+                        for (u32 j = 0; j < pnp && ri < nrr; ++j) {
+                            demand(regs[ri], ppk[j]);
+                            ri += kind_wide(ppk[j]) ? 2 : 1;
+                        }
+                    }
+                } else {
+                    switch (op) {
+                        case 0x0F: demand(A, ret_kind == RK_FLOAT ? (u8)RK_FLOAT : (u8)RK_INT); break;
+                        case 0x10: demand(A, ret_kind == RK_DOUBLE ? (u8)RK_DOUBLE : (u8)RK_WIDE); break;
+                        case 0x11: demand(A, RK_REF); break;
+                        case 0x1D: case 0x1E: case 0x1F: case 0x26: case 0x27: demand(A, RK_REF); break;
+                        case 0x20: case 0x21: demand(B, RK_REF); break;
+                        case 0x23: demand(B, RK_INT); break;
+                        case 0x2B: case 0x2C: demand(A, RK_INT); break;
+                        case 0x2D: case 0x2E: demand(B, RK_FLOAT); demand(C, RK_FLOAT); break;
+                        case 0x2F: case 0x30: demand(B, RK_DOUBLE); demand(C, RK_DOUBLE); break;
+                        case 0x31: demand(B, RK_WIDE); demand(C, RK_WIDE); break;
+                        case 0x32: case 0x33: {
+                            // Cross-inform if-eq / if-ne from the other operand's forward type (ref vs int).
+                            const u8 ka = A < nr ? out_t[b * nr + A].kind : RK_UNKNOWN;
+                            const u8 kb = B < nr ? out_t[b * nr + B].kind : RK_UNKNOWN;
+                            if (ka == RK_REF) demand(B, RK_REF);
+                            else if (ka == RK_INT) demand(B, RK_INT);
+                            if (kb == RK_REF) demand(A, RK_REF);
+                            else if (kb == RK_INT) demand(A, RK_INT);
+                            break;
+                        }
+                        case 0x34: case 0x35: case 0x36: case 0x37: demand(A, RK_INT); demand(B, RK_INT); break;
+                        case 0x3A: case 0x3B: case 0x3C: case 0x3D: demand(A, RK_INT); break;
+                        case 0x44: case 0x45: case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A:
+                            demand(B, RK_REF);
+                            demand(C, RK_INT);
+                            break;
+                        case 0x4B: case 0x4C: case 0x4D: case 0x4E: case 0x4F: case 0x50: case 0x51: {
+                            demand(B, RK_REF);
+                            demand(C, RK_INT);
+                            if (op == 0x4D) demand(A, RK_REF);
+                            else if (op >= 0x4E) demand(A, RK_INT);
+                            else if (B < nr) {
+                                u32 bti = out_t[b * nr + B].type_idx;
+                                if (bti == DEX_NONE) bti = in_t[b * nr + B].type_idx;
+                                const u8 ek = arr_elem_kind(L, bti, op == 0x4C ? 1 : 0);
+                                if (ek != RK_UNKNOWN) demand(A, ek);
+                            }
+                            break;
+                        }
+                        case 0x7B: case 0x7C: case 0x81: case 0x82: case 0x83: case 0x8D: case 0x8E: case 0x8F:
+                            demand(B, RK_INT);
+                            break;
+                        case 0x7D: case 0x7E: case 0x84: case 0x85: case 0x86:
+                            demand(B, RK_WIDE);
+                            break;
+                        case 0x7F: case 0x87: case 0x88: case 0x89:
+                            demand(B, RK_FLOAT);
+                            break;
+                        case 0x80: case 0x8A: case 0x8B: case 0x8C:
+                            demand(B, RK_DOUBLE);
+                            break;
+                        default: break;
+                    }
+                }
+            }
+            for (u32 r = 0; r < nr; ++r) {
+                if (!reg_eq(use_in[b * nr + r], dem[r])) { use_in[b * nr + r] = dem[r]; changed = true; }
+            }
+        }
+        if (!changed) break;
+    }
+
+    L->blk_in = in_t;
+    L->insn_kind = ik;
+}
+
+// Extracts short generic parameter types (with `<...>`) and return type from a method's Dalvik Signature annotation.
+bool parse_generic_sig_types(const char* sig, char ptypes[][96], u32 pcap, char* rtype, u32 rcap) {
+    if (!sig || !sig[0]) return false;
+    const char* p = sig;
+    if (*p == '<') {                                // skip formal type parameters <T:Ljava/lang/Object;>
+        int d = 0;
+        do {
+            if (*p == '<') ++d;
+            else if (*p == '>') --d;
+            ++p;
+        } while (*p && d > 0);
+    }
+    if (*p != '(') return false;
+    ++p;
+    auto parse_one = [&](char* out, u32 cap) -> bool {
+        if (cap) out[0] = 0;
+        const char* start = p;
+        u32 dims = 0;
+        while (*p == '[') { ++dims; ++p; }
+        if (*p == 'T') {                            // type variable TName;
+            ++p;
+            const char* s = p;
+            while (*p && *p != ';') ++p;
+            if (*p != ';') return false;
+            u32 n = (u32)snprintf(out, cap, "%.*s", (int)(p - s), s);
+            ++p;
+            for (u32 i = 0; i < dims && n + 3 < cap; ++i) { out[n++] = '['; out[n++] = ']'; out[n] = 0; }
+            return true;
+        }
+        if (*p == 'L') {
+            int depth = 0;
+            bool has_gen = false;
+            while (*p && (*p != ';' || depth > 0)) {
+                if (*p == '<') { ++depth; has_gen = true; }
+                else if (*p == '>') --depth;
+                ++p;
+            }
+            if (*p != ';') return false;
+            ++p;
+            if (!has_gen) return true;              // no generics: leave out empty so plain descriptor type stays
+            char full[256];
+            if (jd_signature(start, (u32)(p - start), JD_SIG_FIELD, nullptr, full, sizeof(full))) {
+                // Shorten fully-qualified package prefixes (java.util.List<java.lang.String> -> List<String>).
+                u32 o = 0;
+                for (u32 i = 0; full[i] && o + 1 < cap;) {
+                    if ((full[i] >= 'A' && full[i] <= 'Z') || (full[i] >= 'a' && full[i] <= 'z') || full[i] == '_') {
+                        u32 j = i;
+                        u32 last_dot = i;
+                        while (full[j] && (full[j] == '.' || full[j] == '_' || full[j] == '$' ||
+                               (full[j] >= 'A' && full[j] <= 'Z') || (full[j] >= 'a' && full[j] <= 'z') ||
+                               (full[j] >= '0' && full[j] <= '9'))) {
+                            if (full[j] == '.') last_dot = j + 1;
+                            ++j;
+                        }
+                        const u32 seg = j - last_dot;
+                        const u32 take = seg < cap - 1 - o ? seg : cap - 1 - o;
+                        memcpy(out + o, full + last_dot, take);
+                        o += take;
+                        i = j;
+                    } else {
+                        out[o++] = full[i++];
+                    }
+                }
+                out[o] = 0;
+            }
+            return true;
+        }
+        if (*p) { ++p; return true; }
+        return false;
+    };
+    u32 idx = 0;
+    while (*p && *p != ')') {
+        char tb[96] = "";
+        if (!parse_one(tb, sizeof(tb))) return false;
+        if (idx < pcap && tb[0]) snprintf(ptypes[idx], 96, "%s", tb);
+        ++idx;
+    }
+    if (*p != ')') return false;
+    ++p;
+    if (rtype && rcap && *p && *p != 'V') parse_one(rtype, rcap);
+    return true;
 }
 
 bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
@@ -609,19 +1375,57 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     L.pending = NONE;
     if (!L.dm) { pir_warn(f, "no dex module"); return false; }
     L.vmm = vm_method_starting(L.mod, L.fn->start);
-    if (L.vmm == VM_NONE || L.vmm >= L.dm->method_count || L.vmm >= L.mod->method_count) { pir_warn(f, "no method"); return false; }
-    const DexMethodInfo& mi = L.dm->methods[L.vmm];
-    L.df = dex_file_at(L.dm, L.mod, L.vmm, L.fn->start);
+    bool exact_method = L.vmm != VM_NONE;
+    if (L.vmm == VM_NONE) L.vmm = vm_method_at(L.mod, L.fn->start);
+    DexMethodInfo synth_mi = {};
+    const DexMethodInfo* mi_ptr = nullptr;
+    if (L.vmm != VM_NONE && L.vmm < L.dm->method_count && L.vmm < L.mod->method_count) {
+        mi_ptr = &L.dm->methods[L.vmm];
+        L.df = dex_file_at(L.dm, L.mod, L.vmm, L.fn->start);
+        exact_method = L.mod->methods[L.vmm].code == L.fn->start;
+    } else {
+        // User-created bytecode function outside any known method record.
+        L.vmm = VM_NONE;
+        L.df = dex_file_at(L.dm, L.mod, VM_NONE, L.fn->start);
+        u32 max_r = 15;
+        for (u32 b = 0; b < L.fn->block_count; ++b) {
+            const Block& blk = a->blocks[L.fn->first_block + b];
+            for (u32 k = 0; k < blk.insn_count; ++k) {
+                const Insn& ins = a->insns[blk.first_insn + k];
+                DexInsn in;
+                if (!dex_insn_parse(L.img->mem + ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, &in)) continue;
+                for (u32 j = 0; j < in.nregs; ++j) if (in.regs[j] > max_r && in.regs[j] < MAX_REGS - 2) max_r = in.regs[j];
+                if (in.range && in.range_first + in.range_count > max_r && in.range_first + in.range_count < MAX_REGS - 2)
+                    max_r = in.range_first + in.range_count;
+            }
+        }
+        synth_mi.registers = (u16)(max_r + 2);
+        synth_mi.ins = 0;
+        synth_mi.class_def = DEX_NONE;
+        mi_ptr = &synth_mi;
+    }
     if (!L.df || !L.df->method_map) { pir_warn(f, "no dex file"); return false; }
+    const DexMethodInfo& mi = *mi_ptr;
     L.nregs = mi.registers;
-    L.ins = mi.ins;
+    L.ins = exact_method ? mi.ins : 0;
     if (L.nregs > MAX_REGS || L.ins > L.nregs) { pir_warn(f, "bad register counts"); return false; }
-    const VmMethod& vmeth = L.mod->methods[L.vmm];
-    L.is_static = (vmeth.flags & 0x8) != 0;
+    L.is_static = !exact_method || (L.mod->methods[L.vmm].flags & 0x8) != 0;
     // parameters from the proto
-    u8 pk[256], rk;
-    const u32 np = parse_proto(vm_str(L.mod, vmeth.sig), pk, 250, &rk);
-    L.nparams = np + (L.is_static ? 0 : 1);
+    u8 pk[256], rk = RK_UNKNOWN;
+    u32 ptypes_raw[256];
+    for (u32 i = 0; i < 256; ++i) ptypes_raw[i] = DEX_NONE;
+    u32 this_type_idx = DEX_NONE;
+    u32 np = 0;
+    if (exact_method) {
+        const VmMethod& vmeth = L.mod->methods[L.vmm];
+        np = parse_proto(vm_str(L.mod, vmeth.sig), pk, 250, &rk);
+        DexMethodId mid;
+        if (dex_method_id(L.img->mem, L.df, mi.method_idx, &mid)) {
+            this_type_idx = mid.class_idx;
+            dex_proto_types(L.img->mem, L.df, mid.proto_idx, ptypes_raw, 250, nullptr);
+        }
+    }
+    L.nparams = exact_method ? np + (L.is_static ? 0 : 1) : 0;
     if (L.nparams > MAX_PARAMS) return false;
     Arena* ar = &dc->arena;
     L.reg_loc = arena_push_array<u32>(ar, L.nregs * 2 + 2);
@@ -634,16 +1438,18 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     for (u32 r = 0; r <= L.nregs; ++r) L.alloc_reg_val[r] = NONE;
     vb_init(&L.b, f);
     u8 pkinds[256];
+    u32 ptypes[256];
     for (u32 i = 0; i < L.nparams; ++i) {
         const u8 k = !L.is_static && i == 0 ? (u8)RK_REF : pk[i - (L.is_static ? 0 : 1)];
         pkinds[i] = k;
+        ptypes[i] = !L.is_static && i == 0 ? this_type_idx : ptypes_raw[i - (L.is_static ? 0 : 1)];
         L.param_wide[i] = kind_wide(k);
         L.param_loc[i] = pir_loc(f, LS_VAR, 0, kind_size(k), (i32)i);
     }
     f->ret_kind = rk == RK_UNKNOWN ? RET_VOID : kind_float(rk) ? RET_FLOAT : RET_INT;
     f->ret_size = rk == RK_UNKNOWN ? 0 : kind_size(rk);
 
-    // names from the debug info (first name per register; parameters: their entry names)
+    // names / types from debug info, Kotlin @Metadata, dalvik.annotation.Signature, and proto
     const u32 nvars = L.nparams + L.nregs * 2;
     PirVmInfo* vm = arena_push_array<PirVmInfo>(ar, 1);
     const char** names = arena_push_array<const char*>(ar, nvars + 1);
@@ -653,7 +1459,8 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     memset(names, 0, sizeof(const char*) * (nvars + 1));
     memset(types, 0, sizeof(const char*) * (nvars + 1));
     Vec<PirVmScope> scopes = {};
-    {
+    if (exact_method) {
+        const VmMethod& vmeth = L.mod->methods[L.vmm];
         DexLocal locs[256];
         u32 nl = 0, npos = 0;
         if (dex_debug_info(L.img->mem, L.df, L.dm, L.vmm, nullptr, 0, &npos, locs, 256, &nl)) {
@@ -673,7 +1480,6 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                     desc_text(tb, db, sizeof(db));
                     ty = arena_strdup(ar, db, (u32)strlen(db));
                 }
-                // parameters: the register a parameter arrives in, named at the method start
                 if (lo.start == 0 && lo.reg >= first_in) {
                     u32 r = first_in;
                     for (u32 p = 0; p < L.nparams; ++p) {
@@ -681,10 +1487,42 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
                         r += L.param_wide[p] ? 2 : 1;
                     }
                 }
-                // a register holds different variables over the method: each local is a scope of its own
                 const bool wide = ty && lo.type_idx != DEX_NONE && (tb[0] == 'J' || tb[0] == 'D') && !tb[1];
                 if (lo.end > lo.start)
                     vec_push(&scopes, PirVmScope{ L.nparams + lo.reg * 2 + (wide ? 1u : 0u), L.fn->start + lo.start * 2, L.fn->start + lo.end * 2, nm, ty });
+            }
+        }
+        // Kotlin @Metadata parameter names & nullability/generics
+        KotlinMeta km = {};
+        if (mi.class_def != DEX_NONE && dex_kotlin_meta(L.img->mem, L.df, mi.class_def, ar, &km)) {
+            const char* mname = vm_str(L.mod, vmeth.name);
+            const char* msig = vm_str(L.mod, vmeth.sig);
+            const u32 base = L.is_static ? 0u : 1u;
+            if (const KotlinFunc* kf = kotlin_meta_find_func(&km, mname, msig)) {
+                for (u32 i = 0; i < kf->param_count && base + i < L.nparams; ++i) {
+                    if (!names[base + i] && kf->params[i].name && kf->params[i].name[0]) names[base + i] = kf->params[i].name;
+                    if (kf->params[i].type && kf->params[i].type[0]) types[base + i] = kf->params[i].type;
+                }
+            } else {
+                bool is_setter = false;
+                if (const KotlinProp* kp = kotlin_meta_find_accessor(&km, mname, msig, &is_setter)) {
+                    if (is_setter && base < L.nparams) {
+                        if (!names[base]) names[base] = kp->setter_param && kp->setter_param[0] ? kp->setter_param : "value";
+                        if (kp->type && kp->type[0]) types[base] = kp->type;
+                    }
+                }
+            }
+        }
+        // dalvik.annotation.Signature generic parameter types (for non-Kotlin Java generic methods)
+        char gsig[1024];
+        if (mi.class_def != DEX_NONE && dex_member_signature(L.img->mem, L.df, mi.class_def, 2, mi.method_idx, gsig, sizeof(gsig))) {
+            char gpt[32][96];
+            memset(gpt, 0, sizeof(gpt));
+            if (parse_generic_sig_types(gsig, gpt, 32, nullptr, 0)) {
+                const u32 base = L.is_static ? 0u : 1u;
+                for (u32 i = 0; i < 32 && base + i < L.nparams; ++i)
+                    if (gpt[i][0] && (!types[base + i] || !strchr(types[base + i], '<')))
+                        types[base + i] = arena_strdup(ar, gpt[i], (u32)strlen(gpt[i]));
             }
         }
         if (!L.is_static && !names[0]) names[0] = "this";
@@ -731,50 +1569,36 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
     const u32 nb = L.fn->block_count;
     L.nblocks = nb;
     if (!nb || !vec_reserve(&f->blocks, nb + 16)) return false;
+    L.n_fn_insns = L.fn->insn_count;
     for (u32 b = 0; b < nb; ++b) {
         PirBlock* pb = vec_push(&f->blocks);
         pb->start = a->blocks[L.fn->first_block + b].start;
     }
     f->entry = L.fn->entry_block - L.fn->first_block < nb ? L.fn->entry_block - L.fn->first_block : 0;
-    L.bs = arena_push_array<BlkState>(ar, nb + 1);
-    if (!L.bs) return false;
-    memset(L.bs, 0, sizeof(BlkState) * (nb + 1));
-    // exception edges: try's first block -> handlers
-    struct EhEdge { u32 from, to; };
     Vec<EhEdge> eh = {};
-    // exception edges from every block of a guarded range (pieces below: the handler sees the registers where it threw)
-    for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
-        const VmEh& h = L.mod->ehs[e];
-        const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
-        if (h.try_start == RVA_NONE || hb == NONE) continue;
-        // (a range over its own handler's start, d8's monitor-exit `catch all`: it stops at the handler, emit.cpp)
-        const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
-        for (u32 tb = 0; tb < nb; ++tb) {
-            const Rva s = a->blocks[L.fn->first_block + tb].start;
-            if (s < h.try_start || s >= hi) continue;
-            bool dup = false;
-            for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
-            if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+    if (L.vmm != VM_NONE && L.vmm < L.mod->method_count) {
+        const VmMethod& vmeth = L.mod->methods[L.vmm];
+        // exception edges from every block of a guarded range (pieces below: the handler sees the registers where it threw)
+        for (u32 e = vmeth.first_eh; e < (u32)vmeth.first_eh + vmeth.eh_count && e < L.mod->eh_count; ++e) {
+            const VmEh& h = L.mod->ehs[e];
+            const u32 hb = h.handler != RVA_NONE ? vl_block_at(a, func, h.handler) : NONE;
+            if (h.try_start == RVA_NONE || hb == NONE) continue;
+            // (a range over its own handler's start, d8's monitor-exit `catch all`: it stops at the handler, emit.cpp)
+            const Rva hi = h.handler > h.try_start && h.handler < h.try_end ? h.handler : h.try_end;
+            for (u32 tb = 0; tb < nb; ++tb) {
+                const Rva s = a->blocks[L.fn->first_block + tb].start;
+                if (s < h.try_start || s >= hi) continue;
+                bool dup = false;
+                for (u32 k = 0; k < eh.count && !dup; ++k) dup = eh.data[k].from == tb && eh.data[k].to == hb;
+                if (!dup) vec_push(&eh, EhEdge{ tb, hb });
+            }
         }
     }
-    auto seed = [&](u32 b) {
-        if (b >= nb || L.bs[b].seen) return;
-        L.bs[b].seen = 1;
-        L.bs[b].first = L.kind_pool.count;
-        for (u32 r = 0; r < L.nregs; ++r) vec_push(&L.kind_pool, L.kinds[r]);
-        vec_push(&L.work, b);
-    };
-    memset(L.kinds, RK_UNKNOWN, L.nregs);
-    {
-        u32 r = L.nregs - L.ins;
-        for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
-            L.kinds[r] = pkinds[p];
-            r += L.param_wide[p] ? 2 : 1;
-        }
-    }
+
+    // Bounded iterative forward+backward register type inference before emitting PIR.
+    dalvik_infer_types(&L, ar, pkinds, ptypes, rk, eh);
+
     const u32 entry = f->entry;
-    seed(entry);
-    for (u32 i = 0; i < eh.count; ++i) seed(eh.data[i].to);
     auto prologue = [&] {                               // parameters into their registers
         u32 r = L.nregs - L.ins;
         for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
@@ -784,101 +1608,95 @@ bool dalvik_lift(PirFunc* f, Decompiler* dc, u32 func) {
             r += w ? 2 : 1;
         }
     };
-    const u32 pro = vl_prologue_begin(&L.b, a, func, entry);
+    const u32 pro = L.nparams ? vl_prologue_begin(&L.b, a, func, entry) : NONE;
     if (pro != NONE) {
         prologue();
         vl_prologue_end(&L.b, pro, entry);
     }
-    for (u32 pass = 0; pass < 2 && L.ok; ++pass) {
-        for (u32 wi = 0; wi < L.work.count && L.ok; ++wi) {
-            const u32 b = L.work.data[wi];
-            if (L.bs[b].lifted) continue;
-            L.bs[b].lifted = 1;
-            memcpy(L.kinds, L.kind_pool.data + L.bs[b].first, L.nregs);
-            for (u32 r = 0; r < L.nregs; ++r) L.alloc_reg_val[r] = NONE;
-            L.pending = NONE;
-            const Block& blk = a->blocks[L.fn->first_block + b];
-            vb_begin_block(&L.b, b);
-            L.b.at = blk.start;
-            if (b == entry && pro == NONE) prologue();
-            u32 extra[4];
-            u32 n_extra = 0;
-            // inside a guarded range: pieces, as in vl_jvm.cpp (an instruction that may throw after a register write
-            // starts one; the piece ending there carries the exception edges; the block itself is an empty first one)
-            u32 hs[64];
-            u32 nh = 0;
-            for (u32 i = 0; i < eh.count && nh < 64; ++i)
-                if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
-            u32 cur = b;
-            bool wrote = false;
-            auto split = [&](Rva at) {
-                PirBlock* pb = vec_push(&f->blocks);
-                if (!pb) { L.ok = false; return; }
-                pb->start = at;
-                pb->flags = PB_SYNTH | PB_PIECE;
-                const u32 piece = f->blocks.count - 1;
-                vb_branch(&L.b);
-                u32 ps[65];
-                ps[0] = piece;
-                for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
-                vb_succs(&L.b, cur, ps, nh + 1);
-                f->blocks.data[cur].neh = (u16)nh;
-                vb_begin_block(&L.b, piece);
-                L.b.at = at;
-                cur = piece;
-                wrote = false;
-            };
-            if (nh && blk.insn_count) split(blk.start);
-            for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
-                const Insn& ins = a->insns[blk.first_insn + k];
-                const u8 op = ins.rva < L.img->mem_size ? L.img->mem[ins.rva] : 0;
-                if (nh && wrote && dalvik_may_throw(op) && L.pending == NONE) split(ins.rva);
-                if (!L.ok) break;
-                lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, cur, extra, &n_extra);
-                if (dalvik_writes_reg(op)) wrote = true;
+
+    const u32 fn_first_insn = a->blocks[L.fn->first_block].first_insn;
+    for (u32 b = 0; b < nb && L.ok; ++b) {
+        if (L.blk_in) {
+            for (u32 r = 0; r < L.nregs; ++r) L.kinds[r] = concrete_kind(L.blk_in[b * L.nregs + r].kind);
+        } else {
+            memset(L.kinds, RK_UNKNOWN, L.nregs);
+            if (b == entry && L.nparams) {
+                u32 r = L.nregs - L.ins;
+                for (u32 p = 0; p < L.nparams && r < L.nregs; ++p) {
+                    L.kinds[r] = pkinds[p];
+                    r += L.param_wide[p] ? 2 : 1;
+                }
             }
-            u32 succ[600];
-            u32 ns = 0;
-            if (n_extra) {
-                for (u32 i = 0; i < n_extra; ++i) succ[ns++] = extra[i];
-            } else {
-                for (u32 ps = 0; ps < 2; ++ps)
-                    for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count && ns < 512; ++e) {
-                        const Edge& ed = a->edges[e];
-                        if ((ps == 0) != (ed.kind == EDGE_COND_TAKEN)) continue;
-                        if (ed.to < L.fn->first_block || ed.to - L.fn->first_block >= nb) continue;
-                        succ[ns++] = ed.to - L.fn->first_block;
-                    }
-            }
-            const u32 normal = ns;
-            for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
-                if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
-            if (ns > normal) {
-                const PirBlock& pb = f->blocks.data[cur];
-                const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
-                if (!has_term && normal == 1) vb_branch(&L.b);
-            }
-            vb_succs(&L.b, cur, succ, ns);
-            f->blocks.data[cur].neh = (u16)(ns - normal);
-            // successors (sparse-switch chains: their targets) inherit this block's register kinds
-            for (u32 i = 0; i < normal; ++i) {
-                u32 s = succ[i];
-                if (s >= nb) continue;
-                seed(s);
-            }
-            for (u32 sb = nb; sb < f->blocks.count; ++sb)
-                for (u32 k = 0; k < f->blocks.data[sb].nsucc; ++k) seed(f->succs.data[f->blocks.data[sb].succ + k]);
         }
-        for (u32 b = 0; b < nb; ++b)
-            if (!L.bs[b].seen) {
-                memset(L.kinds, RK_UNKNOWN, L.nregs);
-                seed(b);
-            }
+        for (u32 r = 0; r < L.nregs; ++r) L.alloc_reg_val[r] = NONE;
+        L.pending = NONE;
+        const Block& blk = a->blocks[L.fn->first_block + b];
+        vb_begin_block(&L.b, b);
+        L.b.at = blk.start;
+        if (b == entry && pro == NONE && L.nparams) prologue();
+        u32 extra[4];
+        u32 n_extra = 0;
+        u32 hs[64];
+        u32 nh = 0;
+        for (u32 i = 0; i < eh.count && nh < 64; ++i)
+            if (eh.data[i].from == b) hs[nh++] = eh.data[i].to;
+        u32 cur = b;
+        bool wrote = false;
+        auto split = [&](Rva at) {
+            PirBlock* pb = vec_push(&f->blocks);
+            if (!pb) { L.ok = false; return; }
+            pb->start = at;
+            pb->flags = PB_SYNTH | PB_PIECE;
+            const u32 piece = f->blocks.count - 1;
+            vb_branch(&L.b);
+            u32 ps[65];
+            ps[0] = piece;
+            for (u32 i = 0; i < nh; ++i) ps[1 + i] = hs[i];
+            vb_succs(&L.b, cur, ps, nh + 1);
+            f->blocks.data[cur].neh = (u16)nh;
+            vb_begin_block(&L.b, piece);
+            L.b.at = at;
+            cur = piece;
+            wrote = false;
+        };
+        if (nh && blk.insn_count) split(blk.start);
+        for (u32 k = 0; k < blk.insn_count && L.ok; ++k) {
+            const u32 abs_i = blk.first_insn + k;
+            L.cur_insn_idx = abs_i >= fn_first_insn ? abs_i - fn_first_insn : NONE;
+            const Insn& ins = a->insns[abs_i];
+            const u8 op = ins.rva < L.img->mem_size ? L.img->mem[ins.rva] : 0;
+            if (nh && wrote && dalvik_may_throw(op) && L.pending == NONE) split(ins.rva);
+            if (!L.ok) break;
+            lift_insn(&L, ins.rva, L.fn->end > ins.rva ? L.fn->end - ins.rva : 0, cur, extra, &n_extra);
+            // Split a PB_PIECE boundary immediately after monitor-enter (0x1D) for mid-block synchronized regions.
+            if (op == 0x1D && k + 1 < blk.insn_count && L.ok) split(a->insns[blk.first_insn + k + 1].rva);
+            if (dalvik_writes_reg(op)) wrote = true;
+        }
+        u32 succ[600];
+        u32 ns = 0;
+        if (n_extra) {
+            for (u32 i = 0; i < n_extra; ++i) succ[ns++] = extra[i];
+        } else {
+            for (u32 ps = 0; ps < 2; ++ps)
+                for (u32 e = blk.first_edge; e < (u32)blk.first_edge + blk.edge_count && ns < 512; ++e) {
+                    const Edge& ed = a->edges[e];
+                    if ((ps == 0) != (ed.kind == EDGE_COND_TAKEN)) continue;
+                    if (ed.to < L.fn->first_block || ed.to - L.fn->first_block >= nb) continue;
+                    succ[ns++] = ed.to - L.fn->first_block;
+                }
+        }
+        const u32 normal = ns;
+        for (u32 i = 0; i < eh.count && ns < 600 && cur == b; ++i)     // (pieces: the earlier ones have them)
+            if (eh.data[i].from == b) succ[ns++] = eh.data[i].to;
+        if (ns > normal) {
+            const PirBlock& pb = f->blocks.data[cur];
+            const bool has_term = pb.count && pir_is_terminator(f->ops.data[f->order.data[pb.first + pb.count - 1]].kind);
+            if (!has_term && normal == 1) vb_branch(&L.b);
+        }
+        vb_succs(&L.b, cur, succ, ns);
+        f->blocks.data[cur].neh = (u16)(ns - normal);
     }
-    // synthetic blocks never got a `first` for empty ranges: they hold their compare + branch already
     vec_free(&eh);
-    vec_free(&L.kind_pool);
-    vec_free(&L.work);
     return L.ok;
 }
 
@@ -955,6 +1773,52 @@ bool dalvik_proto(const Analysis* a, Rva target, DecompProto* out) {
     out->ret_size = rk == RK_UNKNOWN ? 0 : kind_size(rk);
     const char* r = strchr(sig, ')');
     if (r && r[1] && r[1] != 'V') desc_text(r + 1, out->ret_type, sizeof(out->ret_type));
+    // Apply Kotlin @Metadata / dalvik.annotation.Signature generic types when present.
+    if (m != VM_NONE && m < dm->method_count) {
+        const DexMethodInfo& dmi = dm->methods[m];
+        const DexFile* df = dex_file_at(dm, mod, m, target);
+        if (df && dmi.class_def != DEX_NONE) {
+            Arena tmp;
+            if (arena_init(&tmp, 16 * MiB)) {
+                KotlinMeta km = {};
+                const u32 base = is_static ? 0u : 1u;
+                bool kt_hit = false;
+                if (dex_kotlin_meta(img->mem, df, dmi.class_def, &tmp, &km)) {
+                    const char* mname = vm_str(mod, mod->methods[m].name);
+                    if (const KotlinFunc* kf = kotlin_meta_find_func(&km, mname, sig)) {
+                        kt_hit = true;
+                        for (u32 k = 0; k < kf->param_count && base + k < out->nargs; ++k)
+                            if (kf->params[k].type && kf->params[k].type[0])
+                                snprintf(out->arg_type[base + k], sizeof(out->arg_type[base + k]), "%s", kf->params[k].type);
+                        if (kf->ret_type && kf->ret_type[0] && rk != RK_UNKNOWN)
+                            snprintf(out->ret_type, sizeof(out->ret_type), "%s", kf->ret_type);
+                    } else {
+                        bool is_setter = false;
+                        if (const KotlinProp* kp = kotlin_meta_find_accessor(&km, mname, sig, &is_setter)) {
+                            kt_hit = true;
+                            if (!is_setter && kp->type && kp->type[0] && rk != RK_UNKNOWN)
+                                snprintf(out->ret_type, sizeof(out->ret_type), "%s", kp->type);
+                            else if (is_setter && kp->type && kp->type[0] && base < out->nargs)
+                                snprintf(out->arg_type[base], sizeof(out->arg_type[base]), "%s", kp->type);
+                        }
+                    }
+                }
+                arena_free(&tmp);
+                if (!kt_hit) {
+                    char gsig[1024];
+                    if (dex_member_signature(img->mem, df, dmi.class_def, 2, dmi.method_idx, gsig, sizeof(gsig))) {
+                        char gpt[16][96], grt[96] = "";
+                        memset(gpt, 0, sizeof(gpt));
+                        if (parse_generic_sig_types(gsig, gpt, 16, grt, sizeof(grt))) {
+                            for (u32 k = 0; k < 16 && base + k < out->nargs; ++k)
+                                if (gpt[k][0]) snprintf(out->arg_type[base + k], sizeof(out->arg_type[base + k]), "%s", gpt[k]);
+                            if (grt[0] && rk != RK_UNKNOWN) snprintf(out->ret_type, sizeof(out->ret_type), "%s", grt);
+                        }
+                    }
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -979,8 +1843,40 @@ static u32 vl_dex_insn_name(const PirFunc* f, Rva insn, u8 what, char* buf, u32 
     if (!dex_insn_parse(img->mem + insn, img->mem_size - insn, &in)) return 0;
     const u8* mem = img->mem;
     char t[256];
-    if (what == VIN_LABELS || (what == VIN_PARAMS && in.idx_kind != DI_METHOD)) return 0;
+    if (what == VIN_PARAMS && in.idx_kind != DI_METHOD) return 0;
+    if (what == VIN_LABELS && in.idx_kind != DI_CALL_SITE) return 0;
     switch (in.idx_kind) {
+        case DI_CALL_SITE: {
+            DexCallSite cs;
+            if (!dex_call_site_parse(mem, df, in.index, &cs)) return 0;
+            if (what == VIN_MEMBER) return cs.name_idx != DEX_NONE ? dex_string_text(mem, df, cs.name_idx, buf, cap) : 0;
+            if (what == VIN_VTYPE) {
+                char proto[512];
+                dex_proto_text(mem, df, cs.proto_idx, proto, sizeof(proto));
+                const char* r = strchr(proto, ')');
+                if (!r || !r[1] || r[1] == 'V') return 0;
+                desc_text(r + 1, buf, cap);
+                return (u32)strlen(buf);
+            }
+            if (what == VIN_LABELS) {
+                u32 n = 0;
+                for (u32 i = 0; i < cs.arg_count && n + 2 < cap; ++i) {
+                    char one[160] = "?";
+                    if (cs.args[i].type == 0x18 && dex_type_text(mem, df, cs.args[i].value, t, sizeof(t))) desc_text(t, one, sizeof(one));
+                    else if (cs.args[i].type == 0x17) {
+                        Rva srva = RVA_NONE;
+                        dex_string(mem, df, cs.args[i].value, nullptr, nullptr, &srva, nullptr);
+                        snprintf(one, sizeof(one), "@%u", srva != RVA_NONE ? (u32)srva : 0u);
+                    } else if (cs.args[i].type == 0x04) {
+                        snprintf(one, sizeof(one), "#%d", (i32)cs.args[i].value);
+                    }
+                    n += (u32)snprintf(buf + n, cap - n, "%s%s", n ? ";" : "", one);
+                    if (n >= cap) { buf[cap - 1] = 0; return 0; }
+                }
+                return n;
+            }
+            return 0;
+        }
         case DI_METHOD: {
             DexMethodId mid;
             if (!dex_method_id(mem, df, in.index, &mid)) return 0;

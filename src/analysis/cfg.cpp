@@ -1,6 +1,9 @@
 // Basic blocks, edges and functions from the discovered instructions (DESIGN.md §6.5 steps 4, 6), plus noreturn
 // inference and thunk / export naming.
 #include "analysis/internal.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
+#include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/timer.h"
 #include "core/sort.h"
@@ -207,6 +210,13 @@ static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
                     for (u32 e = blk->first_edge; e < edges->count; ++e) dup |= edges->data[e].to == to;
                     if (!dup) edge(to, EDGE_SWITCH);
                 }
+                // Predicated ARM32 PC-switches (`ADDLS`/`LDRLS pc, ...`) fall through to `B default` when out of range.
+                if (b->img->arch == ARCH_ARM32 && last.len == 4 && last.rva + 4 <= b->img->mem_size &&
+                    builder_isa_at(b, last.rva) == ISA_ARM32) {
+                    u32 w = 0;
+                    memcpy(&w, b->img->mem + last.rva, 4);
+                    if ((w >> 28) != 0xEu) edge(next, EDGE_COND_FALL);
+                }
                 break;
             }
             default: break;
@@ -377,7 +387,7 @@ static void claim(Builder* b, u32* owner, Vec<u32>* stack, u32 func, u32 entry, 
                         troot = RVA_NONE;
                     }
                 }
-                if (troot != func_root && (troot != RVA_NONE || func_root != RVA_NONE)) continue;
+                if (troot != RVA_NONE && troot != func_root) continue;
             }
             owner[to] = func;
             if (stack->count < stack->cap) stack->data[stack->count++] = to;
@@ -418,6 +428,12 @@ static u32* assign_blocks(Builder* b) {
     if (!owner) return nullptr;
     memset(owner, 0xFF, (size_t)nb * sizeof(u32));
 
+    // Clear stale BF_FUNC_START from any prior build_cfg call (e.g., before VSA feedback re-runs build_cfg).
+    for (u32 i = 0; i < b->funcs.count; ++i) {
+        const Rva s = b->funcs.data[i].start;
+        if (s < b->img->mem_size) b->bytes[s] &= (u8)~BF_FUNC_START;
+    }
+
     // Seeds sorted by address with their reasons merged; only those that decoded become functions. Sorted as a
     // copy: b->seeds keeps the fixed seeds first for the next discovery round.
     const u32 ns = b->seeds.count;
@@ -439,6 +455,7 @@ static u32* assign_blocks(Builder* b) {
         if (!f) return nullptr;
         f->start = s.rva;
         f->flags = s.flags;
+        f->isa = builder_isa_at(b, s.rva);
         f->entry_block = bi;
         b->bytes[s.rva] |= BF_FUNC_START;
     }
@@ -476,9 +493,214 @@ static u32* assign_blocks(Builder* b) {
         if (!f) break;
         f->start = blocks[bi].start;
         f->flags = FN_ORPHAN;
+        f->isa = builder_isa_at(b, f->start);
         f->entry_block = bi;
         b->bytes[f->start] |= BF_FUNC_START;
         claim(b, owner, &stack, b->funcs.count - 1, bi, pdata_root(f->start));
+    }
+
+    // Demote single-parent jump-reached cold fragments (FN_JUMP-only / FN_JUMP|FN_GAP) back into their parent
+    // function when reached by conditional/switch branch or lacking a frame prologue.
+    constexpr u32 STRONG_FN_FLAGS = FN_ENTRY | FN_EXPORT | FN_CALL | FN_PDATA | FN_TLS | FN_GUARD | FN_SEH |
+                                    FN_DATA_PTR | FN_SYMBOL | FN_PDB | FN_DEBUG | FN_USER | FN_VTABLE | FN_EH;
+    constexpr u32 MULTI_PARENT = NONE - 1;
+    const u32 nf0 = b->funcs.count;
+    u32 cand_count = 0;
+    for (u32 fi = 0; fi < nf0; ++fi)
+        if ((b->funcs.data[fi].flags & FN_JUMP) && !(b->funcs.data[fi].flags & STRONG_FN_FLAGS)) ++cand_count;
+    if (cand_count) {
+        u32* entry_to_fn = arena_push_array_raw<u32>(&b->scratch, nb ? nb : 1);
+        u32* parent_fn = arena_push_array_raw<u32>(&b->scratch, nf0);
+        u8* edge_mask = arena_push_array<u8>(&b->scratch, nf0);
+        u8* demoted = arena_push_array<u8>(&b->scratch, nf0);
+        if (entry_to_fn && parent_fn && edge_mask && demoted) {
+            memset(entry_to_fn, 0xFF, (size_t)nb * sizeof(u32));
+            memset(parent_fn, 0xFF, (size_t)nf0 * sizeof(u32));
+            for (u32 fi = 0; fi < nf0; ++fi) {
+                const Func& fn = b->funcs.data[fi];
+                if ((fn.flags & FN_JUMP) && !(fn.flags & STRONG_FN_FLAGS))
+                    entry_to_fn[fn.entry_block] = fi;
+            }
+            const Edge* edges = b->edges.data;
+            for (u32 bi = 0; bi < nb; ++bi) {
+                const u32 src_fn = owner[bi];
+                if (src_fn >= nf0) continue;
+                const Block& blk = blocks[bi];
+                for (u32 e = 0; e < blk.edge_count; ++e) {
+                    const Edge& ed = edges[blk.first_edge + e];
+                    if (ed.kind != EDGE_JUMP && ed.kind != EDGE_COND_TAKEN && ed.kind != EDGE_SWITCH) continue;
+                    const u32 dst_fn = entry_to_fn[ed.to];
+                    if (dst_fn == NONE || dst_fn == src_fn) continue;
+                    if (parent_fn[dst_fn] == NONE) parent_fn[dst_fn] = src_fn;
+                    else if (parent_fn[dst_fn] != src_fn) parent_fn[dst_fn] = MULTI_PARENT;
+                    edge_mask[dst_fn] |= (u8)((ed.kind == EDGE_COND_TAKEN || ed.kind == EDGE_SWITCH) ? 1 : 2);
+                }
+            }
+            // True when candidate `fi` behaves like an outlined cold fragment of parent `p` rather than a
+            // standalone tail-called leaf function: either it branches back into `p`, or it tears down / accesses
+            // the parent's stack frame (unbalanced `add rsp/esp, K`, unbalanced callee-saved `pop`, or `leave`).
+            auto is_cold_fragment = [&](u32 fi, u32 p) -> bool {
+                const Insn* insns = b->insns.data;
+                const Image* img = b->img;
+                if (arch_is_arm(img->arch)) {
+                    if (edge_mask[fi] == 1) return true;    // reached solely by conditional/switch branch from one parent
+                    bool has_push = false, has_pop = false;
+                    for (u32 bi = 0; bi < nb; ++bi) {
+                        if (owner[bi] != fi) continue;
+                        const Block& blk = blocks[bi];
+                        for (u32 e = 0; e < blk.edge_count; ++e)
+                            if (owner[edges[blk.first_edge + e].to] == p) return true;
+                        for (u32 ii = blk.first_insn; ii < blk.first_insn + blk.insn_count; ++ii) {
+                            const u16 mn = insns[ii].mnemonic;
+                            if (img->arch == ARCH_ARM32) {
+                                if (mn == A32_PUSH) has_push = true;
+                                else if (mn == A32_POP) has_pop = true;
+                            } else {
+                                if (mn == A64_STP) has_push = true;
+                                else if (mn == A64_LDP) has_pop = true;
+                            }
+                        }
+                    }
+                    return has_pop && !has_push;
+                }
+                if (!arch_is_x86(img->arch)) return false;
+                const bool x64 = img->arch == ARCH_X64;
+                bool has_sub_sp = false, has_add_sp = false, has_push = false, has_pop = false;
+                for (u32 bi = 0; bi < nb; ++bi) {
+                    if (owner[bi] != fi) continue;
+                    const Block& blk = blocks[bi];
+                    for (u32 e = 0; e < blk.edge_count; ++e) {
+                        const Edge& ed = edges[blk.first_edge + e];
+                        if (owner[ed.to] == p) return true;         // branches back into parent function
+                    }
+                    for (u32 ii = blk.first_insn; ii < blk.first_insn + blk.insn_count; ++ii) {
+                        const Insn& in = insns[ii];
+                        if (in.rva >= img->mem_size) continue;
+                        const u8* c = img->mem + in.rva;
+                        const u32 rem = img->mem_size - in.rva;
+                        if (in.mnemonic == ZYDIS_MNEMONIC_LEAVE) return true;
+                        if (in.mnemonic == ZYDIS_MNEMONIC_PUSH) has_push = true;
+                        else if (in.mnemonic == ZYDIS_MNEMONIC_POP) has_pop = true;
+                        else if (in.mnemonic == ZYDIS_MNEMONIC_SUB && rem >= 3) {
+                            // sub rsp/esp, imm (48 83 EC / 48 81 EC / 83 EC / 81 EC)
+                            const u32 off = (x64 && (c[0] == 0x48 || c[0] == 0x4C)) ? 1u : 0u;
+                            if (rem >= off + 2 && (c[off] == 0x83 || c[off] == 0x81) && c[off + 1] == 0xEC) has_sub_sp = true;
+                        } else if (in.mnemonic == ZYDIS_MNEMONIC_ADD && rem >= 3) {
+                            // add rsp/esp, imm (48 83 C4 / 48 81 C4 / 83 C4 / 81 C4)
+                            const u32 off = (x64 && (c[0] == 0x48 || c[0] == 0x4C)) ? 1u : 0u;
+                            if (rem >= off + 2 && (c[off] == 0x83 || c[off] == 0x81) && c[off + 1] == 0xC4) has_add_sp = true;
+                        }
+                    }
+                }
+                return (has_add_sp && !has_sub_sp) || (has_pop && !has_push);
+            };
+            u32 ndemoted = 0;
+            for (u32 fi = 0; fi < nf0; ++fi) {
+                const u32 p = parent_fn[fi];
+                if (p >= nf0) continue;
+                const Rva fstart = b->funcs.data[fi].start;
+                if (has_frame_prologue(b->img, fstart)) continue;
+                const Rva troot = pdata_root(fstart);
+                if (troot != RVA_NONE && troot != pdata_root(b->funcs.data[p].start)) continue;
+                if (!is_cold_fragment(fi, p)) continue;
+                demoted[fi] = 1;
+                ++ndemoted;
+            }
+            if (ndemoted) {
+                u32* root_parent = arena_push_array_raw<u32>(&b->scratch, nf0);
+                if (root_parent) {
+                    for (u32 fi = 0; fi < nf0; ++fi) {
+                        if (!demoted[fi]) { root_parent[fi] = NONE; continue; }
+                        u32 cur = parent_fn[fi];
+                        u32 hops = 0;
+                        while (cur < nf0 && demoted[cur] && hops < nf0) {
+                            cur = parent_fn[cur];
+                            ++hops;
+                        }
+                        if (cur >= nf0 || demoted[cur]) {
+                            demoted[fi] = 0;
+                            --ndemoted;
+                            root_parent[fi] = NONE;
+                            continue;
+                        }
+                        const Rva troot = pdata_root(b->funcs.data[fi].start);
+                        if (troot != RVA_NONE && troot != pdata_root(b->funcs.data[cur].start)) {
+                            demoted[fi] = 0;
+                            --ndemoted;
+                            root_parent[fi] = NONE;
+                            continue;
+                        }
+                        root_parent[fi] = cur;
+                    }
+                } else {
+                    ndemoted = 0;
+                }
+                if (ndemoted) {
+                    u32* old_to_new = arena_push_array_raw<u32>(&b->scratch, nf0);
+                    u32* dem_parent = arena_push_array_raw<u32>(&b->scratch, ndemoted);
+                    u32* dem_entry = arena_push_array_raw<u32>(&b->scratch, ndemoted);
+                    if (old_to_new && dem_parent && dem_entry) {
+                        u32 new_nf = 0, new_nseeded = 0;
+                        for (u32 fi = 0; fi < nf0; ++fi) {
+                            if (demoted[fi]) {
+                                old_to_new[fi] = NONE;
+                                const Rva s = b->funcs.data[fi].start;
+                                if (s < b->img->mem_size) b->bytes[s] &= (u8)~BF_FUNC_START;
+                            } else {
+                                old_to_new[fi] = new_nf;
+                                if (fi < nseeded) ++new_nseeded;
+                                ++new_nf;
+                            }
+                        }
+                        u32 dk = 0;
+                        for (u32 fi = 0; fi < nf0; ++fi) {
+                            if (!demoted[fi]) continue;
+                            dem_parent[dk] = old_to_new[root_parent[fi]];
+                            dem_entry[dk] = b->funcs.data[fi].entry_block;
+                            ++dk;
+                        }
+                        for (u32 fi = 0; fi < nf0; ++fi) {
+                            if (!demoted[fi] && old_to_new[fi] != fi) b->funcs.data[old_to_new[fi]] = b->funcs.data[fi];
+                        }
+                        b->funcs.count = new_nf;
+                        for (u32 bi = 0; bi < nb; ++bi) {
+                            const u32 of = owner[bi];
+                            owner[bi] = (of < nf0 && !demoted[of]) ? old_to_new[of] : NONE;
+                        }
+                        for (u32 i = 0; i < dk; ++i) {
+                            const u32 np = dem_parent[i];
+                            claim(b, owner, &stack, np, dem_entry[i], pdata_root(b->funcs.data[np].start));
+                        }
+                        for (u32 i = 0; i < b->d.links.count * 2; ++i) {
+                            const ChunkLink& l = b->d.links.data[i % b->d.links.count];
+                            const u32 bi = block_at(b, l.chunk);
+                            const u32 ab = block_containing(b, l.anchor);
+                            if (bi == NONE || ab == NONE || owner[bi] != NONE) continue;
+                            const u32 parent = owner[ab];
+                            if (parent != NONE) claim(b, owner, &stack, parent, bi, pdata_root(b->funcs.data[parent].start));
+                        }
+                        for (u32 bi = 0; bi < nb; ++bi) {
+                            if (owner[bi] != NONE) continue;
+                            const RtFunc* rt = image_rtfunc_at(b->img, blocks[bi].start);
+                            u32 root = rt ? func_at(b->funcs.data, new_nseeded, rt->root) : NONE;
+                            if (root == NONE) root = user_owner(b, owner, bi, new_nseeded);
+                            if (root != NONE) {
+                                claim(b, owner, &stack, root, bi, pdata_root(b->funcs.data[root].start));
+                                continue;
+                            }
+                            Func* f = vec_push(&b->funcs);
+                            if (!f) break;
+                            f->start = blocks[bi].start;
+                            f->flags = FN_ORPHAN;
+                            f->isa = builder_isa_at(b, f->start);
+                            f->entry_block = bi;
+                            b->bytes[f->start] |= BF_FUNC_START;
+                            claim(b, owner, &stack, b->funcs.count - 1, bi, pdata_root(f->start));
+                        }
+                    }
+                }
+            }
+        }
     }
     vec_free(&stack);
     return owner;
@@ -642,6 +864,7 @@ static bool reorder(Builder* b, const u32* owner) {
 // returns (MSVC's __scrt_fastfail after UnhandledExceptionFilter). A lone int3 followed by code is __debugbreak().
 static bool call_before_padding(const Builder* b, const Insn& in) {
     const Image* img = b->img;
+    if (!arch_is_x86(img->arch)) return false;
     u64 p = (u64)in.rva + in.len;
     if (p < img->mem_size && img->mem[p] == 0x90) ++p;      // `call f; nop` (x64: the return address stays inside)
     u64 q = p;
@@ -682,10 +905,12 @@ static void infer_noreturn(Builder* b) {
             }
             if (in.flow != FLOW_CALL) continue;
             u32 j = i + 1;
-            while (j < nins && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
-                   insns[j].len == 1 && insns[j].block == in.block &&
-                   (mem[insns[j].rva] == 0x90 || mem[insns[j].rva] == 0xCC))
-                ++j;
+            if (arch_is_x86(b->img->arch)) {
+                while (j < nins && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
+                       insns[j].len == 1 && insns[j].block == in.block &&
+                       (mem[insns[j].rva] == 0x90 || mem[insns[j].rva] == 0xCC))
+                    ++j;
+            }
             if (j < nins && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
                 insns[j].flow != FLOW_TRAP)
                 __atomic_fetch_or(&forced[g], (u8)2, __ATOMIC_RELAXED);
@@ -768,16 +993,30 @@ void name_functions_tables(const Program* prog, Arena* arena, Func* funcs, u32 f
             }
         }
         if (!fn->block_count) continue;
-        // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
-        const u32 first = blocks[fn->first_block].first_insn;
-        const u8* code = img->mem + fn->start;
-        const bool endbr = fn->insn_count == 2 && blocks[fn->first_block].insn_count == 2 &&
-                           img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
-                           (code[3] == 0xFA || code[3] == 0xFB);
-        if (fn->insn_count != 1 && !endbr) continue;
-        const Insn& in = insns[first + (endbr ? 1 : 0)];
-        if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;
-        const Symbol* imp = program_symbol_at(prog, in.target);
+        // One jump through an import slot: x86/x64 single jmp (optionally behind endbr64/32), or ARM64/ARM32/Thumb
+        // 1..5 instruction PLT / Mach-O / PE import stub (`[bti c;] adrp; ldr; [add;] br` / `movw; movt; ldr; bx` / `add; add; ldr pc`).
+        const Block& b0 = blocks[fn->first_block];
+        const u32 first = b0.first_insn;
+        const Insn* jmp_in = nullptr;
+        if (arch_is_arm(img->arch)) {
+            if (fn->block_count != 1 || fn->insn_count < 1 || fn->insn_count > 5 || b0.insn_count != fn->insn_count) continue;
+            bool has_call = false;
+            for (u32 k = 0; k + 1 < fn->insn_count; ++k) {
+                const u8 fl = insns[first + k].flow;
+                if (fl == FLOW_CALL || fl == FLOW_CALL_IND || fl == FLOW_CALL_NORET) { has_call = true; break; }
+            }
+            if (has_call) continue;
+            jmp_in = &insns[first + fn->insn_count - 1];
+        } else {
+            const u8* code = img->mem + fn->start;
+            const bool endbr = fn->insn_count == 2 && b0.insn_count == 2 &&
+                               img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
+                               (code[3] == 0xFA || code[3] == 0xFB);
+            if (fn->insn_count != 1 && !endbr) continue;
+            jmp_in = &insns[first + (endbr ? 1 : 0)];
+        }
+        if (jmp_in->flow != FLOW_JMP_IND || jmp_in->target == RVA_NONE) continue;
+        const Symbol* imp = program_symbol_at(prog, jmp_in->target);
         if (!imp || imp->kind != SYM_IMPORT) continue;
         fn->flags |= FN_THUNK;
         if (fn->name) continue;
@@ -992,8 +1231,25 @@ bool build_cfg(Builder* b) {
     b->fn_page = nullptr;
     b->fn_starts = nullptr;
     b->fn_page_count = 0;
+    // Preserve pending indirect-jump indices across sort_insns (which may reorder b->insns).
+    u32 ind_keep = 0;
+    for (u32 i = 0; i < b->d.ind_jumps.count; ++i) {
+        const u32 ii = b->d.ind_jumps.data[i];
+        if (ii < b->insns.count) b->d.ind_jumps.data[ind_keep++] = b->insns.data[ii].rva;
+    }
+    b->d.ind_jumps.count = ind_keep;
     if (!sort_insns(b)) return false;
+    b->insns_sorted_prefix = b->insns.count;
+    ind_keep = 0;
+    for (u32 i = 0; i < b->d.ind_jumps.count; ++i) {
+        const u32 ii = insn_index_of(b, b->d.ind_jumps.data[i]);
+        if (ii != NONE) b->d.ind_jumps.data[ind_keep++] = ii;
+    }
+    b->d.ind_jumps.count = ind_keep;
+    b->d.sw_refs_insns = 0;
+    b->d.sw_tried_insns = NONE;
     resolve_pic(b);
+    if (arch_is_arm(b->img->arch)) resolve_arm_pcrel(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));
     if (!ctmp) return false;
     radix_sort(b->cases.data, ctmp, b->cases.count, [](const SwitchCase& c) { return c.jmp; });   // stable: table order

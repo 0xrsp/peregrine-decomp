@@ -25,11 +25,17 @@ struct CliEhClause {            // raw clause (handler lengths and filters are n
 
 enum CliRefOrigin : u8 { CRO_TYPEREF, CRO_MEMBERREF, CRO_PINVOKE };
 
+struct Arena;
+struct CliOut;
+
 struct CliR2rMethod {
     u32 method_rid;
     Rva begin, end;             // first RUNTIME_FUNCTION of the body
     u32 funcs;                  // RUNTIME_FUNCTIONs of the method (main body + funclets / cold parts)
     u32 rf_index;               // first RUNTIME_FUNCTION
+    const char* name;           // instantiated display name (InstanceMethodEntryPoints), null for MethodDefEntryPoints
+    bool shared_generic;        // instantiated with __Canon (shared generic code)
+    bool needs_generic_ctx;     // takes hidden `void* __generic_ctx` argument (arg 0 static, arg 1 instance)
 };
 
 struct CliModule {
@@ -37,6 +43,7 @@ struct CliModule {
     CliHeader hdr;
     const Image* img;
     VmModule* mod;
+    Arena* arena;               // program arena (for post-load external PDB attachment)
     Rva md_rva;                 // metadata root
     Rva us_rva;                 // #US heap
 
@@ -59,10 +66,13 @@ struct CliModule {
     u8* ref_origin;             // VmRef id -> CliRefOrigin
     Rva meta_seg; u32 meta_seg_size;    // .meta slot segment
 
-    // Portable PDB (embedded MPDB, decompressed into the arena)
+    // Portable PDB (embedded MPDB or external <stem>.pdb, copied into the arena)
     bool has_pdb;
+    bool pdb_external;          // true when loaded from an external .pdb file
     CliMeta pdb;
     const u8* pdb_data; u32 pdb_size;
+    const char** pdb_docs;      // pre-interned CLT_DOCUMENT names (index doc_rid - 1), read-only after load
+    u32 pdb_doc_count;
     char pdb_path[260];         // CodeView path from the debug directory
 
     // ReadyToRun
@@ -72,6 +82,9 @@ struct CliModule {
     CliR2rMethod* r2r_methods; u32 r2r_count;
     Rva r2r_rf; u32 r2r_rf_count;       // RuntimeFunctions section (x64 RUNTIME_FUNCTIONs)
     Rva r2r_imports; u32 r2r_imports_size;  // ImportSections (READYTORUN_IMPORT_SECTION array)
+    Rva r2r_thunks; u32 r2r_thunks_size;    // DelayLoadMethodCallThunks section (106)
+    bool has_r2r_manifest;
+    CliMeta r2r_manifest;       // ManifestMetadata section (112) for ModuleOverride / UpdateContext
     const char* r2r_compiler;   // CompilerIdentifier section
 
     // Manifest facts
@@ -82,6 +95,7 @@ struct CliModule {
 };
 
 const CliModule* cli_module_of(const Image* img);  // the image's CliModule, or null
+CliModule* cli_module_mut(Image* img);             // mutable accessor for post-load attachment (external PDB)
 
 // One ReadyToRun import cell named from its fixup signature (cli_r2r.cpp): "System.String::Concat" (method entry,
 // call = true), "R2R_DelayLoad_MethodCall" (helper), "System.Console::$TypeHandle", "aPeregrineHelloFixture" (string).
@@ -91,8 +105,35 @@ struct CliR2rCell {
     const char* name;
 };
 // Every cell of the ImportSections with a signature, in the arena; 0 when the module has none.
-struct Arena;
 u32 cli_r2r_cells(const CliModule* c, Arena* arena, CliR2rCell** out);
+
+// One ReadyToRun delay-load / import thunk stub in section 106 (or a unique per-cell stub), named "<CellName>$thunk".
+struct CliR2rThunk {
+    Rva rva;
+    u32 size;
+    const char* name;
+};
+u32 cli_r2r_thunks(const CliModule* c, const CliR2rCell* cells, u32 ncells, Arena* arena, CliR2rThunk** out);
+
+// Portable PDB sequence point (MethodDebugInformation table 0x31).
+struct CliSeqPoint {
+    u32 method;                 // MethodDef rid (1-based)
+    u32 il;                     // IL byte offset within the method
+    u32 doc;                    // Document rid (1-based)
+    u32 sl, sc, el, ec;         // start/end line and column
+    bool hidden;                // 0xFEEFEE hidden sequence point
+};
+// Decodes a portable PDB Document Name blob into `o`.
+void cli_pdb_doc_name(const CliMeta* pdb, u32 blob, CliOut* o);
+// Pre-interns all CLT_DOCUMENT names of `c->pdb` into `c->arena` (called on load and on external PDB attach).
+void cli_pdb_intern_docs(CliModule* c);
+// Decodes sequence points of MethodDef `rid` (1-based) from `pdb` into `out[0..max_pts)`. Returns count written.
+u32 cli_pdb_decode_method_seq(const CliMeta* pdb, u32 rid, CliSeqPoint* out, u32 max_pts);
+// Source file & line for an IL instruction at `rva` (skips 0xFEEFEE hidden points). Thread-safe.
+bool cli_line_at(const CliModule* c, Rva rva, const char** file, u32* line);
+// Loads external `<stem>.pdb` beside `pe_path` if `c` has no portable PDB yet (copies into `c->arena`, unmaps
+// immediately, pre-interns documents). Returns true if an external portable PDB was newly attached.
+bool cli_attach_external_pdb(CliModule* c, const char* pe_path);
 
 // Portable PDB local variable name of `slot` in a method at IL offset `off` (any scope when off = 0xFFFFFFFF).
 const char* cli_local_name(const CliModule* c, u32 method_rid, u32 slot, u32 off);

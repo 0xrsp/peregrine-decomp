@@ -1,4 +1,7 @@
 // Instruction searches: scalar operand values and text patterns over the analysed instructions; name search.
+#include "arch/arch.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/ram_budget.h"
@@ -85,6 +88,68 @@ static bool scalar_check_insn(const Image* img, const ScalarQuery* q, const Zydi
     return false;
 }
 
+static bool scalar_check_arm(const Analysis* a, const ScalarQuery* q, const Insn& ins, u32* out_op) {
+    const Image* img = &a->prog->img;
+    if (ins.flow == FLOW_INVALID || ins.rva >= img->mem_size) return false;
+    const u32 avail = img->mem_size - ins.rva < 4 ? img->mem_size - ins.rva : 4;
+    const u64 va = img->base + ins.rva;
+    const u8 isa = an_isa_at(a, ins.rva);
+    if (isa == ISA_ARM64) {
+        Arm64Insn ai;
+        if (!arm64_decode_full(img->mem + ins.rva, avail, va, &ai)) return false;
+        for (u32 k = 0; k < ai.nops; ++k) {
+            const Arm64Operand& op = ai.ops[k];
+            bool hit = false;
+            if (op.kind == A64O_IMM) {
+                if (q->what & SCALAR_IMM) {
+                    const u32 bits = ai.size ? (u32)ai.size * 8u : 64u;
+                    hit = imm_matches(q, (u64)op.imm, bits);
+                    if (!hit && op.shift == A64SH_LSL && op.shift_amt > 0 && op.shift_amt < 64 &&
+                        (u64)op.imm < (1ull << (64 - op.shift_amt)))
+                        hit = imm_matches(q, (u64)op.imm << op.shift_amt, bits);
+                }
+            } else if (op.kind == A64O_ADDR) {
+                hit = (q->what & SCALAR_ADDR) && in_range(q, (u64)op.imm);
+            } else if (op.kind == A64O_MEM) {
+                if (op.addr_mode == A64M_LITERAL) hit = (q->what & SCALAR_ADDR) && in_range(q, (u64)op.imm);
+                else if (op.imm != 0 && (q->what & SCALAR_DISP)) hit = in_range(q, (u64)op.imm);
+            }
+            if (hit) { *out_op = k; return true; }
+        }
+    } else if (isa == ISA_ARM32 || isa == ISA_THUMB) {
+        Arm32Insn ai;
+        if (!arm32_decode_full(img->mem + ins.rva, avail, va, isa == ISA_THUMB, &ai)) return false;
+        for (u32 k = 0; k < ai.nops; ++k) {
+            const Arm32Operand& op = ai.ops[k];
+            bool hit = false;
+            if (op.kind == A32O_IMM) {
+                hit = (q->what & SCALAR_IMM) && imm_matches(q, (u64)op.imm, 32);
+            } else if (op.kind == A32O_ADDR) {
+                hit = (q->what & SCALAR_ADDR) && in_range(q, (u64)op.imm);
+            } else if (op.kind == A32O_MEM) {
+                if (op.addr_mode == A32M_LITERAL) hit = (q->what & SCALAR_ADDR) && in_range(q, (u64)op.imm);
+                else if (op.imm != 0 && (q->what & SCALAR_DISP)) hit = in_range(q, (u64)op.imm);
+            }
+            if (hit) { *out_op = k; return true; }
+        }
+    }
+    if (ins.target != RVA_NONE && (q->what & SCALAR_ADDR) && in_range(q, img->base + ins.target)) {
+        *out_op = 0;
+        return true;
+    }
+    if (q->what & SCALAR_IMM) {
+        u64 imms[4];
+        const u32 n = arch_imm_values(isa, img->mem + ins.rva, avail, imms, 4);
+        for (u32 k = 0; k < n; ++k) {
+            if (imm_matches(q, imms[k], isa == ISA_ARM64 ? 64u : 32u)) {
+                *out_op = k;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o, SearchResult* r) {
     HitSink sink = sink_begin(r, o);
     const Image* img = &a->prog->img;
@@ -92,6 +157,7 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
     const u32 end = o->to == RVA_NONE ? a->insn_count : an_insn_lower_bound(a, o->to);
     if (first >= end) return true;
     const u32 total = end - first;
+    const bool is_arm = arch_is_arm(img->arch);
     const bool may_implicit = (q->what & SCALAR_IMM) && (in_range(q, 1) || in_range(q, 3));
     const u32 rb = ram_budget_search_threads();
     const u32 threads = job_threads(rb < 16 ? rb : 16);
@@ -104,7 +170,7 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
             std::atomic<u32> cut{ nblocks };
             job_for(nblocks, 1, threads, [&](u32 lo_b, u32 hi_b) {
                 ZydisDecoder dec;
-                zyd_decoder(&dec, img->arch);
+                if (!is_arm) zyd_decoder(&dec, img->arch);
                 ScopeCache sc = {};
                 for (u32 bk = lo_b; bk < hi_b; ++bk) {
                     if (bk >= cut.load(std::memory_order_relaxed)) break;
@@ -116,7 +182,9 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
                         const Insn& ins = a->insns[i];
                         if (ins.flow == FLOW_INVALID || !scope_ok_cached(img, o->scope, ins.rva, &sc)) continue;
                         u32 op_idx = 0;
-                        if (scalar_check_insn(img, q, &dec, ins, may_implicit, &op_idx)) {
+                        const bool hit = is_arm ? scalar_check_arm(a, q, ins, &op_idx)
+                                                : scalar_check_insn(img, q, &dec, ins, may_implicit, &op_idx);
+                        if (hit) {
                             vec_push(&dst, SearchHit{ ins.rva, ins.len, op_idx, HIT_SCALAR });
                             if (dst.count >= need) {
                                 u32 cur = cut.load(std::memory_order_relaxed);
@@ -138,14 +206,15 @@ bool search_scalar(const Analysis* a, const ScalarQuery* q, const SearchOpts* o,
         }
     }
     ZydisDecoder dec;
-    zyd_decoder(&dec, img->arch);
+    if (!is_arm) zyd_decoder(&dec, img->arch);
     ScopeCache sc = {};
     for (u32 i = first; i < end && !sink.full; ++i) {
         const Insn& ins = a->insns[i];
         if (ins.flow == FLOW_INVALID || !scope_ok_cached(img, o->scope, ins.rva, &sc)) continue;
         u32 op_idx = 0;
-        if (scalar_check_insn(img, q, &dec, ins, may_implicit, &op_idx))
-            sink_add(&sink, ins.rva, ins.len, op_idx, HIT_SCALAR, ins.rva);
+        const bool hit = is_arm ? scalar_check_arm(a, q, ins, &op_idx)
+                                : scalar_check_insn(img, q, &dec, ins, may_implicit, &op_idx);
+        if (hit) sink_add(&sink, ins.rva, ins.len, op_idx, HIT_SCALAR, ins.rva);
     }
     return true;
 }
@@ -363,15 +432,24 @@ static u16 resolve_mnemonic_filter(const InsnPattern* pat, u32 step) {
     return match ? match : (u16)0xFFFF;
 }
 
+static const char* arm_search_sym(void* user, u64 va) {
+    static thread_local char s_buf[256];
+    const Analysis* a = (const Analysis*)user;
+    if (!a) return nullptr;
+    const Rva rva = image_rva(&a->prog->img, va);
+    return rva != RVA_NONE ? an_name_at(a, rva, s_buf, sizeof(s_buf)) : nullptr;
+}
+
 static bool match_seq_at(const Analysis* a, const InsnPattern* pat, const u16 mn_id[INSN_PAT_MAX_SEQ], u32 i,
                          const ZydisDecoder* dec, const PatFmt* pf, u32* out_len) {
     const Image* img = &a->prog->img;
     if (i + pat->seq_len > a->insn_count) return false;
-    // Fast pre-filter across the whole sequence: mnemonics, validity, and contiguity before any Zydis decode/format.
+    const bool is_arm = arch_is_arm(img->arch);
+    // Fast pre-filter across the whole sequence: mnemonics, validity, and contiguity before any decode/format.
     for (u32 k = 0; k < pat->seq_len; ++k) {
         const Insn& ins = a->insns[i + k];
         if (ins.flow == FLOW_INVALID || ins.rva >= img->mem_size) return false;
-        if (mn_id[k] && ins.mnemonic != mn_id[k]) return false;
+        if (!is_arm && mn_id[k] && ins.mnemonic != mn_id[k]) return false;
         if (k && ins.rva != a->insns[i + k - 1].rva + a->insns[i + k - 1].len) return false;
     }
     ZydisDecodedInstruction in;
@@ -381,10 +459,17 @@ static bool match_seq_at(const Analysis* a, const InsnPattern* pat, const u16 mn
     for (u32 k = 0; k < pat->seq_len; ++k) {
         const Insn& ins = a->insns[i + k];
         const u32 avail = img->mem_size - ins.rva;
-        if (!zyd_decode_visible(dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops)) return false;
-        if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf->fmt, &in, ops, in.operand_count_visible, text,
-                                                          sizeof(text), img->base + ins.rva, (void*)a)))
-            return false;
+        if (is_arm) {
+            const u8 isa = an_isa_at(a, ins.rva);
+            if (!arch_format(isa, img->mem + ins.rva, avail < 4 ? avail : 4, img->base + ins.rva,
+                             text, sizeof(text), arm_search_sym, (void*)a))
+                return false;
+        } else {
+            if (!zyd_decode_visible(dec, img->mem + ins.rva, avail < 15 ? avail : 15, &in, ops)) return false;
+            if (!ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&pf->fmt, &in, ops, in.operand_count_visible, text,
+                                                              sizeof(text), img->base + ins.rva, (void*)a)))
+                return false;
+        }
         if (!insn_pattern_match(pat, k, text)) return false;
         len += ins.len;
     }
@@ -403,10 +488,13 @@ static void init_pat_fmt(PatFmt* pf) {
 bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const SearchOpts* o, SearchResult* r) {
     HitSink sink = sink_begin(r, o);
     const Image* img = &a->prog->img;
+    const bool is_arm = arch_is_arm(img->arch);
     u16 mn_id[INSN_PAT_MAX_SEQ] = {};
-    for (u32 k = 0; k < pat->seq_len; ++k) {
-        mn_id[k] = resolve_mnemonic_filter(pat, k);
-        if (mn_id[k] == 0xFFFF) return true;    // unknown literal mnemonic: no instruction can match
+    if (!is_arm) {
+        for (u32 k = 0; k < pat->seq_len; ++k) {
+            mn_id[k] = resolve_mnemonic_filter(pat, k);
+            if (mn_id[k] == 0xFFFF) return true;    // unknown literal mnemonic: no instruction can match
+        }
     }
     const u32 first = an_insn_lower_bound(a, search_start(o));
     const u32 end = o->to == RVA_NONE ? a->insn_count : an_insn_lower_bound(a, o->to);
@@ -427,7 +515,7 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
                 PatFmt* saved = t_fmt;
                 t_fmt = &pf;
                 ZydisDecoder dec;
-                zyd_decoder(&dec, img->arch);
+                if (!is_arm) zyd_decoder(&dec, img->arch);
                 ScopeCache sc = {};
                 for (u32 bk = lo_b; bk < hi_b; ++bk) {
                     if (bk >= cut.load(std::memory_order_relaxed)) break;
@@ -467,7 +555,7 @@ bool search_insn_pattern(const Analysis* a, const InsnPattern* pat, const Search
     PatFmt* saved = t_fmt;
     t_fmt = &pf;
     ZydisDecoder dec;
-    zyd_decoder(&dec, img->arch);
+    if (!is_arm) zyd_decoder(&dec, img->arch);
     ScopeCache sc = {};
     for (u32 i = first; i < end && !sink.full; ++i) {
         const Insn& f0 = a->insns[i];

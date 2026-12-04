@@ -2,6 +2,7 @@
 // (SYM_PDB) plus analysis seeds (procedure starts, function publics) and known never-returning procedures.
 #include "analysis/program.h"
 #include "core/sort.h"
+#include "dbg/dwarf/dwarf.h"
 #include "dbg/pdb/pdb.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,11 +141,22 @@ void program_detach_pdb(Program* p) {
 // ---- frames ---------------------------------------------------------------------------------------------------
 
 static constexpr u16 CV_EBP = 22, CV_EBX = 20, CV_RSP = 335, CV_RBP = 334, CV_R13 = 341, CV_VFRAME = 30006;
+static constexpr u16 CV_ARM64_FP = 79, CV_ARM64_SP = 81;
+static constexpr u16 CV_ARM_R11 = 21, CV_ARM_SP = 23;
 
 u16 pdb_frame_reg(const Pdb* pdb, u32 proc, bool param) {
     if (proc >= pdb->proc_count) return 0;
     const u32 enc = (pdb->procs[proc].frame_flags >> (param ? 16 : 14)) & 3;    // 1 SP, 2 FP, 3 base pointer
-    const bool x64 = pdb->machine == 0x8664;
+    const Arch arch = pdb_machine_arch(pdb->machine);
+    if (arch == ARCH_ARM64) {
+        static const u16 arm64_regs[] = { 0, CV_ARM64_SP, CV_ARM64_FP, 0 };
+        return arm64_regs[enc];
+    }
+    if (arch == ARCH_ARM32) {
+        static const u16 arm32_regs[] = { 0, CV_ARM_SP, CV_ARM_R11, 0 };
+        return arm32_regs[enc];
+    }
+    const bool x64 = arch == ARCH_X64;
     static const u16 x64_regs[] = { 0, CV_RSP, CV_RBP, CV_R13 };
     static const u16 x86_regs[] = { 0, CV_VFRAME, CV_EBP, CV_EBX };
     return x64 ? x64_regs[enc] : x86_regs[enc];
@@ -153,7 +165,16 @@ u16 pdb_frame_reg(const Pdb* pdb, u32 proc, bool param) {
 bool pdb_frame_offset(const Pdb* pdb, u32 proc, u16 cv_reg, i32 off, i32* out) {
     if (proc >= pdb->proc_count) return false;
     const PdbProc& p = pdb->procs[proc];
-    const bool x64 = pdb->machine == 0x8664;
+    const Arch arch = pdb_machine_arch(pdb->machine);
+    if (arch == ARCH_ARM64) {
+        if (cv_reg == CV_ARM64_SP) { *out = off - (i32)(p.frame_size + p.frame_saved_regs); return true; }
+        return false;
+    }
+    if (arch == ARCH_ARM32) {
+        if (cv_reg == CV_ARM_SP) { *out = off - (i32)(p.frame_size + p.frame_saved_regs); return true; }
+        return false;
+    }
+    const bool x64 = arch == ARCH_X64;
     if (x64 && cv_reg == CV_RSP) {                     // rsp after the prologue: pushes, then sub rsp, frame
         *out = off - (i32)(p.frame_size + p.frame_saved_regs);
         return true;
@@ -192,10 +213,15 @@ static u32 proc_param_count(const Pdb* pdb, const PdbProc& p) {
 
 u32 program_debug_vars(const Program* prog, Rva func, DebugVar* out, u32 cap) {
     const Pdb* pdb = prog->pdb;
-    if (!pdb) return 0;
+    if (!pdb) return prog->dwarf ? dwarf_debug_vars(prog, func, out, cap) : 0;
     const u32 proc = proc_starting_at(pdb, func);
     if (proc == PDB_NONE) return 0;
     const PdbProc& p = pdb->procs[proc];
+    const Arch arch = prog->img.arch != ARCH_NONE ? prog->img.arch : pdb_machine_arch(pdb->machine);
+    const u16 bprel_reg = arch == ARCH_ARM64 ? CV_ARM64_FP
+                        : arch == ARCH_ARM32 ? CV_ARM_R11
+                        : arch == ARCH_X64   ? CV_RBP
+                                             : CV_EBP;
     // S_REGREL32 / S_BPREL32 records carry no parameter flag: the first ones (declaration order) are the parameters,
     // `this` included.
     u32 untagged_params = proc_param_count(pdb, p);
@@ -215,14 +241,14 @@ u32 program_debug_vars(const Program* prog, Rva func, DebugVar* out, u32 cap) {
         switch (l.kind) {
             case PLOC_REGREL: case PLOC_BPREL:
                 if (!strcmp(l.name, "this") || (untagged_params && untagged_params--)) param = true;
-                if (l.kind == PLOC_BPREL ? pdb_frame_offset(pdb, proc, pdb->machine == 0x8664 ? CV_RBP : CV_EBP, l.offset, &fo)
+                if (l.kind == PLOC_BPREL ? pdb_frame_offset(pdb, proc, bprel_reg, l.offset, &fo)
                                          : pdb_frame_offset(pdb, proc, l.reg, l.offset, &fo)) {
                     v.frame_off = fo;
                     v.flags |= DV_STACK;
                 }
                 break;
             case PLOC_REGISTER:
-                v.reg = pdb_reg_abi(l.reg);
+                v.reg = pdb_reg_abi(arch, l.reg);
                 if (v.reg != 0xFF) v.flags |= DV_REG;
                 break;
             case PLOC_LOCAL:
@@ -239,7 +265,7 @@ u32 program_debug_vars(const Program* prog, Rva func, DebugVar* out, u32 cap) {
                     }
                     // Register: the one live at the function entry for parameters, else the first.
                     if (d.kind == S_DEFRANGE_REGISTER && (!(v.flags & DV_REG) || (param && d.rva == p.rva))) {
-                        const u8 r = pdb_reg_abi(d.reg);
+                        const u8 r = pdb_reg_abi(arch, d.reg);
                         if (r != 0xFF && (!param || !(v.flags & DV_REG) || d.rva == p.rva)) { v.reg = r; v.flags |= DV_REG; }
                     }
                 }

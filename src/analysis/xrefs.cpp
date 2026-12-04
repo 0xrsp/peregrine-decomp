@@ -3,18 +3,75 @@
 // data: vtables, function pointer tables, pointer-to-string tables).
 #include "analysis/aot.h"
 #include "analysis/internal.h"
+#include "arch/arch.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/sort.h"
 #include <xmmintrin.h>
 
-static u8 code_xref_kind(const Image* img, const Insn& in) {
+static u8 code_xref_kind(const Builder* b, const Insn& in) {
+    const Image* img = b->img;
     switch (in.flow) {
         case FLOW_CALL: case FLOW_CALL_IND: case FLOW_CALL_NORET: return XREF_CALL;
         case FLOW_JMP: case FLOW_JCC: case FLOW_JMP_IND: return XREF_JUMP;
         case FLOW_JMP_TABLE: return XREF_READ;       // reads the table; the cases are added separately
         default: break;
     }
+    const u8 isa = arch_is_arm(img->arch) ? builder_isa_at(b, in.rva) : img->isa;
+    if (isa == ISA_ARM64) {
+        switch ((Arm64Op)in.mnemonic) {
+            case A64_ADR: case A64_ADRP: case A64_ADD: case A64_SUB:
+                return XREF_OFFSET;
+            case A64_STR: case A64_STRB: case A64_STRH:
+            case A64_STUR: case A64_STURB: case A64_STURH:
+            case A64_STP: case A64_STNP:
+            case A64_STLR: case A64_STLRB: case A64_STLRH:
+            case A64_STLXR: case A64_STLXRB: case A64_STLXRH:
+            case A64_STXR: case A64_STXRB: case A64_STXRH:
+                return XREF_WRITE;
+            case A64_LDR: case A64_LDRB: case A64_LDRH: case A64_LDRSB: case A64_LDRSH: case A64_LDRSW:
+            case A64_LDUR: case A64_LDURB: case A64_LDURH: case A64_LDURSB: case A64_LDURSH: case A64_LDURSW:
+            case A64_LDP: case A64_LDPSW: case A64_LDNP:
+            case A64_LDAR: case A64_LDARB: case A64_LDARH:
+            case A64_LDAXR: case A64_LDAXRB: case A64_LDAXRH:
+            case A64_LDXR: case A64_LDXRB: case A64_LDXRH:
+            case A64_PRFM:
+                return XREF_READ;
+            default: break;
+        }
+        const u32 avail = img->mem_size - in.rva < 4 ? img->mem_size - in.rva : 4;
+        switch (arm64_mem_access(img->mem + in.rva, avail)) {
+            case MEM_WRITE: return XREF_WRITE;
+            case MEM_OFFSET: return XREF_OFFSET;
+            default: return XREF_READ;
+        }
+    }
+    if (isa == ISA_ARM32 || isa == ISA_THUMB) {
+        switch ((Arm32Op)in.mnemonic) {
+            case A32_ADR: case A32_MOVW: case A32_MOVT: case A32_ADD: case A32_SUB:
+                return XREF_OFFSET;
+            case A32_STR: case A32_STRB: case A32_STRH: case A32_STRD:
+            case A32_STM: case A32_PUSH:
+            case A32_STREX: case A32_STREXB: case A32_STREXH: case A32_STREXD:
+            case A32_VSTR: case A32_VPUSH: case A32_VSTM:
+                return XREF_WRITE;
+            case A32_LDR: case A32_LDRB: case A32_LDRH: case A32_LDRSB: case A32_LDRSH: case A32_LDRD:
+            case A32_LDM: case A32_POP:
+            case A32_LDREX: case A32_LDREXB: case A32_LDREXH: case A32_LDREXD:
+            case A32_PLD: case A32_VLDR: case A32_VPOP: case A32_VLDM:
+                return XREF_READ;
+            default: break;
+        }
+        const u32 avail = img->mem_size - in.rva < 4 ? img->mem_size - in.rva : 4;
+        switch (arm32_mem_access(img->mem + in.rva, avail, isa == ISA_THUMB)) {
+            case MEM_WRITE: return XREF_WRITE;
+            case MEM_OFFSET: return XREF_OFFSET;
+            default: return XREF_READ;
+        }
+    }
+    const Arch xarch = arch_of_isa(isa);
     // Fast-path common mnemonics directly from Insn.mnemonic / opcode bytes instead of re-decoding with Zydis.
     switch ((ZydisMnemonic)in.mnemonic) {
         case ZYDIS_MNEMONIC_LEA:
@@ -36,7 +93,7 @@ static u8 code_xref_kind(const Image* img, const Insn& in) {
                     c == 0x3E || c == 0x26 || c == 0x64 || c == 0x65) ++i;
                 else break;
             }
-            if (img->arch == ARCH_X64 && i < avail && (p[i] & 0xF0) == 0x40) ++i;
+            if (xarch == ARCH_X64 && i < avail && (p[i] & 0xF0) == 0x40) ++i;
             if (i < avail) {
                 const u8 op = p[i];
                 if (op == 0x8A || op == 0x8B) return XREF_READ;
@@ -47,7 +104,7 @@ static u8 code_xref_kind(const Image* img, const Insn& in) {
         default: break;
     }
     const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
-    switch (x86_mem_access(img->arch, img->mem + in.rva, avail)) {
+    switch (x86_mem_access(xarch, img->mem + in.rva, avail)) {
         case MEM_WRITE: return XREF_WRITE;
         case MEM_OFFSET: return XREF_OFFSET;
         default: return XREF_READ;
@@ -95,7 +152,7 @@ static void kind_range(void* p) {
         for (u32 i = j->first; i < j->end; ++i) {
             const Insn& in = insns[i];
             if (has_xref(img, in)) {
-                j->kinds[i] = code_xref_kind(img, in);
+                j->kinds[i] = code_xref_kind(j->b, in);
                 ++cnt;
             }
             if ((i & 0xFFFF) == 0 && cancelled(j->b)) return;
@@ -137,7 +194,7 @@ static bool insn_xrefs(Builder* b) {
         jobs[i].offset = total;
         total += jobs[i].count;
     }
-    const u32 reserve = total + b->cases.count + img->reloc_count + 256;
+    const u32 reserve = total + b->cases.count + b->vsa_xrefs.count + img->reloc_count + 256;
     if (!vec_reserve(&b->xrefs, reserve)) { free(kinds); return false; }
     for (u32 i = 0; i < parts; ++i) {
         jobs[i].out = b->xrefs.data;
@@ -209,10 +266,18 @@ bool build_xrefs(Builder* b) {
     if (!add_imm_xrefs(b)) return false;
     for (u32 i = 0; i < b->cases.count; ++i)
         if (!vec_push(&b->xrefs, Xref{ b->cases.data[i].jmp, b->cases.data[i].target, XREF_JUMP })) return false;
+    for (u32 i = 0; i < b->vsa_xrefs.count; ++i) {
+        const Xref& r = b->vsa_xrefs.data[i];
+        if (r.to < img->mem_size && !vec_push(&b->xrefs, r)) return false;
+    }
     for (u32 i = 0; i < img->reloc_count; ++i) {
         const Rva site = img->relocs[i];
         u64 va = 0;
         if (!image_read_ptr(img, site, &va)) continue;
+        if (img->arch == ARCH_ARM32 && (va & 1u)) {
+            const Rva te = image_rva(img, va & ~1ull);
+            if (te != RVA_NONE && image_is_exec(img, te)) va &= ~1ull;
+        }
         const Rva to = image_rva(img, va);
         if (to == RVA_NONE) continue;
         Rva from = site;

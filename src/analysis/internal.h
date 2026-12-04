@@ -43,13 +43,16 @@ struct Builder {
     Vec<Rva> work;
     Vec<Rva> call_work;               // x86/x64: deferred call targets drained in address order for locality
     Vec<u32> work_cs;                 // x86-16: code segment base (linear) of each work item, NO_CS = from the address
+    Vec<u8> work_isa;                 // ARM32/Thumb interworking & ARM64EC: Isa of each work item (parallel to work)
     Vec<SegRun> seg_runs;             // x86-16: decoded runs with their code segment (unsorted until copied out)
+    Vec<IsaRange> isa_runs;           // ARM32/Thumb & ARM64EC: discovered ISA runs (sorted, coalesced)
 
     Vec<Insn> insns;
     Vec<Block> blocks;
     Vec<Edge> edges;
     Vec<Func> funcs;
     Vec<Xref> xrefs;
+    Vec<Xref> vsa_xrefs;              // indirect call targets resolved by vsa_pass.cpp (merged into xrefs)
     Vec<u32> xrefs_from;              // indices into xrefs sorted by (from, to)
     Vec<StrLit> strings;
     Vec<OverlapInsn> overlaps;        // overlapping instruction streams (overlaps.cpp), per round, unsorted
@@ -93,9 +96,14 @@ struct ExecRange {
 bool in_exec(const Image* img, ExecRange* cache, Rva rva);
 bool has_reloc(const Image* img, Rva site);
 bool after_padding(const Image* img, Rva t);
+bool has_frame_prologue(const Image* img, Rva rva);   // discover.cpp: x86 / x64 / ARM frame-building prologue
+bool has_frame_prologue_isa(const Image* img, Rva rva, u8 isa);
 bool is_nop_padding(const u8* p, u32 avail);      // alignment NOP (90, 0F 1F /0, 66 / 2E prefixed)
 void add_seed(Builder* b, Rva rva, u32 flags);
 void push_work(Builder* b, Rva rva, u32 cs = NO_CS);   // cs: x86-16 code segment base of the target (NO_CS = from the address)
+void push_work_isa(Builder* b, Rva rva, u8 isa);       // ARM32/Thumb & ARM64EC: push work with explicit ISA
+u8 builder_isa_at(const Builder* b, Rva rva);          // effective ISA during analysis (b->isa_runs, else image_isa_at)
+void finalize_isa_runs(Builder* b);                    // sorts & coalesces b->isa_runs
 bool run_worklist(Builder* b);                // discover.cpp: decodes everything on the work stack
 void predecode(Builder* b);                   // discover.cpp: fills the decode cache from .pdata ranges on jobs
 void decode_overlap(Builder* b, Rva start);   // overlaps.cpp: second stream through bytes the main stream owns
@@ -110,8 +118,10 @@ bool is_user_deleted(const Builder* b, Rva rva);   // user deleted the function 
 void collect_fixed_seeds(Builder* b);         // discover.cpp: entry, exports, .pdata, TLS, CFG, SafeSEH
 bool discover(Builder* b);                    // discover.cpp: one recursive-descent round over all seeds
 bool build_cfg(Builder* b);                   // cfg.cpp: sorted insns -> blocks, edges, functions, noreturn
+bool resolve_vsa(Builder* b);                 // vsa_pass.cpp: PIR VSA feedback for unresolved indirect jumps/calls
 u32 insn_index_of(const Builder* b, Rva rva); // cfg.cpp: sorted instruction starting at rva (after build_cfg), or NONE
 void resolve_pic(Builder* b);                 // pic.cpp: x86 PIC base registers -> absolute operand targets
+void resolve_arm_pcrel(Builder* b);           // arm_pcrel.cpp: ARM64 ADRP+ADD/LDR/BR & ARM32/Thumb MOVW/MOVT/literal-pool resolution
 void collect_noreturn(Builder* b, Vec<Rva>* out);   // cfg.cpp: noreturn import slots + function starts, sorted
 void name_entry_main(Analysis* a);           // entry_main.cpp: main / WinMain behind the CRT startup (after the tables)
 void name_functions(Builder* b);              // cfg.cpp: export names, j_<import> thunks (final round only)
@@ -125,3 +135,4 @@ bool find_strings(Builder* b);                // strings.cpp
 void prepare_signatures(Builder* b);          // sigpass.cpp: the sets for this image
 void match_signatures(Builder* b);            // sigpass.cpp: after each round's CFG, before the noreturn set
 const SigHit* sig_hit_at(const Builder* b, Rva rva);
+bool vm_analyze(Analysis* a, const AnalysisOptions* opts);

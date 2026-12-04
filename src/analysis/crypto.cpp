@@ -3,6 +3,9 @@
 // looks the anchor up at each offset and compares the whole pattern on a hit. Code: immediates and large
 // displacements of each function's instructions are looked up in the sorted constant list.
 #include "analysis/crypto.h"
+#include "arch/arch.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "core/jobs.h"
 #include "core/vec.h"
 #include <windows.h>
@@ -295,16 +298,93 @@ bool scan_code(const Analysis* a, Vec<CryptoHit>* out) {
     bool ok = true;
     for (u32 f = 0; ok && f < a->func_count; ++f) {
         const Func& fn = a->funcs[f];
+        if (an_is_vm_code(a, fn.start)) continue;
         m.count = 0;
         for (u32 b = fn.first_block; b < fn.first_block + fn.block_count && b < a->block_count; ++b) {
             const Block& bl = a->blocks[b];
+            u64 a64_val[31] = {};
+            u8 a64_valid[31] = {};
+            u32 a32_val[15] = {};
+            u8 a32_valid[15] = {};
             for (u32 k = bl.first_insn; k < bl.first_insn + bl.insn_count && k < a->insn_count; ++k) {
                 const Insn& in = a->insns[k];
-                if (in.len < 5) continue;                       // no room for a 32-bit immediate / displacement
-                const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
-                if (!screen_hit(&screen, img->mem + in.rva, in.len < avail ? in.len : avail)) continue;
-                u64 vals[4];
-                u32 nv = x86_imm_values(img->arch, img->mem + in.rva, avail, vals, 2);
+                const u8 isa = arch_is_arm(img->arch) ? an_isa_at(a, in.rva) : img->isa;
+                u64 vals[8];
+                u32 nv = 0;
+                if (isa_is_x86(isa)) {
+                    if (in.len < 5) continue;                       // no room for a 32-bit immediate / displacement
+                    const u32 avail = img->mem_size - in.rva < 15 ? img->mem_size - in.rva : 15;
+                    if (!screen_hit(&screen, img->mem + in.rva, in.len < avail ? in.len : avail)) continue;
+                    nv = x86_imm_values(arch_of_isa(isa), img->mem + in.rva, avail, vals, 2);
+                } else if (isa_is_arm(isa)) {
+                    const u32 avail = img->mem_size - in.rva < 4 ? img->mem_size - in.rva : 4;
+                    nv = arch_imm_values(isa, img->mem + in.rva, avail, vals, 2);
+                    if (isa == ISA_ARM64 && avail == 4) {
+                        if (in.mnemonic == A64_MOVZ || in.mnemonic == A64_MOVN || in.mnemonic == A64_MOVK) {
+                            Arm64Insn ai;
+                            if (arm64_decode_full(img->mem + in.rva, 4, img->base + in.rva, &ai) && ai.nops >= 2 &&
+                                ai.ops[0].kind == A64O_REG && ai.ops[0].reg < 31 && ai.ops[1].kind == A64O_IMM) {
+                                const u8 rd = ai.ops[0].reg;
+                                const u32 sh = ai.ops[1].shift_amt < 64 ? ai.ops[1].shift_amt : 0u;
+                                u64 imm = (u64)ai.ops[1].imm;
+                                if (in.mnemonic == A64_MOVZ) {
+                                    if (sh && imm <= 0xFFFFu) imm <<= sh;
+                                    a64_val[rd] = imm;
+                                    a64_valid[rd] = 1;
+                                } else if (in.mnemonic == A64_MOVN) {
+                                    if (sh && imm <= 0xFFFFu) imm <<= sh;
+                                    a64_val[rd] = ai.ops[0].reg_class == A64R_W ? (u32)~imm : ~imm;
+                                    a64_valid[rd] = 1;
+                                } else if (a64_valid[rd]) {
+                                    a64_val[rd] = (a64_val[rd] & ~(0xFFFFull << sh)) | ((imm & 0xFFFFull) << sh);
+                                    if (ai.ops[0].reg_class == A64R_W) a64_val[rd] &= 0xFFFFFFFFull;
+                                    if (nv < 4) vals[nv++] = a64_val[rd];
+                                }
+                            }
+                        } else if (in.mnemonic == A64_LDR && in.target != RVA_NONE && in.target + 4 <= img->mem_size) {
+                            Arm64Insn ai;
+                            if (arm64_decode_full(img->mem + in.rva, 4, img->base + in.rva, &ai) &&
+                                ((ai.nops >= 2 && ai.ops[1].kind == A64O_MEM && ai.ops[1].addr_mode == A64M_LITERAL) ||
+                                 (ai.nops >= 2 && ai.ops[1].kind == A64O_ADDR))) {
+                                if (ai.mem_size == 8 && in.target + 8 <= img->mem_size) {
+                                    u64 v64 = 0;
+                                    memcpy(&v64, img->mem + in.target, 8);
+                                    if (nv < 4) vals[nv++] = v64;
+                                } else {
+                                    u32 v32 = 0;
+                                    memcpy(&v32, img->mem + in.target, 4);
+                                    if (nv < 4) vals[nv++] = v32;
+                                }
+                            }
+                        }
+                    } else if ((isa == ISA_ARM32 || isa == ISA_THUMB) && avail >= 2) {
+                        if (in.mnemonic == A32_MOVW || in.mnemonic == A32_MOVT) {
+                            Arm32Insn ai;
+                            if (arm32_decode_full(img->mem + in.rva, avail, img->base + in.rva, isa == ISA_THUMB, &ai) &&
+                                ai.nops >= 2 && ai.ops[0].kind == A32O_REG && ai.ops[0].reg < 15 && ai.ops[1].kind == A32O_IMM) {
+                                const u8 rd = ai.ops[0].reg;
+                                if (in.mnemonic == A32_MOVW) {
+                                    a32_val[rd] = (u32)ai.ops[1].imm & 0xFFFFu;
+                                    a32_valid[rd] = 1;
+                                } else if (a32_valid[rd]) {
+                                    a32_val[rd] = (a32_val[rd] & 0xFFFFu) | (((u32)ai.ops[1].imm & 0xFFFFu) << 16);
+                                    if (nv < 4) vals[nv++] = a32_val[rd];
+                                }
+                            }
+                        } else if (in.mnemonic == A32_LDR && in.target != RVA_NONE && in.target + 4 <= img->mem_size) {
+                            Arm32Insn ai;
+                            if (arm32_decode_full(img->mem + in.rva, avail, img->base + in.rva, isa == ISA_THUMB, &ai) &&
+                                ai.nops >= 2 &&
+                                ((ai.ops[1].kind == A32O_MEM && (ai.ops[1].addr_mode == A32M_LITERAL ||
+                                                                 (ai.ops[1].reg == 15 && ai.ops[1].idx_reg == 0xFF))) ||
+                                 ai.ops[1].kind == A32O_ADDR)) {
+                                u32 v32 = 0;
+                                memcpy(&v32, img->mem + in.target, 4);
+                                if (nv < 4) vals[nv++] = v32;
+                            }
+                        }
+                    }
+                }
                 for (u32 v = 0, n0 = nv; v < n0; ++v)          // `sub x, K` is often emitted as `add x, -K`
                     vals[nv++] = vals[v] <= 0xFFFFFFFFull ? (0u - (u32)vals[v]) : 0 - vals[v];
                 for (u32 v = 0; v < nv; ++v) {

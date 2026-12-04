@@ -252,6 +252,211 @@ bool native_array_get(NativeReader* r, u32 base, u32 count, u32 entry_size, u32 
     return true;
 }
 
+// NativeFormat variable-length signed integer (1-5 bytes, low bits = length). Returns bytes read, 0 on error.
+u32 nf_read_signed(const u8* p, const u8* end, i32* out) {
+    if (p >= end) return 0;
+    const u8 b = p[0];
+    if (!(b & 1)) { *out = (i32)(i8)b >> 1; return 1; }
+    if (!(b & 2)) {
+        if (end - p < 2) return 0;
+        const i16 v = (i16)((u16)b | (u16)p[1] << 8);
+        *out = (i32)v >> 2;
+        return 2;
+    }
+    if (!(b & 4)) {
+        if (end - p < 3) return 0;
+        const u32 u = (u32)b | (u32)p[1] << 8 | (u32)p[2] << 16;
+        *out = (i32)(u << 8) >> 11;
+        return 3;
+    }
+    if (!(b & 8)) {
+        if (end - p < 4) return 0;
+        const u32 u = (u32)b | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24;
+        *out = (i32)u >> 4;
+        return 4;
+    }
+    if (!(b & 16)) {
+        if (end - p < 5) return 0;
+        *out = (i32)rd32(p + 1);
+        return 5;
+    }
+    return 0;
+}
+
+u32 r2r_tidy(char* s) {
+    char* w = s;
+    for (const char* r = s; *r;) {
+        if (!strncmp(r, "class ", 6)) { r += 6; continue; }
+        if (!strncmp(r, "valuetype ", 10)) { r += 10; continue; }
+        if (*r == '[') {
+            const char* e = strchr(r, ']');
+            const char ch = r[1];
+            const bool is_scope = e && e > r + 1 && ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_');
+            if (is_scope) { r = e + 1; continue; }
+        }
+        *w++ = *r++;
+    }
+    *w = 0;
+    return (u32)(w - s);
+}
+
+bool typedef_is_valuetype(const CliMeta* md, u32 type_rid) {
+    if (!type_rid || type_rid > cli_rows(md, CLT_TYPEDEF)) return false;
+    const u32 ext = cli_coded_token(CLC_TYPEDEFORREF, cli_cell(md, CLT_TYPEDEF, type_rid, 3));
+    const u8 tt = cli_tok_table(ext);
+    if ((tt != CLT_TYPEREF && tt != CLT_TYPEDEF) || !cli_tok_valid(md, ext)) return false;
+    const u32 er = cli_tok_rid(ext);
+    return !strcmp(cli_string(md, cli_cell(md, tt, er, 2)), "System") &&
+           !strcmp(cli_string(md, cli_cell(md, tt, er, 1)), "ValueType");
+}
+
+// InstanceMethodEntryPoints (section 109): NativeHashtable mapping instantiated generic method signatures to
+// MethodEntryPoints (RUNTIME_FUNCTION indices).
+void load_r2r_instances(VmLoadCtx* c, CliModule* m, Rva inst_rva, u32 inst_size, Rva rf, u32 nfunc, Vec<CliR2rMethod>* out) {
+    const Image* img = c->img;
+    const u8* p = at(img, inst_rva, inst_size);
+    if (!p || inst_size < 3) return;
+    const u8* const pend = p + inst_size;
+    const u32 hdr = p[0];
+    const u32 shift = hdr >> 2, esize = hdr & 3;
+    if (shift > 24 || esize > 2) return;
+    const u32 buckets = 1u << shift, isz = 1u << esize;
+    const u8* const base = p + 1;
+    const u64 limit = (u64)(pend - base);
+    if ((u64)(buckets + 1) * isz > limit) return;
+    auto bucket = [&](u32 i) -> u32 {
+        u32 v = 0;
+        memcpy(&v, base + (u64)i * isz, isz);
+        return v;
+    };
+    const CliMeta* md = &m->meta;
+    const u32 nmethods = cli_rows(md, CLT_METHODDEF);
+    NativeReader r = { img, false };
+    u64 prev_e = 0;
+    constexpr u32 MAX_INST = 1u << 18;
+    for (u32 b = 0; b < buckets && out->count < MAX_INST; ++b) {
+        u64 q = bucket(b);
+        const u64 e = bucket(b + 1);
+        if (q < prev_e || e < q || e > limit) break;
+        prev_e = e;
+        while (q < e && out->count < MAX_INST) {
+            ++q;                                            // low byte of hash
+            if (q >= e) break;
+            const u8* const atp = base + q;
+            i32 delta = 0;
+            const u32 n = nf_read_signed(atp, base + e, &delta);
+            if (!n) break;
+            q += n;
+            const i64 entry_off = (atp - p) + (i64)delta;
+            if (entry_off <= 0 || entry_off >= (i64)inst_size) continue;
+            const u8* ep = p + entry_off;
+            u32 flags = 0, v = 0;
+            if (!cli_uncompress(&ep, pend, &flags)) continue;
+            if (flags & 0x80) {                             // SIG_UPDATE_CONTEXT: external module
+                u32 mod_idx = 0;
+                if (!cli_uncompress(&ep, pend, &mod_idx) || mod_idx) continue;
+            }
+            char owner[400];
+            CliOut ow = cli_out(owner, sizeof(owner));
+            bool owner_vt = false;
+            if (flags & 0x40) {                             // SIG_OWNER_TYPE
+                if (ep < pend && *ep == 0x3F) {
+                    ++ep;
+                    u32 mod_idx = 0;
+                    if (!cli_uncompress(&ep, pend, &mod_idx) || mod_idx) continue;
+                }
+                if (ep < pend && (*ep == 0x11 || (*ep == 0x15 && ep + 1 < pend && ep[1] == 0x11))) owner_vt = true;
+                if (!cli_sig_type(&ow, md, &ep, pend, nullptr)) continue;
+            }
+            if (!cli_uncompress(&ep, pend, &v)) continue;
+            if (flags & 0x08) continue;                     // SIG_SLOT_OR_INDEX
+            u32 rid = 0;
+            if (flags & 0x10) {                             // SIG_MEMBERREF
+                if (v && v <= cli_rows(md, CLT_MEMBERREF)) {
+                    const u32 loc = m->memberref_local[v - 1];
+                    if (cli_tok_table(loc) == CLT_METHODDEF && cli_tok_valid(md, loc)) rid = cli_tok_rid(loc);
+                }
+            } else if (v && v <= nmethods) {
+                rid = v;
+            }
+            if (!rid) continue;
+            char margs[400];
+            CliOut ma = cli_out(margs, sizeof(margs));
+            if (flags & 0x04) {                             // SIG_METHOD_INST
+                u32 ng = 0;
+                if (!cli_uncompress(&ep, pend, &ng) || ng > 32) continue;
+                cli_put(&ma, "<");
+                bool ok = true;
+                for (u32 i = 0; i < ng && ok; ++i) {
+                    if (i) cli_put(&ma, ", ");
+                    if (ep < pend && *ep == 0x3F) {
+                        ++ep;
+                        u32 mod_idx = 0;
+                        if (!cli_uncompress(&ep, pend, &mod_idx) || mod_idx) { ok = false; break; }
+                    }
+                    ok = cli_sig_type(&ma, md, &ep, pend, nullptr);
+                }
+                if (!ok) continue;
+                cli_put(&ma, ">");
+            }
+            if (flags & 0x20) {                             // SIG_CONSTRAINED
+                char cb[256];
+                CliOut co = cli_out(cb, sizeof(cb));
+                if (!cli_sig_type(&co, md, &ep, pend, nullptr)) continue;
+            }
+            if (ep >= pend) continue;
+            const Rva ep_rva = inst_rva + (u32)(ep - p);
+            r.bad = false;
+            u32 id = 0;
+            r.decode(ep_rva, &id);
+            if (r.bad) continue;
+            id = (id & 1) ? id >> 2 : id >> 1;
+            if (id >= nfunc) continue;
+            const u8* f = at(img, rf + id * 12, 12);
+            if (!f) continue;
+            const Rva begin = rd32(f), end = rd32(f + 4);
+            bool dup = false;
+            for (u32 k = 0; k < out->count && !dup; ++k) dup = out->data[k].begin == begin;
+            if (dup) continue;
+            char full[1024];
+            CliOut fo = cli_out(full, sizeof(full));
+            if (ow.n) {
+                cli_put(&fo, owner);
+                cli_put(&fo, "::");
+                cli_put(&fo, cli_string(md, cli_cell(md, CLT_METHODDEF, rid, 3)));
+            } else {
+                method_name(&fo, m, rid);
+            }
+            if (ma.n) cli_put(&fo, margs);
+            const u32 flen = r2r_tidy(full);
+            const char* nm = arena_strdup(c->arena, full, flen);
+            const bool shared = (ow.n && strstr(owner, "__Canon")) || (ma.n && strstr(margs, "__Canon"));
+            bool needs_ctx = false;
+            if (shared) {
+                const u8* sp = nullptr;
+                u32 sn = 0;
+                CliMethodSig ms = {};
+                if (cli_blob(md, cli_cell(md, CLT_METHODDEF, rid, 4), &sp, &sn) && cli_method_sig(sp, sn, &ms)) {
+                    const bool hasthis = (ms.conv & CLI_CC_HASTHIS) != 0;
+                    const bool is_gen_meth = (ms.conv & CLI_CC_GENERIC) != 0;
+                    const bool is_vt = owner_vt || typedef_is_valuetype(md, m->method_type[rid - 1]);
+                    needs_ctx = !hasthis || is_gen_meth || is_vt;
+                }
+            }
+            CliR2rMethod x = {};
+            x.method_rid = rid;
+            x.begin = begin;
+            x.end = end;
+            x.funcs = 1;
+            x.rf_index = id;
+            x.name = nm;
+            x.shared_generic = shared;
+            x.needs_generic_ctx = needs_ctx;
+            vec_push(out, x);
+        }
+    }
+}
+
 void load_r2r(VmLoadCtx* c, CliModule* m) {
     const Image* img = c->img;
     const u8* h = at(img, m->hdr.native_rva, 16);
@@ -261,8 +466,8 @@ void load_r2r(VmLoadCtx* c, CliModule* m) {
     m->r2r_minor = rd16(h + 6);
     m->r2r_flags = rd32(h + 8);
     const u32 nsec = rd32(h + 12);
-    Rva rf = 0, ep = 0;
-    u32 rf_size = 0;
+    Rva rf = 0, ep = 0, inst_ep = 0;
+    u32 rf_size = 0, inst_ep_size = 0;
     for (u32 i = 0; i < nsec && i < 256; ++i) {
         const u8* s = at(img, m->hdr.native_rva + 16 + i * 12, 12);
         if (!s) break;
@@ -270,40 +475,62 @@ void load_r2r(VmLoadCtx* c, CliModule* m) {
         if (type == 102) { rf = rva; rf_size = size; }
         else if (type == 103) ep = rva;
         else if (type == 101 && at(img, rva, size)) { m->r2r_imports = rva; m->r2r_imports_size = size; }
-        else if (type == 100 && at(img, rva, size) && size && size < 256) {
+        else if (type == 106 && at(img, rva, size)) { m->r2r_thunks = rva; m->r2r_thunks_size = size; }
+        else if (type == 109 && at(img, rva, size)) { inst_ep = rva; inst_ep_size = size; }
+        else if (type == 112 && size >= 16 && size < 64 * MiB) {
+            const u8* mp = at(img, rva, size);
+            if (mp && !memcmp(mp, "BSJB", 4)) {
+                u8* copy = (u8*)arena_push(c->arena, size, 16);
+                char err[128];
+                if (copy) {
+                    memcpy(copy, mp, size);
+                    if (cli_meta_parse(copy, size, &m->r2r_manifest, err, sizeof(err))) m->has_r2r_manifest = true;
+                }
+            }
+        } else if (type == 100 && at(img, rva, size) && size && size < 256) {
             m->r2r_compiler = arena_strdup(c->arena, (const char*)img->mem + rva, strnlen((const char*)img->mem + rva, size));
         }
     }
-    if (!rf || !ep || img->arch != ARCH_X64) {
-        if (rf && ep) vm_warn(c, ".NET ReadyToRun: only x64 entry points are named");
+    if (!rf || (!ep && !inst_ep) || img->arch != ARCH_X64) {
+        if (rf && (ep || inst_ep)) vm_warn(c, ".NET ReadyToRun: only x64 entry points are named");
         return;
     }
     const u32 nfunc = rf_size / 12;
     const u32 methods = cli_rows(&m->meta, CLT_METHODDEF);
-    NativeReader r = { img, false };
-    u32 hv;
-    const u32 base = r.decode(ep, &hv);
-    const u32 count = hv >> 2, esize = hv & 3;
-    m->r2r_methods = arena_push_array<CliR2rMethod>(c->arena, methods ? methods : 1);
-    if (!m->r2r_methods || r.bad) return;
-    for (u32 i = 0; i < methods && i < count; ++i) {
-        u32 off;
-        r.bad = false;
-        if (!native_array_get(&r, base, count, esize, i, &off)) continue;
-        u32 id;
-        off = r.decode(off, &id);
-        if (r.bad) continue;
-        id = (id & 1) ? id >> 2 : id >> 1;          // bit 0: fixups follow (bit 1: delta-encoded offset)
-        if (id >= nfunc) continue;
-        const u8* f = at(img, rf + id * 12, 12);
-        if (!f) continue;
-        CliR2rMethod& x = m->r2r_methods[m->r2r_count++];
-        x.method_rid = i + 1;
-        x.begin = rd32(f);
-        x.end = rd32(f + 4);
-        x.funcs = 1;
-        x.rf_index = id;
+    Vec<CliR2rMethod> all = {};
+    if (ep) {
+        NativeReader r = { img, false };
+        u32 hv = 0;
+        const u32 base = r.decode(ep, &hv);
+        const u32 count = hv >> 2, esize = hv & 3;
+        if (!r.bad) {
+            for (u32 i = 0; i < methods && i < count; ++i) {
+                u32 off = 0;
+                r.bad = false;
+                if (!native_array_get(&r, base, count, esize, i, &off)) continue;
+                u32 id = 0;
+                off = r.decode(off, &id);
+                if (r.bad) continue;
+                id = (id & 1) ? id >> 2 : id >> 1;          // bit 0: fixups follow (bit 1: delta-encoded offset)
+                if (id >= nfunc) continue;
+                const u8* f = at(img, rf + id * 12, 12);
+                if (!f) continue;
+                CliR2rMethod x = {};
+                x.method_rid = i + 1;
+                x.begin = rd32(f);
+                x.end = rd32(f + 4);
+                x.funcs = 1;
+                x.rf_index = id;
+                vec_push(&all, x);
+            }
+        }
     }
+    if (inst_ep && inst_ep_size) load_r2r_instances(c, m, inst_ep, inst_ep_size, rf, nfunc, &all);
+    m->r2r_methods = arena_push_array<CliR2rMethod>(c->arena, all.count ? all.count : 1);
+    if (!m->r2r_methods) { vec_free(&all); return; }
+    if (all.count) memcpy(m->r2r_methods, all.data, (size_t)all.count * sizeof(CliR2rMethod));
+    m->r2r_count = all.count;
+    vec_free(&all);
     // Funclets / cold parts: the RUNTIME_FUNCTIONs after a method's first one, below the next method's start.
     Rva* begins = arena_push_array<Rva>(c->arena, m->r2r_count ? m->r2r_count : 1);
     if (!begins) return;
@@ -342,8 +569,10 @@ void load_given_pdb(VmLoadCtx* c, CliModule* m) {
             memcpy(copy, f.data, f.size);
             if (cli_meta_parse(copy, (u32)f.size, &m->pdb, err, sizeof(err)) && m->pdb.has_pdb_stream) {
                 m->has_pdb = true;
+                m->pdb_external = true;
                 m->pdb_data = copy;
                 m->pdb_size = (u32)f.size;
+                cli_pdb_intern_docs(m);
             } else {
                 vm_warn(c, ".NET: --pdb is not a portable PDB");
             }
@@ -386,6 +615,7 @@ void load_debug(VmLoadCtx* c, CliModule* m) {
                 m->has_pdb = true;
                 m->pdb_data = copy;
                 m->pdb_size = want;
+                cli_pdb_intern_docs(m);
             } else if (copy) {
                 vm_warn(c, ".NET: embedded PDB: %s", err);
             }
@@ -492,6 +722,7 @@ bool clr_load(VmLoadCtx* c) {
     if (m->meta.warnings[0]) vm_warn(c, ".NET metadata: %s", m->meta.warnings);
     m->img = img;
     m->mod = mod;
+    m->arena = arena;
     m->md_rva = m->hdr.md_rva;
     m->us_rva = m->meta.us.p ? m->md_rva + (u32)(m->meta.us.p - copy) : RVA_NONE;
     mod->user = m;
@@ -765,12 +996,14 @@ bool clr_load(VmLoadCtx* c) {
         if (m->bodies[i].hdr != RVA_NONE) m->method_addr[i] = m->bodies[i].code;
         slots += m->method_addr[i] == RVA_NONE && m->method_ref[i] == VM_NONE;
     }
-    // Symbols: slot names, native (C++/CLI) bodies and ReadyToRun bodies.
+    // Symbols: slot names, native (C++/CLI) bodies, ReadyToRun bodies, import cells and delay-load thunks.
     u32 r2r_funcs = 0;
     for (u32 k = 0; k < m->r2r_count; ++k) r2r_funcs += m->r2r_methods[k].funcs;
     CliR2rCell* cells = nullptr;
     const u32 ncells = cli_r2r_cells(m, arena, &cells);       // calls through import cells read as named calls
-    const u64 nsyms64 = (u64)slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA) + ncells;
+    CliR2rThunk* thunks = nullptr;
+    const u32 nthunks = cli_r2r_thunks(m, cells, ncells, arena, &thunks);
+    const u64 nsyms64 = (u64)slots + r2r_funcs + m->native_methods + cli_rows(md, CLT_FIELDRVA) + ncells + nthunks;
     const u64 nstarts64 = (u64)img->func_start_count + r2r_funcs + m->native_methods;
     if ((u64)img->sym_count + nsyms64 > (1u << 26) || nstarts64 > (1u << 26)) return false;
     const u32 nsyms = (u32)nsyms64;
@@ -799,7 +1032,7 @@ bool clr_load(VmLoadCtx* c) {
     for (u32 k = 0; k < m->r2r_count; ++k) {
         const CliR2rMethod& x = m->r2r_methods[k];
         if (x.begin >= img->mem_size) continue;
-        const char* n = name_of(cli_tok(CLT_METHODDEF, x.method_rid), true);
+        const char* n = x.name && x.name[0] ? x.name : name_of(cli_tok(CLT_METHODDEF, x.method_rid), true);
         syms[ns++] = ImgSym{ x.begin, x.end > x.begin ? x.end - x.begin : 0, n, ISYM_FUNC, 1, n };
         starts[nst++] = x.begin;
         for (u32 f = 1; f < x.funcs; ++f) {             // funclets / cold parts after the main body
@@ -842,6 +1075,8 @@ bool clr_load(VmLoadCtx* c) {
     }
     for (u32 i = 0; i < ncells; ++i)
         syms[ns++] = ImgSym{ cells[i].rva, 8, cells[i].name, cells[i].call ? (u8)ISYM_IMPORT : (u8)ISYM_DATA, 1, cells[i].name };
+    for (u32 i = 0; i < nthunks; ++i)
+        syms[ns++] = ImgSym{ thunks[i].rva, thunks[i].size, thunks[i].name, ISYM_FUNC, 1, thunks[i].name };
     for (u32 i = 0; i < nfields; ++i)                // RVA-initialized statics: data symbols at their bytes
         if (m->field_addr[i] != RVA_NONE && m->field_addr[i] < (m->meta_seg ? m->meta_seg : img->mem_size) && ns < img->sym_count + nsyms) {
             const char* n = name_of(cli_tok(CLT_FIELD, i + 1), true);
@@ -884,6 +1119,11 @@ VM_IMAGE_HOOK_REGISTER(s_clr_hook);
 const CliModule* cli_module_of(const Image* img) {
     const VmModule* m = img ? img->vm : nullptr;
     return m && m->display == display ? (const CliModule*)m->user : nullptr;
+}
+
+CliModule* cli_module_mut(Image* img) {
+    VmModule* m = img ? img->vm : nullptr;
+    return m && m->display == display ? (CliModule*)m->user : nullptr;
 }
 
 const char* cli_param_name(const CliMeta* m, u32 rid, u32 seq) {

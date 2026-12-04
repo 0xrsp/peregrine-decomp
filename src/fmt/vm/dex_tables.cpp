@@ -438,6 +438,23 @@ bool dex_manifest(const MfSource* src, MfDoc* d) {
                  f.h.string_ids_size, f.h.checksum);
     }
     if (hidden) mf_kvf(d, sec, "hidden-api flags", "%u methods", hidden);
+    // Count Kotlin classes (Lkotlin/Metadata;) across logical dex files.
+    u32 kotlin = 0;
+    struct KtScan { const u8* mem; const DexFile* f; bool found; };
+    for (u32 fi = 0; fi < dm->file_count; ++fi) {
+        const DexFile& f = dm->files[fi];
+        for (u32 ci = 0; ci < f.class_count; ++ci) {
+            KtScan ks = { src->img->mem, &f, false };
+            dex_class_annotations(src->img->mem, &f, ci, [](void* u, const DexAnnotation* a) {
+                KtScan* ks = (KtScan*)u;
+                if (ks->found || a->target_kind != 0) return;
+                char t[64];
+                if (dex_type_text(ks->mem, ks->f, a->type_idx, t, sizeof(t)) && !strcmp(t, "Lkotlin/Metadata;")) ks->found = true;
+            }, &ks, true);
+            if (ks.found) ++kotlin;
+        }
+    }
+    if (kotlin) mf_kvf(d, sec, "Kotlin classes", "%u", kotlin);
     return true;
 }
 const MfManifestProvider s_dex_mf = { "dex", 100, dex_manifest };

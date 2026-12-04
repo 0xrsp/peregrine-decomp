@@ -236,6 +236,53 @@ static void slide_chain(DyldCache* c, const CacheMap& m, u64 page, u32 page_size
     }
 }
 
+// Slide info v3 (arm64e): auth_value_add + 32-bit offset (auth) or 43-bit target + high8 (plain), 11-bit delta*8.
+static void slide_chain_v3(DyldCache* c, const CacheMap& m, u64 page, u32 page_size, u16 start, u64 auth_value_add,
+                           u64 va, u64 len, u8* dst, u64* steps) {
+    const CacheFile& f = c->files[m.file];
+    u64 off = start;
+    for (u32 guard = 0; guard <= page_size / 8 && off + 8 <= page_size && *steps < MAX_SLIDE_STEPS; ++guard, ++*steps) {
+        const u64 in_map = page * page_size + off;
+        if (in_map + 8 > m.size || m.off + in_map + 8 > f.size) return;
+        const u64 raw = rd64(f.d + m.off + in_map);
+        const bool auth = (raw >> 63) != 0;
+        const u64 delta = ((raw >> 51) & 0x7FFu) * 8;
+        const u64 value = auth ? (auth_value_add + (raw & 0xFFFFFFFFull))
+                               : ((((raw >> 43) & 0xFFull) << 56) | (raw & 0x7FFFFFFFFFFull));
+        const u64 loc = m.addr + in_map;
+        if (loc >= va && loc - va + 8 <= len) {
+            memcpy(dst + (loc - va), &value, 8);
+            if (value) vec_push(&c->sites, loc);
+        }
+        if (!delta) return;
+        off += delta;
+    }
+}
+
+// Slide info v5 (macOS 14+ / iOS 17+ arm64e): value_add + 34-bit runtimeOffset (+ high8 when !auth), 11-bit next*8.
+static void slide_chain_v5(DyldCache* c, const CacheMap& m, u64 page, u32 page_size, u16 start, u64 value_add,
+                           u64 va, u64 len, u8* dst, u64* steps) {
+    const CacheFile& f = c->files[m.file];
+    u64 off = start;
+    for (u32 guard = 0; guard <= page_size / 8 && off + 8 <= page_size && *steps < MAX_SLIDE_STEPS; ++guard, ++*steps) {
+        const u64 in_map = page * page_size + off;
+        if (in_map + 8 > m.size || m.off + in_map + 8 > f.size) return;
+        const u64 raw = rd64(f.d + m.off + in_map);
+        const bool auth = (raw >> 63) != 0;
+        const u64 delta = ((raw >> 52) & 0x7FFu) * 8;
+        const u64 runtime_off = raw & 0x3FFFFFFFFull;
+        const u64 high8 = auth ? 0 : ((raw >> 34) & 0xFFull);
+        const u64 value = (high8 << 56) | (value_add + runtime_off);
+        const u64 loc = m.addr + in_map;
+        if (loc >= va && loc - va + 8 <= len) {
+            memcpy(dst + (loc - va), &value, 8);
+            if (value) vec_push(&c->sites, loc);
+        }
+        if (!delta) return;
+        off += delta;
+    }
+}
+
 static void apply_slide(DyldCache* c, u64 va, u64 len, u8* dst) {
     if (!len || len > ~0ull - va) return;
     u32 chains = 0;
@@ -272,7 +319,23 @@ static void apply_slide(DyldCache* c, u64 va, u64 len, u8* dst) {
             }
             continue;
         }
-        if (ss < 40 || ver != 2) continue;                      // v3+ (arm64e): not for x86
+        if (ver == 3 || ver == 5) {                             // v3 / v5 (arm64e)
+            if (ss < 24 || !c->is64) continue;
+            const u32 page_size = rd32(si + 4), starts_n = rd32(si + 8);
+            const u64 value_add = rd64(si + 16);
+            if (page_size < 0x1000 || page_size > 0x10000 || (page_size & (page_size - 1)) ||
+                24 + (u64)starts_n * 2 > ss)
+                continue;
+            for (u64 page = lo / page_size; page * page_size < hi && page < starts_n && chains < MAX_SLIDE_CHAINS && steps < MAX_SLIDE_STEPS; ++page) {
+                const u16 st = rd16(si + 24 + page * 2);
+                if (st == 0xFFFF) continue;                     // DYLD_CACHE_SLIDE_V3/V5_PAGE_ATTR_NO_REBASE
+                ++chains;
+                if (ver == 3) slide_chain_v3(c, m, page, page_size, st, value_add, va, len, dst, &steps);
+                else slide_chain_v5(c, m, page, page_size, st, value_add, va, len, dst, &steps);
+            }
+            continue;
+        }
+        if (ss < 40 || ver != 2) continue;
         const u32 page_size = rd32(si + 4), starts_off = rd32(si + 8), starts_n = rd32(si + 12);
         const u32 extras_off = rd32(si + 16), extras_n = rd32(si + 20);
         const u64 delta_mask = rd64(si + 24), value_add = rd64(si + 32);
@@ -376,13 +439,17 @@ DyldCache* macho_cache_extract(const u8* data, u64 size, const LoadOptions* opts
                                u64* thin_size, u64* hdr_off, const char** path, char* err, u32 err_cap) {
     const char* arch = (const char*)data + 7;
     while (arch < (const char*)data + 16 && *arch == ' ') ++arch;
-    if (strncmp(arch, "x86_64", 6) && strncmp(arch, "i386", 4)) {
-        snprintf(err, err_cap, "dyld shared cache for %.9s is not supported (x86 / x86-64 only)", arch);
+    const bool is_x64 = !strncmp(arch, "x86_64", 6);
+    const bool is_x86 = !strncmp(arch, "i386", 4);
+    const bool is_arm64 = !strncmp(arch, "arm64", 5) && strncmp(arch, "arm64_32", 8) != 0;
+    const bool is_arm32 = !is_arm64 && !strncmp(arch, "arm", 3) && strncmp(arch, "arm64_32", 8) != 0;
+    if (!is_x64 && !is_x86 && !is_arm64 && !is_arm32) {
+        snprintf(err, err_cap, "dyld shared cache for %.9s is not supported", arch);
         return nullptr;
     }
     DyldCache* c = (DyldCache*)calloc(1, sizeof(DyldCache));
     if (!c) { snprintf(err, err_cap, "out of memory"); return nullptr; }
-    c->is64 = !strncmp(arch, "x86_64", 6);
+    c->is64 = is_x64 || is_arm64;
     if (!open_cache(c, data, size, opts)) {
         snprintf(err, err_cap, "dyld shared cache without mappings");
         macho_cache_free(c);
@@ -724,8 +791,23 @@ void macho_cache_resolve(MachoLoader* L, DyldCache* c) {
         if (s->rva == RVA_NONE || (s->flags & S_TYPE_MASK) != S_SYMBOL_STUBS || s->reserved2 < 6) continue;
         for (u64 k = 0; k + s->reserved2 <= s->size; k += s->reserved2) {
             const Rva at = s->rva + (Rva)k;
-            if (in_sorted(stubs_named, nn, at) || !in_mem(img, at, 6) || img->mem[at] != 0xFF || img->mem[at + 1] != 0x25) continue;
-            const Rva slot = at + 6 + (Rva)(i32)rd32(img->mem + at + 2);
+            if (in_sorted(stubs_named, nn, at)) continue;
+            Rva slot = RVA_NONE;
+            if (img->arch == ARCH_ARM64) {
+                if (s->reserved2 < 12 || !in_mem(img, at, 12)) continue;
+                const u32 w0 = rd32(img->mem + at), w1 = rd32(img->mem + at + 4), w2 = rd32(img->mem + at + 8);
+                if ((w0 & 0x9F00001Fu) != 0x90000010u || (w1 & 0xFFC003FFu) != 0xF9400210u ||
+                    (w2 != 0xD61F0200u && w2 != 0xD61F0A1Fu && w2 != 0xD61F0E1Fu))
+                    continue;
+                const u32 imm21 = ((w0 >> 29) & 3u) | (((w0 >> 5) & 0x7FFFFu) << 2);
+                const i64 sext = (i64)((i32)(imm21 << 11) >> 11);
+                const u64 page = ((img->base + at) & ~0xFFFull) + (u64)(sext << 12);
+                slot = va_rva(L, page + (((u64)(w1 >> 10) & 0xFFFu) << 3));
+            } else {
+                if (!in_mem(img, at, 6) || img->mem[at] != 0xFF || img->mem[at + 1] != 0x25) continue;
+                slot = at + 6 + (Rva)(i32)rd32(img->mem + at + 2);
+            }
+            if (slot == RVA_NONE) continue;
             for (u32 i = 0; i < ni; ++i)
                 if (L->imports.data[i].iat == slot && L->imports.data[i].name) {
                     add_sym(L, at, L->imports.data[i].name, ISYM_FUNC, 0, false);

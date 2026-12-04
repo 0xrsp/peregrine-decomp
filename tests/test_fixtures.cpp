@@ -144,6 +144,10 @@ static void check_dll(Fx* fx) {
     CHECKF(word, "%s: word-start match 'mul' missing", fx->name);
     CHECK(names_match(&idx, "", top, 8) == 0);
     char sub[32];
+    const Rva main_fn = map_find(&fx->map, "DllMain");
+    const u32 main_fi = an_func_at(&fx->a, main_fn);
+    CHECKF(main_fi != NONE && fx->a.funcs[main_fi].name && !strcmp(fx->a.funcs[main_fi].name, "DllMain"),
+           "%s: DllMain should be auto-named", fx->name);
     Rva sub_fn = RVA_NONE;
     for (u32 i = 0; i < fx->a.func_count; ++i)
         if (!fx->a.funcs[i].name && !program_symbol_at(&fx->p, fx->a.funcs[i].start)) {

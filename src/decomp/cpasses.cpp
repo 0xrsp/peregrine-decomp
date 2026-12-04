@@ -25,14 +25,15 @@
 //              if (c) { X; jump; } Y; jump2;  ->  if (!c) { Y; jump2; } X; jump;  for the shorter Y
 //   else-if  - else { if ... } printed as `else if`
 #include "decomp/ctree.h"
+#include "decomp/runtime_idioms.h"
 #include <string.h>
 
 namespace {
 constexpr u32 TERNARY_MAX_CHARS = 90;
-constexpr u32 PATH_END_MAX = 4;                 // statements before a path end a goto may be replaced by
-constexpr u32 PATH_END_CHARS = 160;             // ... and their total length
-constexpr u32 SINK_MAX = 3;                     // statements between an if and a label that sink into its arms
-constexpr u32 SINK_CHARS = 120;                 // ... and their total length
+constexpr u32 PATH_END_MAX = 5;                 // statements before a path end a goto may be replaced by
+constexpr u32 PATH_END_CHARS = 200;             // ... and their total length
+constexpr u32 SINK_MAX = 4;                     // statements between an if and a label that sink into its arms
+constexpr u32 SINK_CHARS = 180;                 // ... and their total length
 constexpr u32 CT_PASS_MAX_DEPTH = 256;          // defense-in-depth recursion cap for CTree walkers
 }  // namespace
 
@@ -78,6 +79,13 @@ struct Labels {
     Vec<u32> gotos;                 // goto nodes
     Vec<u32> rvas;                  // labels named in the comments of unresolved indirect jumps (their possible targets)
     u32 budget;                     // statements the goto passes may still copy (bounded code growth)
+    u32 ret_budget;                 // extra headroom for pure cleanup + return tail copies (doesn't starve sink_tails)
+    // Reusable scratch vectors (avoid per-call malloc/free in hot goto passes).
+    Vec<u32> sc_list;
+    Vec<u32> sc_labels;
+    Vec<u32> sc_gotos;
+    Vec<u32> sc_gs;
+    Vec<u32> sc_occ;
 };
 }  // namespace
 
@@ -364,9 +372,24 @@ static void make_jump(CTree* t, u32 g, u8 kind) {
     c.e[0] = NONE;
 }
 
+static bool endless(const CTree* t, u32 n);
+
+// The node immediately before a label ends control flow so nothing falls through into the label.
+static bool prev_ends_path(const CTree* t, u32 before) {
+    if (before == NONE) return false;
+    if (ends_path(t, before)) return true;
+    const CNode& c = N(t, before);
+    if (c.kind == CS_ELSE) {
+        const u32 i = ct_prev_live(t, before);
+        return i != NONE && N(t, i).kind == CS_IF && block_ends(t, i) && block_ends(t, before);
+    }
+    if (c.kind == CS_BLOCK) return block_ends(t, before);
+    return endless(t, before);
+}
+
 // The goto g to label `lab` replaced by the statements there when they end the path: up to `max` statements (each at
-// most `width` characters) before a short return / call that does not return. Copies beyond one statement come out
-// of the function's budget.
+// most `width` characters) before a short return / call that does not return. Pure cleanup + return tails use their
+// own headroom (`L->ret_budget`) so they do not starve `sink_tails`.
 static bool copy_path_end(CTree* t, Labels* L, u32 g, u32 lab, u32 max, u32 width) {
     u32 seq[PATH_END_MAX + 1], n = 0, chars = 0;
     for (u32 x = after_label(t, lab); x != NONE; x = ct_next_live(t, x)) {
@@ -383,12 +406,20 @@ static bool copy_path_end(CTree* t, Labels* L, u32 g, u32 lab, u32 max, u32 widt
         if (w > width || chars > PATH_END_CHARS) return false;
         seq[n++] = x;
     }
-    // (beyond the short forms: for at most three jumps to it, two when it is longer)
     if (!n || !copyable_end(t, seq[n - 1])) return false;
+    const bool is_ret = N(t, seq[n - 1]).kind == CS_RETURN;
+    if (!is_ret && n > 5) return false;
     const bool short_form = n == 1 || (n == 2 && chars <= 40);
-    if (!short_form && refs_of(L, N(t, g).target) > (n > 2 ? 2u : 3u)) return false;
-    if (n > 2 && L->budget < n) return false;
-    if (n > 2) L->budget -= n;
+    const u32 max_refs = (is_ret && n <= 2 && chars <= 80) ? 5u
+                       : (is_ret && n <= 3)                 ? 4u
+                       : (is_ret && n <= 5)                 ? 3u
+                       : (n > 2 ? 2u : 3u);
+    if (!short_form && refs_of(L, N(t, g).target) > max_refs) return false;
+    if (n > 2) {
+        u32& bgt = is_ret ? L->ret_budget : L->budget;
+        if (bgt < n) return false;
+        bgt -= n;
+    }
     for (u32 i = 0; i < n; ++i) ct_insert_before(t, g, copy_node(t, seq[i]));
     ct_unlink(t, g);
     return true;
@@ -402,7 +433,7 @@ static bool tail_copies(CTree* t, Labels* L) {
         if (!attached(t, g) || N(t, g).kind != CS_GOTO || N(t, g).target == NONE) continue;
         const u32 was = N(t, g).target, lab = label_of(t, L, was);
         if (lab == NONE || eh_owner(t, lab) != eh_owner(t, g)) continue;
-        if (copy_path_end(t, L, g, lab, PATH_END_MAX, 60)) {
+        if (copy_path_end(t, L, g, lab, PATH_END_MAX, 72)) {
             --L->refs.data[was];
             changed = true;
         }
@@ -424,18 +455,25 @@ static bool goto_one(CTree* t, Labels* L, u32 g) {
     // itself (as a break / continue / nothing): moved here when this goto is the only way into them, else copied when
     // they are one short statement
     if (lab != NONE) {
-        const u32 before = ct_prev_live(t, lab);
-        const bool only = refs_of(L, target) == 1 && before != NONE && ends_path(t, before);
-        u32 seq[6], n = 0, fall = NONE;
+        u32 before = ct_prev_live(t, lab);
+        while (before != NONE && (N(t, before).kind == CS_COMMENT || (N(t, before).kind == CS_LABEL && !targeted(t, L, before))))
+            before = ct_prev_live(t, before);
+        const bool only = refs_of(L, target) == 1 && prev_ends_path(t, before);
+        u32 seq[8], n = 0, fall = NONE;
         bool ends = false;
         u32 x = ct_next_live(t, lab);
         for (; x != NONE; x = ct_next_live(t, x)) {
             const u8 k = N(t, x).kind;
             if (k == CS_LABEL) {
+                if (!targeted(t, L, x)) continue;
                 if (n) fall = N(t, x).target;
                 break;
             }
-            if (n == ARRAY_COUNT(seq) || x == g || (k != CS_STMT && k != CS_RETURN && k != CS_GOTO)) break;
+            const bool same_brk = k == CS_BREAK && bw != NONE && jump_scope(t, x, true) == bw;
+            const bool same_cont = k == CS_CONTINUE && cw != NONE && jump_scope(t, x, false) == cw;
+            if (n == ARRAY_COUNT(seq) || x == g ||
+                (k != CS_STMT && k != CS_RETURN && k != CS_GOTO && !same_brk && !same_cont))
+                break;
             seq[n++] = x;
             if (ends_path(t, x)) { ends = true; break; }
         }
@@ -445,7 +483,7 @@ static bool goto_one(CTree* t, Labels* L, u32 g) {
         // the jump on becomes a break / continue / nothing, or (moved) the goto before the code falls into it then
         if (!ends && fl != NONE)
             ok = falls_to(t, g, fall) || (bw != NONE && falls_to(t, bw, fall)) || (cw != NONE && falls_to_loop_end(t, fl, cw)) ||
-                 (only && N(t, before).kind == CS_GOTO && N(t, before).target == fall);
+                 (only && before != NONE && N(t, before).kind == CS_GOTO && N(t, before).target == fall);
         const bool copy = !only && !ends && n == 1 && N(t, seq[0]).kind == CS_STMT && N(t, seq[0]).tail == NONE &&
                           ct_run_chars(t, N(t, seq[0]).e[0]) + ct_run_chars(t, N(t, seq[0]).e[2]) <= 40;
         if (ok && (only || copy)) {
@@ -488,7 +526,8 @@ static bool trailing_continues(CTree* t, u32 parent, u32 depth = 0) {
 
 static bool goto_jumps(CTree* t, Labels* L) {
     bool changed = false;
-    Vec<u32> list = {};
+    Vec<u32>& list = L->sc_list;
+    list.count = 0;
     for (u32 i = 0; i < L->gotos.count; ++i) vec_push(&list, L->gotos.data[i]);
     for (u32 i = 0; i < list.count; ++i) {
         const u32 g = list.data[i];
@@ -505,7 +544,6 @@ static bool goto_jumps(CTree* t, Labels* L) {
             }
         }
     }
-    vec_free(&list);
     return changed;
 }
 
@@ -519,19 +557,38 @@ static bool range_jumps(const CTree* t, u32 n, Vec<u32>* labels, Vec<u32>* gotos
     return true;
 }
 
+static bool collect_gotos(const CTree* t, u32 n, Vec<u32>* gotos, u32 depth = 0) {
+    if (depth > CT_PASS_MAX_DEPTH) return false;
+    const CNode& c = t->nodes.data[n];
+    if (c.kind == CS_GOTO && c.target != NONE) vec_push(gotos, c.target);
+    for (u32 x = ct_first_live(t, n); x != NONE; x = ct_next_live(t, x))
+        if (!collect_gotos(t, x, gotos, depth + 1)) return false;
+    return true;
+}
+
 // No goto from outside the siblings [lo, hi) (hi NONE: to the end) jumps to a label inside them: every goto to such a
-// label (L->refs, kept up to date) is inside.
-static bool no_jump_in(const CTree* t, const Labels* L, u32 lo, u32 hi) {
-    Vec<u32> labels = {}, gotos = {};
+// label (L->refs, kept up to date) is inside, or (when `chain_if != NONE`) in an earlier arm of the same if-chain
+// (where jumping across arms into the trailing else preserves control flow).
+static bool no_jump_in(const CTree* t, Labels* L, u32 lo, u32 hi, u32 chain_if = NONE, u32 extra_arm = NONE) {
+    Vec<u32>& labels = L->sc_labels;
+    Vec<u32>& gotos = L->sc_gotos;
+    labels.count = gotos.count = 0;
     bool ok = true;
     for (u32 x = lo; x != hi && x != NONE && ok; x = ct_next_live(t, x)) ok = range_jumps(t, x, &labels, &gotos);
+    if (ok && extra_arm != NONE) ok = collect_gotos(t, extra_arm, &gotos);
+    if (ok && chain_if != NONE) {
+        for (u32 p = N(t, chain_if).parent, steps = 0; ok && p != NONE && N(t, p).kind == CS_ELSE && steps < 32; ++steps) {
+            const u32 prev_if = ct_prev_live(t, p);
+            if (prev_if == NONE || N(t, prev_if).kind != CS_IF) break;
+            ok = collect_gotos(t, prev_if, &gotos);
+            p = N(t, prev_if).parent;
+        }
+    }
     for (u32 i = 0; i < labels.count && ok; ++i) {
         u32 inside = 0;
         for (u32 k = 0; k < gotos.count; ++k) inside += gotos.data[k] == labels.data[i];
         ok = inside == refs_of(L, labels.data[i]);
     }
-    vec_free(&labels);
-    vec_free(&gotos);
     return ok;
 }
 
@@ -582,7 +639,7 @@ static bool if_gotos(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
             const u32 an = ct_next_live(t, nx);
             u32 end = NONE;
             if (an == NONE || block_ends(t, other) || (j1 && ct_live_count(t, c) < 2 && N(t, c).e[1] == NONE) ||
-                !runs_to(t, an, nx, target, &end) || an == end || !no_jump_in(t, L, an, end))
+                !runs_to(t, an, nx, target, &end) || an == end || !no_jump_in(t, L, an, end, c, j1 ? c : nx))
                 continue;
             ct_unlink(t, jg);
             --L->refs.data[target];
@@ -599,7 +656,9 @@ static bool if_gotos(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
         if (g == NONE || N(t, g).kind != CS_GOTO || N(t, g).target == NONE) continue;
         const u32 target = N(t, g).target;
         u32 end = NONE;
-        if (nx == NONE || !runs_to(t, nx, c, target, &end) || nx == end || !no_jump_in(t, L, nx, end)) continue;
+        if (nx == NONE || !runs_to(t, nx, c, target, &end) || nx == end ||
+            !no_jump_in(t, L, nx, end, c, ct_live_count(t, c) > 1 ? c : NONE))
+            continue;
         u32 into = c;
         if (ct_live_count(t, c) == 1) {
             if (N(t, c).e[1] == NONE) continue;
@@ -662,11 +721,11 @@ static bool gotos_to(const CTree* t, u32 n, u32 target, Vec<u32>* out, u32 depth
 namespace {
 constexpr u32 NEW_ELSE = 0x80000000u;   // SinkPlan.recv: the else arm of this if, to be created
 struct SinkPlan {
-    u32 recv[4];                    // arms that get the statements (copies: bounded)
+    u32 recv[8];                    // arms that get the statements (copies: bounded)
     u32 nrecv;
-    u32 spine[16];                  // every arm on the way down (receiving or passed through)
+    u32 spine[32];                  // every arm on the way down (receiving or passed through)
     u32 nspine;
-    u32 loops[4];                   // for (;;) loops without a break ending an arm: their gotos become breaks
+    u32 loops[8];                   // for (;;) loops without a break ending an arm: their gotos become breaks
     u32 nloops;
     bool ok;
 };
@@ -706,7 +765,7 @@ static void sink_plan(const CTree* t, const Labels* L, u32 i, u32 target, SinkPl
             s->spine[s->nspine++] = arms[a];
             u32 last = last_active(t, L, arms[a]);
             if (last != NONE && N(t, last).kind == CS_ELSE) last = ct_prev_live(t, last);
-            if (last != NONE && N(t, last).kind == CS_IF && depth < 6 && pair_holds_goto(t, last, target)) {
+            if (last != NONE && N(t, last).kind == CS_IF && depth < 12 && pair_holds_goto(t, last, target)) {
                 sink_plan(t, L, last, target, s, depth + 1);
                 continue;
             }
@@ -726,7 +785,7 @@ static void sink_plan(const CTree* t, const Labels* L, u32 i, u32 target, SinkPl
 // After the sink, the goto g to the label is plain to take: it ends an arm on the way down (and falls into the label),
 // or it ends an arm of an if in an arm on the way (if_gotos puts the code after that if under it: that code then
 // falls into the label).
-static bool sink_resolves(const CTree* t, const Labels* L, const SinkPlan* s, u32 g) {
+static bool sink_resolves(const CTree* t, Labels* L, const SinkPlan* s, u32 g) {
     const u32 bw = jump_scope(t, g, true);
     if (bw != NONE && in_list(s->loops, s->nloops, bw)) return true;
     const u32 p = N(t, g).parent;
@@ -736,7 +795,7 @@ static bool sink_resolves(const CTree* t, const Labels* L, const SinkPlan* s, u3
     const u32 pair = N(t, p).kind == CS_ELSE ? ct_prev_live(t, p) : p;
     if (pair == NONE || !in_list(s->spine, s->nspine, N(t, pair).parent)) return false;
     const u32 r = next_active(t, L, pair);
-    return r == NONE || no_jump_in(t, L, r, NONE);
+    return r == NONE || no_jump_in(t, L, r, NONE, pair, p);
 }
 
 static u32 copy_deep(CTree* t, u32 n, u32 depth = 0) {
@@ -793,17 +852,18 @@ static bool sink_tails(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
         if (!k || chars > SINK_CHARS || weight > SINK_MAX) continue;
         u32 target = NONE;
         if (x != NONE && targeted(t, L, x)) target = N(t, x).target;
+        else if (x != NONE && N(t, x).kind == CS_GOTO && N(t, x).target != NONE) target = N(t, x).target;
         else if (x == NONE) target = fall_target(t, tseq[k - 1]);
         if (target == NONE || label_of(t, L, target) == NONE || !pair_holds_goto(t, a, target)) continue;
         SinkPlan s = {};
         s.ok = true;
         sink_plan(t, L, a, target, &s, 0);
         if (!s.ok || !s.nrecv || (s.nrecv - 1) * weight > L->budget) continue;
-        Vec<u32> gs = {};
+        Vec<u32>& gs = L->sc_gs;
+        gs.count = 0;
         bool ok = gotos_to(t, a, target, &gs);
         if (ok && ct_next_live(t, a) != NONE && N(t, ct_next_live(t, a)).kind == CS_ELSE) ok = gotos_to(t, ct_next_live(t, a), target, &gs);
         for (u32 i = 0; i < gs.count && ok; ++i) ok = sink_resolves(t, L, &s, gs.data[i]);
-        vec_free(&gs);
         if (!ok) continue;
         L->budget -= (s.nrecv - 1) * weight;
         for (u32 r = 0; r < s.nrecv; ++r) {
@@ -839,7 +899,7 @@ static bool within(const CTree* t, u32 n, u32 a) {
 // With the label right after A (an if / else pair, a loop or a switch; a_else its else arm or NONE), the goto g inside
 // A is plain to take: a break of the loop / switch around it that ends A's chain of last statements, or it ends its
 // arm and that chain (the if around it may have code after it: if_gotos puts it into an else).
-static bool exits_to_end(const CTree* t, const Labels* L, u32 g, u32 a, u32 a_else) {
+static bool exits_to_end(const CTree* t, Labels* L, u32 g, u32 a, u32 a_else) {
     u32 x = g;
     const u32 w = jump_scope(t, g, true);
     if (w != NONE && within(t, w, a)) {
@@ -899,9 +959,48 @@ static bool hoist_ok(const CTree* t, u32 n, u32 a, const u32* vars, u32 nv, u32 
     return true;
 }
 
-// A; v = 0; L:  ->  v = 0; A; L:   when A (an if, loop or switch) jumps to L only after setting v itself (`v = x;
+// Pure rhs that can be hoisted before a loop/if: either a constant, or a simple expression reading at most one
+// non-escaped variable/param (recorded in *dep) with no calls, memory reads, or address-of/inc/dec ops.
+static bool simple_hoist_rhs(const CTree* t, u32 run, u32* dep) {
+    *dep = NONE;
+    if (const_run(t, run)) return true;
+    if (run == NONE || ct_run_has_call(t, run) || ct_run_reads_memory(t, run)) return false;
+    const CRun& r = t->runs.data[run];
+    u32 v = NONE;
+    for (u32 i = r.t0; i < r.t1; ++i) {
+        const DcTok& tk = t->toks.data[i];
+        if (tk.kind == DTK_VAR || tk.kind == DTK_PARAM) {
+            if (tk.ref >= t->vars.count || (t->vars.data[tk.ref].flags & (CVF_TOP | CVF_SLOT))) return false;
+            if (v != NONE && v != tk.ref) return false;
+            v = tk.ref;
+        } else if (tk.kind == DTK_PUNCT) {
+            const char* s = t->pool->data + tk.text;
+            if (strchr(s, '&') || strchr(s, '*') || !strcmp(s, "++") || !strcmp(s, "--") || strchr(s, '=')) return false;
+        } else if (tk.kind != DTK_NUMBER && tk.kind != DTK_SPACE && tk.kind != DTK_TYPE) {
+            return false;
+        }
+    }
+    if (v == NONE) return false;
+    *dep = v;
+    return true;
+}
+
+// Subtree n never modifies `var` (no assignments, steps, for-inits, raw spliced text, or `&var`).
+static bool var_unmodified(const CTree* t, u32 n, u32 var, u32 depth = 0) {
+    if (depth > CT_PASS_MAX_DEPTH) return false;
+    const CNode& cn = N(t, n);
+    if (cn.kind == CS_RAW) return false;
+    if (cn.kind == CS_STMT && ((cn.flags & (CSF_SET | CSF_STEP)) && cn.var == var)) return false;
+    if (cn.kind == CS_STMT && cn.e[0] != NONE && cn.e[1] != NONE && ct_run_has_var(t, cn.e[0], var)) return false;
+    if (cn.kind == CS_FOR && cn.var == var) return false;
+    for (u32 c = ct_first_live(t, n); c != NONE; c = ct_next_live(t, c))
+        if (!var_unmodified(t, c, var, depth + 1)) return false;
+    return true;
+}
+
+// A; v = def; L:  ->  v = def; A; L:   when A (an if, loop or switch) jumps to L only after setting v itself (`v = x;
 // goto L;`) and otherwise leaves v alone: the default goes first and the jumps to L become breaks / fall into L
-// (a search loop's "not found" value). Constants only, no copies.
+// (a search loop's "not found" value). Handles constants and simple unmodified variables (`res = ptr`), no copies.
 static bool hoist_defaults(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
     if (depth > CT_PASS_MAX_DEPTH) return false;
     bool changed = false;
@@ -915,14 +1014,17 @@ static bool hoist_defaults(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
             a_else = x;
             x = ct_next_live(t, x);
         }
-        u32 tseq[SINK_MAX], vars[SINK_MAX], n = 0;
+        u32 tseq[SINK_MAX], vars[SINK_MAX], deps[SINK_MAX], n = 0;
         for (; x != NONE && n < SINK_MAX && N(t, x).kind == CS_STMT; x = ct_next_live(t, x)) {
             const CNode& s = N(t, x);
+            u32 dep = NONE;
             if (!(s.flags & CSF_SET) || (s.flags & (CSF_NORET | CSF_IMPURE)) || s.tail != NONE || s.var == NONE ||
-                s.var >= t->vars.count || (t->vars.data[s.var].flags & (CVF_TOP | CVF_SLOT)) || !const_run(t, s.e[2]) ||
-                in_list(vars, n, s.var))
+                s.var >= t->vars.count || (t->vars.data[s.var].flags & (CVF_TOP | CVF_SLOT)) ||
+                !simple_hoist_rhs(t, s.e[2], &dep) || dep == s.var || in_list(vars, n, s.var) ||
+                (dep != NONE && in_list(vars, n, dep)))
                 break;
             tseq[n] = x;
+            deps[n] = dep;
             vars[n++] = s.var;
         }
         if (!n) continue;
@@ -931,11 +1033,16 @@ static bool hoist_defaults(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
         else if (x == NONE) target = fall_target(t, tseq[n - 1]);
         else continue;
         if (target == NONE || label_of(t, L, target) == NONE) continue;
-        Vec<u32> gs = {};
+        Vec<u32>& gs = L->sc_gs;
+        gs.count = 0;
         bool ok = gotos_to(t, a, target, &gs);
         if (ok && a_else != NONE) ok = gotos_to(t, a_else, target, &gs);
         ok = ok && gs.count > 0 && hoist_ok(t, a, a, vars, n, target) && (a_else == NONE || hoist_ok(t, a_else, a, vars, n, target));
-        for (u32 i = 0; i < n && ok; ++i) ok = !ct_node_has_var(t, a, vars[i]) && !ct_run_has_var(t, N(t, a).tail, vars[i]);
+        for (u32 i = 0; i < n && ok; ++i) {
+            ok = !ct_node_has_var(t, a, vars[i]) && !ct_run_has_var(t, N(t, a).tail, vars[i]);
+            if (ok && deps[i] != NONE)
+                ok = var_unmodified(t, a, deps[i]) && (a_else == NONE || var_unmodified(t, a_else, deps[i]));
+        }
         // every jump sets each variable itself (a variable it left alone would now hold the default)
         for (u32 i = 0; i < gs.count && ok; ++i) {
             ok = exits_to_end(t, L, gs.data[i], a, a_else);
@@ -948,7 +1055,6 @@ static bool hoist_defaults(CTree* t, Labels* L, u32 parent, u32 depth = 0) {
                 ok = set;
             }
         }
-        vec_free(&gs);
         if (!ok) continue;
         for (u32 i = 0; i < n; ++i) {
             ct_unlink(t, tseq[i]);
@@ -1581,7 +1687,9 @@ static bool nested_ifs(CTree* t, u32 parent, u32 depth = 0) {
 void ct_passes(CTree* t, u32 fold) {
     if (t->il || t->body == NONE) return;
     Labels L = {};
-    L.budget = 12 + tree_size(t, t->body) / 8;
+    const u32 sz = tree_size(t, t->body);
+    L.budget = 12 + sz / 8;
+    L.ret_budget = 16 + sz / 6;
     for (u32 round = 0; round < 6; ++round) {
         bool changed = false;
         if (fold & DFO_BOOL) changed |= nested_ifs(t, t->body);
@@ -1606,14 +1714,14 @@ void ct_passes(CTree* t, u32 fold) {
             if (ok) drop_labels(t, &L, t->body);
             changed |= empty_arms(t, t->body);
         }
+        if (fold & DFO_RUNTIME) changed |= cpass_runtime_idioms(t, t->body);
         if (fold & DFO_TEMPS) changed |= return_temps(t, t->body);
         if (fold & DFO_DEAD) {
-            Vec<u32> occ = {};
+            Vec<u32>& occ = L.sc_occ;
             vec_reserve(&occ, t->vars.count + 1);
             occ.count = t->vars.count;
             memset(occ.data, 0, occ.count * sizeof(u32));
             if (count_occ(t, t->root, &occ)) changed |= dead_assigns(t, t->body, &occ);
-            vec_free(&occ);
         }
         if (fold & DFO_FOR) changed |= loops(t, t->body);
         if (fold & DFO_TERNARY) changed |= ternaries(t, t->body);
@@ -1636,4 +1744,9 @@ void ct_passes(CTree* t, u32 fold) {
     vec_free(&L.label);
     vec_free(&L.gotos);
     vec_free(&L.rvas);
+    vec_free(&L.sc_list);
+    vec_free(&L.sc_labels);
+    vec_free(&L.sc_gotos);
+    vec_free(&L.sc_gs);
+    vec_free(&L.sc_occ);
 }

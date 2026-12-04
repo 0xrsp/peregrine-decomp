@@ -23,7 +23,7 @@ struct DecompEnv {
 }  // namespace
 
 static SRWLOCK s_typelib_lock = SRWLOCK_INIT;
-static TypeLibCache s_typelibs[8];         // per Abi, opened on first use and kept for the process
+static TypeLibCache s_typelibs[ABI_UEFI_ARM32 + 1];  // per Abi, opened on first use and kept for the process
 
 static const TypeLibSet* typelibs_for(Abi abi) {
     if ((u32)abi >= ARRAY_COUNT(s_typelibs)) return nullptr;
@@ -38,7 +38,7 @@ static const TypeLibSet* typelibs_for(Abi abi) {
 
 // Declared calling convention (types/) -> ABI row (arch/abi.h).
 static u8 abi_cc_of(u8 cc, Arch arch, Abi abi) {
-    const bool x64 = arch == ARCH_X64;
+    const bool x64 = arch_is_64(arch);
     switch (cc) {
         case CC_CDECL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_CDECL;
         case CC_STDCALL: return x64 ? (u8)abi_default_cc(abi, arch) : ACC_STDCALL;
@@ -62,7 +62,7 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
     const Type& t = lib->types.data[ft];
     if (t.kind != TK_FUNC) return false;
     const Image& img = e->ctx->prog->img;
-    const u32 ptr = img.arch == ARCH_X64 ? 8 : 4;
+    const u32 ptr = image_ptr_size(&img);
     out->cc = abi_cc_of(types_effective_cc(lib, ft), img.arch, img.abi);
     out->nargs = (u8)(t.count < 16 ? t.count : 16);
     for (u32 i = 0; i < out->nargs; ++i) {
@@ -78,7 +78,7 @@ static bool proto_from_typelib(void* user, Rva target, const char* name, DecompP
     types_print(lib, t.base, nullptr, out->ret_type, sizeof(out->ret_type));
     const u32 rt = types_resolve(lib, t.base);
     const u8 rk = lib->types.data[rt].kind;
-    out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (img.arch == ARCH_X64 ? RET_FLOAT : RET_X87) : RET_INT;
+    out->ret = rk == TK_VOID || !rt ? RET_VOID : rk == TK_FLOAT ? (arch_is_64(img.arch) || arch_is_arm(img.arch) ? RET_FLOAT : RET_X87) : RET_INT;
     const u32 rs = type_size(lib, rt);
     out->ret_size = (u8)(rs && rs <= 8 ? rs : 0);
     out->noreturn = (t.flags & TF_NORETURN) != 0;
@@ -163,9 +163,15 @@ static const char* var_name_from_db(void* user, Rva func, const char* key) {
     return e->ctx->db ? db_var_name(e->ctx->db, func, key) : nullptr;
 }
 
-static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+static bool field_from_db(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                          char* ftype, u32 ftype_cap) {
     const DecompEnv* e = (const DecompEnv*)user;
-    return db_decomp_field(e->ctx->db, ptr_type, off, size, path, cap);
+    return db_decomp_field(e->ctx->db, ptr_type, off, size, path, cap, ftype, ftype_cap);
+}
+
+static bool data_type_from_db(void* user, Rva rva, char* type_buf, u32 cap) {
+    const DecompEnv* e = (const DecompEnv*)user;
+    return db_decomp_data_type(e->ctx->db, rva, type_buf, cap);
 }
 
 static bool table_from_db(void* user, Rva target, u32 off, char* name, u32 cap) {
@@ -189,6 +195,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     opt->const_user = ctx->db;
     opt->inline_choice = inline_from_db;
     opt->field = field_from_db;
+    opt->data_type = data_type_from_db;
     opt->table = table_from_db;
     opt->stamp = ctx->db ? ctx->db->version : 0;
     opt->frozen = true;                 // commands run one at a time: the database stays as it is while `opt` is used
@@ -201,7 +208,7 @@ static bool decomp_options(CmdCtx* ctx, DecompEnv* env, const CmdArgs* args, Dec
     if (const char* s = arg_str(args, "fold")) {
         u32 on;
         if (!decomp_parse_fold(s, &on))
-            return out_error(o, "--fold: unknown pass in '%s' (temps const compound for ternary elseif guard dead index char goto bool names, all, none)", s);
+            return out_error(o, "--fold: unknown pass in '%s' (temps const compound for ternary elseif guard dead index char goto bool names runtime, all, none)", s);
         opt->fold_off = DFO_ALL & ~on;
     }
     if (arg_bool(args, "no_fold")) opt->fold_off = DFO_ALL;
@@ -318,7 +325,7 @@ static const ArgDesc s_decompile_args[] = {
     { "decls", ARG_STRING, 0, "Variable declarations: scope (where used, default) or top (all at the top)" },
     { "inline", ARG_STRING, 0, "Inline callees: auto (thunks / wrappers / getters, default), none, small (small callees too)" },
     { "fold", ARG_STRING, 0, "Readability passes to run (comma list, default all): temps const compound for ternary elseif "
-                             "guard dead index char goto bool names" },
+                             "guard dead index char goto bool names runtime" },
     { "no_fold", ARG_BOOL, 0, "No readability passes (structured output as built)" },
     { "project", ARG_BOOL, 0, "With names from the other programs of the project (implicit: the libraries next to the binary)" },
 };

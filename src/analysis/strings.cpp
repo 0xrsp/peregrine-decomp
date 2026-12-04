@@ -203,6 +203,12 @@ bool find_strings(Builder* b) {
         const Rva r = b->xrefs.data[i].to;
         if (i && b->xrefs.data[i - 1].to == r) continue;
         if (b->bytes[r] & (BF_STRING | BF_CODE | BF_CODE_TAIL)) continue;
+        const u32 ps = image_ptr_size(img);
+        u64 pva = 0;
+        if (ps >= 4 && (r & (ps - 1)) == 0 && image_read_ptr(img, r, &pva)) {
+            const Rva pr = image_rva(img, pva);
+            if (pr != RVA_NONE && (b->bytes[pr] & BF_FUNC_START)) continue;
+        }
         const Segment* seg = image_segment_at(img, r);
         if (!seg || (seg->flags & (SEG_EXEC | SEG_CODE))) continue;
         const Rva end = seg_data_end(img, seg);

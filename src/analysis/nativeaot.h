@@ -7,6 +7,8 @@
 
 struct Arena;
 struct Image;
+struct TypeTable;
+struct DebugTypes;
 
 // ReadyToRunSectionType ids of NativeAOT modules (stable across versions; 300 + n are ReflectionMapBlob n).
 enum NaoSectionId : i32 {
@@ -24,11 +26,16 @@ enum NaoSectionId : i32 {
 
 enum NaoBlob : i32 {                    // ReflectionMapBlob
     NAO_BLOB_TYPE_MAP = 1,              // MethodTable -> TypeDefinition handle (hashtable)
-    NAO_BLOB_INVOKE_MAP = 6,
+    NAO_BLOB_INVOKE_MAP = 6,            // reflection-enabled methods -> entrypoint / handle
+    NAO_BLOB_VIRTUAL_INVOKE_MAP = 7,    // reflection-enabled virtual methods -> vtable slot
     NAO_BLOB_COMMON_FIXUPS = 8,         // external references (32-bit relative pointers) used by TYPE_MAP
     NAO_BLOB_METADATA = 13,             // native-format reflection metadata
+    NAO_BLOB_TYPE_TEMPLATE_MAP = 21,    // generic type template -> NativeLayoutInfo offset
     NAO_BLOB_STACKTRACE_METADATA = 26,  // stack-trace metadata of old builds (unused since .NET 8: shares 13)
     NAO_BLOB_STACKTRACE_MAP = 27,       // method entry -> owning type / name / signature
+    NAO_BLOB_NATIVE_LAYOUT_INFO = 30,   // native layout signatures
+    NAO_BLOB_NATIVE_REFERENCES = 31,    // relative pointers referenced by GenericsHashtable
+    NAO_BLOB_GENERICS_HASHTABLE = 32,   // generic instantiation MethodTables (hashtable)
 };
 inline i32 nao_blob_section(i32 blob) { return (i32)NAO_SEC_BLOB_BASE + blob; }
 
@@ -61,9 +68,16 @@ struct NaoString {                      // frozen System.String literal
     u32 len;                            // characters
 };
 
-struct NaoMethod {                      // stack-trace metadata entry
+struct NaoMethod {                      // stack-trace or InvokeMap metadata entry
     Rva rva;
     const char* name;                   // "Namespace.Type::Method"
+};
+
+struct NaoVSlot {                       // virtual slot name recovered from VirtualInvokeMap (blob 7)
+    Rva mt;
+    u16 slot;
+    u16 _pad;
+    const char* name;                   // short method name ("Foo")
 };
 
 struct NaoInfo {
@@ -79,9 +93,12 @@ struct NaoInfo {
     Rva* ptr_sites; u32 ptr_site_count; // pointer fields written by rehydration (sorted): relocation-like sites
     NaoMethodTable* mts; u32 mt_count;  // sorted by rva
     u32 named_types;
+    u32 generic_named_types;            // generic instantiations named recursively
     NaoString* strs; u32 str_count;     // sorted by obj
     u32 frozen_objects;
-    NaoMethod* methods; u32 method_count;   // sorted by rva (one name per address)
+    NaoMethod* methods; u32 method_count;               // sorted by rva (StackTraceMap entries)
+    NaoMethod* invoke_methods; u32 invoke_method_count; // sorted by rva (InvokeMap / VirtualInvokeMap entries)
+    NaoVSlot* vslots; u32 vslot_count;                  // sorted by (mt, slot)
     u32 metadata_size;
     Rva string_mt;                      // System.String MethodTable, RVA_NONE when not found
     char warnings[256];
@@ -94,7 +111,10 @@ struct NaoInfo {
 bool nao_open(NaoInfo* n, Arena* arena, Image* img);
 const NaoSection* nao_section(const NaoInfo* n, i32 id);
 const NaoMethodTable* nao_mt_at(const NaoInfo* n, Rva rva);
+const char* nao_vslot_name(const NaoInfo* n, Rva mt, u16 slot);
 const char* nao_section_name(i32 id);      // "FrozenObjectRegion", "Blob:TypeMap", ... or null
+// Converts NativeAOT MethodTables into `<Type>_vtable` and `<Type>` structs (`__mt`) in `t`.
+bool nao_types_build(TypeTable* t, const NaoInfo* n, const Image* img, DebugTypes* out);
 
 // ---- low-level decoders (exposed for tests) ----
 

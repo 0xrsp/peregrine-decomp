@@ -211,7 +211,7 @@ static bool parse_archive(const u8* data, u64 size, Blob* b, u8* abi, char* name
     memcpy(&h, data, sizeof(h));
     if (memcmp(h.magic, k_magic, 8)) { set_err(err, cap, "not a .pgtypes file"); return false; }
     if (h.version != k_version) { set_err(err, cap, "unsupported .pgtypes version"); return false; }
-    if (h.abi > ABI_UEFI || h.table_count > 256 || sizeof(PgtHeader) + (u64)h.table_count * sizeof(PgtDir) > size) {
+    if (h.abi > ABI_UEFI_ARM32 || h.table_count > 256 || sizeof(PgtHeader) + (u64)h.table_count * sizeof(PgtDir) > size) {
         set_err(err, cap, "bad header");
         return false;
     }

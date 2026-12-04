@@ -160,6 +160,16 @@ static bool ord_same_test(const OrdState* S, const u32* key, u32 r) {
     return false;
 }
 
+// Block b has no live outgoing edges (return / noreturn / trap).
+static bool ord_is_returning(const OrdState* S, u32 b) {
+    const PirBlock& B = S->f->blocks.data[b];
+    for (u32 k = 0; k < B.nsucc; ++k) {
+        const u32 slot = B.succ + k;
+        if (S->live[slot] && S->in_set.data[S->f->succs.data[slot]]) return false;
+    }
+    return true;
+}
+
 // The order itself (S filled in): see dc_structure_order.
 static void ord_emit(OrdState* S, const u32* group, const u32* key, const Vec<u32>* order, Vec<u32>* out) {
     const PirFunc* f = S->f;
@@ -181,18 +191,23 @@ static void ord_emit(OrdState* S, const u32* group, const u32* key, const Vec<u3
         // the best block that may come next: ready, and in the open loop (or the header of a loop directly inside it)
         u32 best = NONE, bi = NONE;
         i64 bidom = -2;
-        u32 bgrp = 0;
+        u32 bgrp = 0, bhand = 0;
         bool btest = false;
         auto better = [&](u32 r) {
             const u32 id = f->blocks.data[r].idom;
             const i64 ip = id == NONE || S->pos.data[id] == NONE ? -1 : (i64)S->pos.data[id];
             const u32 g = group && last != NONE ? ord_popcount(group[r] & group[last]) : 0;
+            // handler group (bits 16..31) immediately follows the try group(s) it just left (keeping outer tries intact)
+            const u32 left_tries = (group && last != NONE) ? ((group[last] & 0xFFFFu) & ~(group[r] & 0xFFFFu)) : 0;
+            const u32 h = left_tries ? ord_popcount((group[r] >> 16) & left_tries) : 0;
             const bool test = ord_same_test(S, key, r);
             if (best == NONE || test > btest ||
-                (test == btest && (g > bgrp || (g == bgrp && (ip > bidom || (ip == bidom && r < best)))))) {
+                (test == btest &&
+                 (g > bgrp || (g == bgrp && (h > bhand || (h == bhand && (ip > bidom || (ip == bidom && r < best)))))))) {
                 best = r;
                 bidom = ip;
                 bgrp = g;
+                bhand = h;
                 btest = test;
                 return true;
             }
@@ -228,16 +243,51 @@ static void ord_emit(OrdState* S, const u32* group, const u32* key, const Vec<u3
         last = best;
         cur = S->loop_of.data[best];
         for (u32 l = S->loop_of.data[best]; l != NONE; l = S->loops.data[l].parent) --S->loops.data[l].rem;
-        // a loop just closed: its exit from this (last) block comes next if it can (do { } while (c) falls into it)
+        // a loop just closed: prefer placing the most-frequent non-returning exit right after the loop latch
+        // (so multi-exit continuations get `break;` instead of `goto`), falling back to the latch's own exit (do-while)
         prefer = NONE;
         const u32 closed = cur;
         while (cur != NONE && S->loops.data[cur].rem == 0) cur = S->loops.data[cur].parent;
         if (closed != cur) {
+            u32 latch_exit = NONE;
             const PirBlock& LB = f->blocks.data[best];
             for (u32 k = 0; k < LB.nsucc; ++k) {
                 const u32 slot = LB.succ + k, s = f->succs.data[slot];
-                if (live[slot] && S->in_set.data[s] && !S->retreat.data[slot] && !ord_within(S, S->loop_of.data[s], closed)) prefer = s;
+                if (live[slot] && S->in_set.data[s] && !S->retreat.data[slot] && !ord_within(S, S->loop_of.data[s], closed))
+                    latch_exit = s;
             }
+            const OrdLoop& CL = S->loops.data[closed];
+            u32 exits[32], cnt[32], nex = 0;
+            for (u32 m = CL.first; m < CL.first + CL.count; ++m) {
+                const PirBlock& MB = f->blocks.data[S->members.data[m]];
+                for (u32 k = 0; k < MB.nsucc; ++k) {
+                    const u32 slot = MB.succ + k, s = f->succs.data[slot];
+                    if (!live[slot] || !S->in_set.data[s] || S->retreat.data[slot] || S->pos.data[s] != NONE ||
+                        ord_within(S, S->loop_of.data[s], closed))
+                        continue;
+                    u32 idx = 0;
+                    while (idx < nex && exits[idx] != s) ++idx;
+                    if (idx < nex) ++cnt[idx];
+                    else if (nex < ARRAY_COUNT(exits)) { exits[nex] = s; cnt[nex++] = 1; }
+                }
+            }
+            u32 best_ex = NONE, best_cnt = 0;
+            bool best_nonret = false;
+            for (u32 i = 0; i < nex; ++i) {
+                const u32 s = exits[i];
+                const bool nonret = !ord_is_returning(S, s);
+                const bool better_ex =
+                    best_ex == NONE ||
+                    (nonret != best_nonret ? nonret :
+                     (cnt[i] != best_cnt ? cnt[i] > best_cnt :
+                      ((s == latch_exit) != (best_ex == latch_exit) ? s == latch_exit : s < best_ex)));
+                if (better_ex) {
+                    best_ex = s;
+                    best_cnt = cnt[i];
+                    best_nonret = nonret;
+                }
+            }
+            prefer = best_ex != NONE ? best_ex : latch_exit;
         }
         const PirBlock& B = f->blocks.data[best];
         for (u32 k = 0; k < B.nsucc; ++k) {

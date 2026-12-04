@@ -11,6 +11,7 @@
 #include "fmt/java/jvm_module.h"
 #include "fmt/mf.h"
 #include "fmt/vm/java_desc.h"
+#include "fmt/vm/kotlin_meta.h"
 #include "fmt/vm/reader.h"
 #include "core/arena.h"
 #include <stdio.h>
@@ -132,8 +133,8 @@ void annotations_into(const JvmClassFile* cf, const u8* d, const JvmAttr* a, MfD
     }
 }
 
-// Kotlin @kotlin.Metadata: kind (k), metadata version (mv), d2 (names used by the class). d1 is protobuf: not decoded.
-void kotlin_doc(const JvmClassFile* cf, const u8* d, MfDoc* doc, u32 parent) {
+// Kotlin @kotlin.Metadata: kind (k), metadata version (mv), decoded d1 protobuf (functions, properties, enums) + d2.
+void kotlin_doc(const JvmClassFile* cf, const u8* d, Arena* arena, MfDoc* doc, u32 parent) {
     const JvmAttr* a = jvm_class_attr(cf, JATTR_RT_VISIBLE_ANNOTATIONS);
     if (!a || a->len < 2) return;
     VmReader r = vr_make(d, (u64)a->off + a->len, a->off);
@@ -184,6 +185,39 @@ void kotlin_doc(const JvmClassFile* cf, const u8* d, MfDoc* doc, u32 parent) {
                 return;                             // nested annotation: not expected in @Metadata
             } else {
                 vr_skip(&r, 2);
+            }
+        }
+        KotlinMeta km = {};
+        if (arena && jvm_kotlin_meta(cf, d, arena, &km)) {
+            if (km.fq_name && km.fq_name[0]) mf_kv(doc, s, "kotlin class", km.fq_name);
+            if (km.prop_count) {
+                const u32 pl = mf_list(doc, s, "properties");
+                for (u32 p = 0; p < km.prop_count && p < 256; ++p) {
+                    const KotlinProp& kp = km.props[p];
+                    if (kp.type) mf_itemf(doc, pl, "%s: %s", kp.name, kp.type);
+                    else mf_item(doc, pl, kp.name);
+                }
+            }
+            if (km.func_count) {
+                const u32 fl = mf_list(doc, s, "functions");
+                for (u32 f = 0; f < km.func_count && f < 256; ++f) {
+                    const KotlinFunc& kf = km.funcs[f];
+                    char line[512];
+                    u32 o = (u32)snprintf(line, sizeof(line), "%s(", kf.name ? kf.name : "?");
+                    if (o >= sizeof(line)) o = sizeof(line) - 1;
+                    for (u32 pi = 0; pi < kf.param_count && o + 4 < sizeof(line); ++pi) {
+                        const KotlinParam& kp = kf.params[pi];
+                        const int w = snprintf(line + o, sizeof(line) - o, "%s%s%s%s", pi ? ", " : "",
+                                               kp.name ? kp.name : "_", kp.type ? ": " : "", kp.type ? kp.type : "");
+                        if (w > 0) o = o + (u32)w < sizeof(line) ? o + (u32)w : (u32)sizeof(line) - 1;
+                    }
+                    snprintf(line + o, sizeof(line) - o, ")%s%s", kf.ret_type ? ": " : "", kf.ret_type ? kf.ret_type : "");
+                    mf_item(doc, fl, line);
+                }
+            }
+            if (km.enum_count) {
+                const u32 el = mf_list(doc, s, "enum entries");
+                for (u32 e = 0; e < km.enum_count && e < 256; ++e) mf_item(doc, el, km.enum_entries[e]);
             }
         }
         return;
@@ -267,7 +301,7 @@ void class_doc(const MfSource* src, const JvmClassInfo* ci, MfDoc* doc, u32 pare
     if (jvm_class_attr(cf, JATTR_DEPRECATED)) mf_kv(doc, s, "deprecated", "yes");
     mf_kvf(doc, s, "members", "%u fields, %u methods", cf->field_count, cf->method_count);
     if (cf->warnings) mf_kvf(doc, s, "warning", "%u malformed attributes skipped", cf->warnings);
-    kotlin_doc(cf, d, doc, s);
+    kotlin_doc(cf, d, src->arena, doc, s);
 }
 
 bool man_java(const MfSource* src, MfDoc* doc) {

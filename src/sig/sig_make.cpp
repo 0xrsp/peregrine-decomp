@@ -3,6 +3,7 @@
 // its bytes with the relocated fields as wildcards.
 #include "sig/internal.h"
 #include "analysis/analysis.h"
+#include "arch/arch.h"
 #include "core/arena.h"
 #include "core/decompress.h"
 #include "core/sort.h"
@@ -155,7 +156,8 @@ static void add_function(SigBuilder* b, const Image* img, const u32* order, u32 
     }
     const u8* code = img->mem + sym.rva;
     u32 len = end - sym.rva;
-    while (len && code[len - 1] == 0xCC) --len;         // inter-function padding
+    if (arch_is_x86(img->arch))
+        while (len && code[len - 1] == 0xCC) --len;     // inter-function padding
     if (len < 4) {
         ++b->st.too_short;
         return;
@@ -171,9 +173,28 @@ static void add_function(SigBuilder* b, const Image* img, const u32* order, u32 
     const ObjFixup* f = fixup_lower_bound(img, sym.rva);
     const ObjFixup* fe = img->fixups + img->fixup_count;
     for (; f < fe && f->site < sym.rva + len; ++f) {
-        const u32 off = f->site - sym.rva;
+        u32 off = f->site - sym.rva;
         u32 w = f->width;
         if (!w || w > 8) continue;
+        if (img->arch == ARCH_ARM64 && off + 4 <= len && (off & 3u) == 0) {
+            u32 ins = 0;
+            memcpy(&ins, code + off, 4);
+            if ((ins & 0x7C000000u) == 0x14000000u ||           // B / BL (26-bit imm)
+                (ins & 0x9F000000u) == 0x90000000u) {           // ADRP (21-bit imm)
+                w = 4;
+            } else if ((ins & 0x7F800000u) == 0x11000000u ||    // ADD imm12
+                       (ins & 0x3B000000u) == 0x39000000u) {    // LDR / STR unsigned imm12
+                off += 1;                                       // imm12 occupies bits [21:10] -> bytes [1..2]
+                w = 2;
+            }
+        } else if (img->arch == ARCH_ARM32 && off + 4 <= len && image_isa_at(img, sym.rva + off) == ISA_ARM32) {
+            u32 ins = 0;
+            memcpy(&ins, code + off, 4);
+            if ((ins & 0x0E000000u) == 0x0A000000u ||           // ARM B / BL (24-bit imm in bytes 0..2)
+                (ins & 0x0FB00000u) == 0x03000000u) {           // ARM MOVW / MOVT (imm16 in bytes 0..2)
+                w = 3;
+            }
+        }
         if (off + w > len) w = len - off;
         vec_push(&b->fixes, sig_fix_make(off, w, f->pcrel != 0));
         ++c.fix_count;
@@ -186,7 +207,8 @@ static void add_function(SigBuilder* b, const Image* img, const u32* order, u32 
             }
         }
     }
-    if (c.fix_count > 0xFFFF || c.ref_count > 0xFFFF || len - wild < 5) {
+    const u32 min_fixed = arch_is_arm(img->arch) ? 4u : 5u;
+    if (c.fix_count > 0xFFFF || c.ref_count > 0xFFFF || len < wild || len - wild < min_fixed) {
         b->fixes.count = c.first_fix;
         b->refs.count = c.first_ref;
         ++b->st.too_short;
@@ -221,7 +243,8 @@ static void add_function(SigBuilder* b, const Image* img, const u32* order, u32 
     u32 mh = 0x811C9DC5u;
     for (u32 off = 0; off < len;) {
         Insn in;
-        const u32 l = x86_decode(img->arch, code + off, len - off, img->base, sym.rva + off, &in);
+        const u8 isa = image_isa_at(img, sym.rva + off);
+        const u32 l = arch_decode(isa, code + off, len - off, img->base, sym.rva + off, &in);
         mh = (mh ^ in.mnemonic) * 0x01000193u;
         off += l ? l : 1;
     }
@@ -236,7 +259,8 @@ static void add_function(SigBuilder* b, const Image* img, const u32* order, u32 
 
 static void add_image(SigBuilder* b, const Image* img, const char* source) {
     const u8 family = sig_family_of(img->format);
-    if (family == SIGF_NONE || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) {
+    if (family == SIGF_NONE ||
+        (img->arch != ARCH_X86 && img->arch != ARCH_X64 && img->arch != ARCH_ARM32 && img->arch != ARCH_ARM64)) {
         ++b->st.skipped_sources;
         return;
     }
@@ -386,7 +410,7 @@ bool sigb_finish(SigBuilder* b, u8** blob, u64* size, SigBuildStats* stats, char
     *blob = nullptr;
     *size = 0;
     if (!b->family) {
-        snprintf(err, err_cap, "no x86 / x64 object files with functions found");
+        snprintf(err, err_cap, "no supported object files with functions found");
         if (stats) *stats = b->st;
         return false;
     }

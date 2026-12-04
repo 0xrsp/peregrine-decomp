@@ -29,9 +29,45 @@ struct SwitchEdge {
     Rva target;
 };
 
+struct WorkMethod {
+    Rva start, end;
+    u32 mid;                    // VmMethod index, or VM_NONE for FN_USER
+    u32 flags;                  // FuncFlags
+    u8 isa;
+};
+
 void free_build(VmBuild* v) {
     vec_free(&v->insns); vec_free(&v->blocks); vec_free(&v->edges); vec_free(&v->funcs);
     vec_free(&v->xrefs); vec_free(&v->strings);
+}
+
+bool is_deleted(const AnalysisOptions* o, Rva rva) {
+    u32 lo = 0, hi = o->deleted_count;
+    while (lo < hi) {
+        const u32 mid = (lo + hi) / 2;
+        if (o->deleted[mid] < rva) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < o->deleted_count && o->deleted[lo] == rva;
+}
+
+bool in_user_data(const AnalysisOptions* o, Rva rva) {
+    for (u32 i = 0; i < o->data_count; ++i) {
+        const AnalysisRange& r = o->data[i];
+        if (rva >= r.rva && rva - r.rva < r.size) return true;
+    }
+    return false;
+}
+
+void mark_user_data(u8* bytes, u32 mem, const AnalysisOptions* o, Rva lo, Rva hi) {
+    for (u32 i = 0; i < o->data_count; ++i) {
+        const AnalysisRange& r = o->data[i];
+        if (r.rva >= hi || r.rva >= mem) continue;
+        const u64 rend = (u64)r.rva + r.size;
+        const Rva a = r.rva > lo ? r.rva : lo;
+        const Rva b = rend < hi ? (Rva)rend : hi;
+        for (Rva k = a; k < b && k < mem; ++k) bytes[k] = (u8)((bytes[k] & ~(BF_CODE | BF_CODE_TAIL)) | BF_DATA);
+    }
 }
 
 u8 xref_kind_of_flow(u8 flow) {
@@ -57,32 +93,53 @@ void mark(u8* bytes, u32 mem, Rva rva, u64 n, u8 set, u8 clear) {
     for (u64 k = 0; k < n && rva + k < mem; ++k) bytes[rva + k] = (u8)((bytes[rva + k] & ~clear) | set);
 }
 
-// One method: decode, blocks, edges, function. Returns false only when out of memory.
-bool build_method(const Analysis* a, VmBuild* v, u32 mid, Vec<Insn>* mi, Vec<Rva>* leaders, Vec<SwitchEdge>* sw) {
+// One method or user-defined bytecode range: decode, blocks, edges, function. Returns false only when out of memory.
+bool build_method_range(const Analysis* a, const AnalysisOptions* o, VmBuild* v, u8 isa, Rva start, Rva end, u32 mid,
+                        u32 flags, Vec<Insn>* mi, Vec<Rva>* leaders, Vec<SwitchEdge>* sw) {
     const Image* img = &a->prog->img;
     const VmModule* mod = img->vm;
-    const VmMethod& m = mod->methods[mid];
-    const IsaDesc* row = isa_desc(m.isa);
-    if (!row || !row->decode) return true;
+    const IsaDesc* row = isa_desc(isa);
+    if (!row || !row->decode || start >= img->mem_size || end <= start) return true;
+    if (end > img->mem_size) end = img->mem_size;
+    if (in_user_data(o, start)) return true;
     IsaCtx ctx = {};
     ctx.img = img;
     ctx.mod = mod;
     ctx.method = mid;
-    ctx.func = m.code;
-    ctx.func_size = m.code_size;
+    ctx.func = start;
+    ctx.func_size = end - start;
     ctx.cs_base = X86_CS_UNKNOWN;
-    ctx.version = mod->version;
-    const Rva start = m.code, end = m.code + m.code_size;
+    ctx.version = mod ? mod->version : 0;
     mi->count = leaders->count = sw->count = 0;
-    mark(a->bytes, img->mem_size, start, m.code_size, 0, BF_DATA);
+    mark(a->bytes, img->mem_size, start, end - start, 0, BF_DATA);
+    mark_user_data(a->bytes, img->mem_size, o, start, end);
     if (!vec_push(leaders, start)) return false;
     Rva targets[256];
     for (Rva r = start; r < end;) {
+        if (a->bytes[r] & BF_DATA) {
+            while (r < end && (a->bytes[r] & BF_DATA)) ++r;
+            if (r < end && !vec_push(leaders, r)) return false;
+            continue;
+        }
         VmInsn vi;
-        if (!isa_decode(&ctx, m.isa, r, &vi)) {         // desynchronized: the rest of the method is data
+        if (!isa_decode(&ctx, isa, r, &vi)) {           // desynchronized: the rest of the method is data
             mark(a->bytes, img->mem_size, r, end - r, BF_DATA, 0);
             ++v->bad;
             break;
+        }
+        if (vi.len == 0 || vi.len > end - r) {
+            mark(a->bytes, img->mem_size, r, end - r, BF_DATA, 0);
+            ++v->bad;
+            break;
+        }
+        // Stop / split if an instruction would cross into a user-marked data range.
+        Rva hit_data = RVA_NONE;
+        for (u32 k = 1; k < vi.len; ++k)
+            if (a->bytes[r + k] & BF_DATA) { hit_data = r + k; break; }
+        if (hit_data != RVA_NONE) {
+            mark(a->bytes, img->mem_size, r, hit_data - r, BF_DATA, BF_CODE | BF_CODE_TAIL);
+            r = hit_data;
+            continue;
         }
         if (vi.flags & VMI_DATA) {
             mark(a->bytes, img->mem_size, r, vi.len, BF_DATA, 0);
@@ -121,15 +178,25 @@ bool build_method(const Analysis* a, VmBuild* v, u32 mid, Vec<Insn>* mi, Vec<Rva
             }
             if (all != targets) free(all);
             if (!ok) return false;
+        } else if ((vi.flow == FLOW_CALL_IND || (isa == ISA_WASM && vi.op == 0x13)) && row->targets) {
+            const u32 total = row->targets(&ctx, &vi, targets, ARRAY_COUNT(targets));
+            const u32 lim = total < ARRAY_COUNT(targets) ? total : ARRAY_COUNT(targets);
+            for (u32 k = 0; k < lim; ++k) {
+                const Rva t = targets[k];
+                if (t < img->mem_size && !vec_push(&v->xrefs, Xref{ r, t, XREF_CALL })) return false;
+            }
         }
         r += vi.len;
         if (flow_ends_block(vi.flow) && r < end && !vec_push(leaders, r)) return false;
     }
-    for (u32 e = m.first_eh; e < (u32)m.first_eh + m.eh_count && e < mod->eh_count; ++e) {
-        const VmEh& h = mod->ehs[e];
-        const Rva pts[4] = { h.try_start, h.try_end, h.handler, h.filter };
-        for (Rva p : pts)
-            if (p >= start && p < end && !vec_push(leaders, p)) return false;
+    if (mod && mid != VM_NONE && mid < mod->method_count) {
+        const VmMethod& m = mod->methods[mid];
+        for (u32 e = m.first_eh; e < (u32)m.first_eh + m.eh_count && e < mod->eh_count; ++e) {
+            const VmEh& h = mod->ehs[e];
+            const Rva pts[4] = { h.try_start, h.try_end, h.handler, h.filter };
+            for (Rva p : pts)
+                if (p >= start && p < end && !vec_push(leaders, p)) return false;
+        }
     }
     if (!mi->count) return true;
     {   // sort + unique leaders (small: insertion-free radix sort)
@@ -209,18 +276,38 @@ bool build_method(const Analysis* a, VmBuild* v, u32 mid, Vec<Insn>* mi, Vec<Rva
     f.block_count = v->blocks.count - first_block;
     f.entry_block = first_block;
     f.insn_count = mi->count;
-    f.flags = FN_SYMBOL | (mod->entry_method == mid ? FN_ENTRY : 0);
-    f.isa = m.isa;
-    char name[512];
-    const u32 n = vm_method_display(mod, mid, name, sizeof(name));
-    f.name = n ? arena_strdup((Arena*)&a->arena, name, n) : nullptr;
+    f.flags = flags;
+    f.isa = isa;
+    if (mod && mid != VM_NONE && mid < mod->method_count) {
+        char name[512];
+        const u32 n = vm_method_display(mod, mid, name, sizeof(name));
+        f.name = n ? arena_strdup((Arena*)&a->arena, name, n) : nullptr;
+    }
     a->bytes[start] |= BF_FUNC_START;
     return vec_push(&v->funcs, f);
 }
 
-bool build_strings(const Analysis* a, VmBuild* v) {
+bool build_strings(const Analysis* a, const AnalysisOptions* o, VmBuild* v) {
     const Image* img = &a->prog->img;
     const VmModule* mod = img->vm;
+    // User-defined strings come first so they win at the same RVA.
+    for (u32 i = 0; i < o->string_count; ++i) {
+        const AnalysisRange& u = o->strings[i];
+        const Rva r = u.rva;
+        if (r >= img->mem_size) continue;
+        const u64 lim = (u64)r + (u.size ? u.size : 4096u);
+        const Rva end = (Rva)(lim < img->mem_size ? lim : img->mem_size);
+        const bool wide = r + 1 < end && img->mem[r] && !img->mem[r + 1];
+        const u32 cs = wide ? 2u : 1u;
+        u32 n = 0;
+        if (wide) while (r + (u64)n * 2 + 1 < end && n < 4096 && (img->mem[r + n * 2] | img->mem[r + n * 2 + 1])) ++n;
+        else while (r + n < end && n < 4096 && img->mem[r + n]) ++n;
+        while (n && ((u64)n + 1) * cs > img->mem_size - r) --n;
+        if (!n) continue;
+        if (!vec_push(&v->strings, StrLit{ r, n, wide ? (u8)STR_UTF16 : (u8)STR_ASCII })) return false;
+        const u64 bytes = (u64)n * cs;
+        mark(a->bytes, img->mem_size, r, bytes, BF_STRING, 0);
+    }
     for (u32 i = 0; i < mod->string_count; ++i) {
         const VmString& s = mod->strings[i];
         const u64 bytes = (u64)s.len * (s.enc == VSE_UTF16 ? 2 : 1);
@@ -229,6 +316,28 @@ bool build_strings(const Analysis* a, VmBuild* v) {
         mark(a->bytes, img->mem_size, s.rva, bytes ? bytes : 1, BF_STRING, 0);
     }
     return true;
+}
+
+Rva default_user_func_end(const Image* img, const VmModule* mod, Rva start) {
+    // Inside a known method (e.g. a deleted method): stay within that method's extent.
+    if (mod) {
+        const u32 m = vm_method_at(mod, start);
+        if (m != VM_NONE && m < mod->method_count) {
+            const Rva mend = mod->methods[m].code + mod->methods[m].code_size;
+            if (mend > start && mend <= img->mem_size) return mend;
+        }
+    }
+    for (u32 i = 0; i < img->isa_range_count; ++i) {
+        const IsaRange& r = img->isa_ranges[i];
+        const Rva rend = r.rva + r.size;
+        if (start >= r.rva && start < rend) return rend <= img->mem_size ? rend : img->mem_size;
+    }
+    for (u32 i = 0; i < img->seg_count; ++i) {
+        const Segment& s = img->segs[i];
+        const Rva send = s.rva + s.vsize;
+        if (start >= s.rva && start < send) return send <= img->mem_size ? send : img->mem_size;
+    }
+    return img->mem_size;
 }
 
 template <class T> T* arena_array(Analysis* a, u32 n) { return arena_push_array<T>(&a->arena, n ? n : 1); }
@@ -412,22 +521,75 @@ bool vm_empty_tables(Analysis* a) {
            a->frames.frames && a->frames.slots && a->labels;
 }
 
-bool vm_analyze(Analysis* a) {
+bool vm_analyze(Analysis* a, const AnalysisOptions* opts) {
+    static const AnalysisOptions no_opts = {};
+    const AnalysisOptions* o = opts ? opts : &no_opts;
     const Image* img = &a->prog->img;
-    for (u32 f = 0; f < a->func_count; ++f) a->funcs[f].isa = img->isa;
+    for (u32 f = 0; f < a->func_count; ++f) a->funcs[f].isa = an_isa_at(a, a->funcs[f].start);
     const VmModule* mod = img->vm;
     if (!mod || !mod->frozen) return true;
+    mark_user_data(a->bytes, img->mem_size, o, 0, img->mem_size);
+
+    Vec<WorkMethod> work = {};
+    bool ok = true;
+    for (u32 k = 0; k < mod->by_code_count && ok; ++k) {
+        const u32 mid = mod->by_code[k];
+        if (mid >= mod->method_count) continue;
+        const VmMethod& m = mod->methods[mid];
+        if (!m.code_size || m.code >= img->mem_size) continue;
+        if (is_deleted(o, m.code) || in_user_data(o, m.code)) continue;
+        const Rva end = (u64)m.code + m.code_size <= img->mem_size ? m.code + m.code_size : img->mem_size;
+        const u32 flags = FN_SYMBOL | (mod->entry_method == mid ? FN_ENTRY : 0);
+        ok = vec_push(&work, WorkMethod{ m.code, end, mid, flags, m.isa });
+    }
+    for (u32 i = 0; i < o->func_count && ok; ++i) {
+        const UserFuncHint& h = o->funcs[i];
+        if (h.start >= img->mem_size || is_deleted(o, h.start) || in_user_data(o, h.start)) continue;
+        const u8 isa = image_isa_at(img, h.start);
+        if (isa_is_native(isa)) continue;
+        bool exists = false;
+        for (u32 j = 0; j < work.count && !exists; ++j)
+            if (work.data[j].start == h.start) { work.data[j].flags |= FN_USER; exists = true; }
+        if (exists) continue;
+        Rva end = (h.end != RVA_NONE && h.end > h.start) ? h.end : default_user_func_end(img, mod, h.start);
+        if (end > img->mem_size) end = img->mem_size;
+        if (end <= h.start) continue;
+        ok = vec_push(&work, WorkMethod{ h.start, end, VM_NONE, FN_USER, isa });
+    }
+    if (ok && work.count > 1) {
+        WorkMethod* tmp = (WorkMethod*)malloc((size_t)work.count * sizeof(WorkMethod));
+        if (!tmp) { ok = false; }
+        else {
+            radix_sort(work.data, tmp, work.count, [](const WorkMethod& w) { return w.start; });
+            free(tmp);
+            u32 uniq = 0;
+            for (u32 i = 0; i < work.count; ++i) {
+                if (uniq && work.data[uniq - 1].start == work.data[i].start) continue;
+                work.data[uniq++] = work.data[i];
+            }
+            work.count = uniq;
+            for (u32 i = 0; i + 1 < work.count; ++i)
+                if (work.data[i].end > work.data[i + 1].start) work.data[i].end = work.data[i + 1].start;
+        }
+    }
+
     VmBuild v = {};
     Vec<Insn> mi = {};
     Vec<Rva> leaders = {};
     Vec<SwitchEdge> sw = {};
-    bool ok = true;
-    for (u32 k = 0; k < mod->by_code_count && ok; ++k) ok = build_method(a, &v, mod->by_code[k], &mi, &leaders, &sw);
+    for (u32 k = 0; k < work.count && ok; ++k) {
+        const WorkMethod& w = work.data[k];
+        if (w.end > w.start)
+            ok = build_method_range(a, o, &v, w.isa, w.start, w.end, w.mid, w.flags, &mi, &leaders, &sw);
+    }
+    vec_free(&work);
     vec_free(&mi);
     vec_free(&leaders);
     vec_free(&sw);
-    ok = ok && build_strings(a, &v) && merge(a, &v);
+    ok = ok && build_strings(a, o, &v) && merge(a, &v);
     a->stats.bad_paths += v.bad;
     free_build(&v);
     return ok;
 }
+
+bool vm_analyze(Analysis* a) { return vm_analyze(a, nullptr); }

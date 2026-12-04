@@ -24,10 +24,11 @@ struct Ctx {
     TypeTable* t;
     const Il2Info* info;
     u32 ps;
-    u32* fields_id;                 // per typedef: X_Fields / X_StaticFields / X_o / X_c tag ids
+    u32* fields_id;                 // per typedef: X_Fields / X_StaticFields / X_o / X_c / X (enum) tag ids
     u32* statics_id;
     u32* obj_id;
     u32* class_id;
+    u32* enum_id;
     u32* memo;                      // per Il2CppType index: C type id + 1
     HashMap arrays;                 // element type id -> array struct id
     u32 object, il2type, method_info, field_info, class1, string_o, intptr, uintptr, array_size;
@@ -62,6 +63,20 @@ bool is_enum(const Il2Info* info, u32 td) { return td < info->meta.type_count &&
 u32 ctype_ty(Ctx* c, const Il2Ty* ty, u32 depth);
 
 // The instance field type of an enum's value__ (its underlying integer type).
+u8 enum_elem_type(const Il2Info* info, u32 td) {
+    const Il2Meta& m = info->meta;
+    if (td >= m.type_count) return IL2T_I4;
+    const Il2TypeDef& d = m.types[td];
+    for (u32 i = 0; i < d.field_count; ++i) {
+        if (d.field_start < 0 || (u64)(u32)d.field_start + i >= m.field_count) continue;
+        const u32 fi = (u32)d.field_start + i;
+        if (m.fields[fi].type < 0) continue;
+        Il2Ty ft;
+        if (il2_read_type(info, (u32)m.fields[fi].type, &ft) && !(ft.attrs & FIELD_STATIC)) return ft.type;
+    }
+    return IL2T_I4;
+}
+
 u32 enum_base(Ctx* c, u32 td, u32 depth) {
     const Il2Meta& m = c->info->meta;
     const Il2TypeDef& d = m.types[td];
@@ -73,6 +88,42 @@ u32 enum_base(Ctx* c, u32 td, u32 depth) {
         if (il2_read_type(c->info, (u32)m.fields[fi].type, &ft) && !(ft.attrs & FIELD_STATIC)) return ctype_ty(c, &ft, depth + 1);
     }
     return T_INT;
+}
+
+void define_enum(Ctx* c, u32 td, const char* enum_cname, DebugTypes* out) {
+    if (!c->enum_id[td]) return;
+    const Il2Info* info = c->info;
+    const Il2Meta& m = info->meta;
+    const Il2TypeDef& d = m.types[td];
+    const u8 et = enum_elem_type(info, td);
+    const u32 under = enum_base(c, td, 0);
+    Vec<Const> consts = {};
+    for (u32 i = 0; i < d.field_count && consts.count < MAX_MEMBERS; ++i) {
+        if (d.field_start < 0 || (u64)(u32)d.field_start + i >= m.field_count) continue;
+        const u32 fi = (u32)d.field_start + i;
+        if (m.fields[fi].type < 0) continue;
+        Il2Ty ft;
+        if (!il2_read_type(info, (u32)m.fields[fi].type, &ft)) continue;
+        if (!(ft.attrs & FIELD_STATIC) || !(ft.attrs & FIELD_LITERAL)) continue;
+        i64 val = 0;
+        if (!il2_field_defval_int(&m, fi, et, &val)) continue;
+        const char* fn = il2_meta_str(&m, m.fields[fi].name);
+        if (!fn[0]) continue;
+        char cname[640];
+        snprintf(cname, sizeof(cname), "%s_%s", enum_cname, fn);
+        for (char* p = cname; *p; ++p)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) *p = '_';
+        Const k = {};
+        k.value = (u64)val;
+        k.name = str(c, cname);
+        vec_push(&consts, k);
+    }
+    types_define_enum(c->t, c->enum_id[td], consts.data, consts.count, under);
+    if (out) {
+        ++out->stats.enums;
+        out->stats.consts += consts.count;
+    }
+    vec_free(&consts);
 }
 
 u32 array_of(Ctx* c, u32 elem) {
@@ -97,7 +148,7 @@ u32 array_of(Ctx* c, u32 elem) {
 
 u32 class_ref(Ctx* c, u32 td, u32 depth) {
     if (td >= c->info->meta.type_count) return types_pointer(c->t, c->object);
-    if (is_enum(c->info, td)) return enum_base(c, td, depth);
+    if (is_enum(c->info, td)) return c->enum_id[td] ? c->enum_id[td] : enum_base(c, td, depth);
     if (is_valuetype(c->info, td)) return c->obj_id[td];
     return types_pointer(c->t, c->obj_id[td]);
 }
@@ -285,16 +336,18 @@ bool il2_types_build(TypeTable* t, const Il2Info* info, DebugTypes* out) {
     c.info = info;
     c.ps = image_ptr_size(info->img);
     const u32 n = m.type_count;
-    c.fields_id = (u32*)calloc((size_t)n * 4, sizeof(u32));
+    c.fields_id = (u32*)calloc((size_t)n * 5, sizeof(u32));
     c.memo = (u32*)calloc(info->bin_type_count ? info->bin_type_count : 1, sizeof(u32));
     if (!c.fields_id || !c.memo) { free(c.fields_id); free(c.memo); return false; }
     c.statics_id = c.fields_id + n;
     c.obj_id = c.statics_id + n;
     c.class_id = c.obj_id + n;
+    c.enum_id = c.class_id + n;
     base_types(&c);
     // Tags first (members point at each other), then the definitions.
     HashMap used = {};
     char cn[512], name[600];
+    Vec<u32> enum_tds = {};
     for (u32 td = 0; td < n; ++td) {
         il2_c_name(info, td, cn, sizeof(cn) - 16);
         u32 dummy;
@@ -311,9 +364,18 @@ bool il2_types_build(TypeTable* t, const Il2Info* info, DebugTypes* out) {
         c.obj_id[td] = types_tag(t, TK_STRUCT, name);
         snprintf(name, sizeof(name), "%s_c", cn);
         c.class_id[td] = types_tag(t, TK_STRUCT, name);
+        if (is_enum(info, td)) {
+            c.enum_id[td] = types_tag(t, TK_ENUM, cn);
+            vec_push(&enum_tds, td);
+        }
         if (!strcmp(cn, "System_String")) c.string_o = c.obj_id[td];
     }
     hm_free(&used);
+    for (u32 i = 0; i < enum_tds.count; ++i) {
+        const u32 td = enum_tds.data[i];
+        define_enum(&c, td, type_name(t, c.enum_id[td]), out);
+    }
+    vec_free(&enum_tds);
     for (u32 td = 0; td < n; ++td) define_class(&c, td);
     // Method prototypes
     const u32 mi_ptr = types_pointer(t, types_qual(t, c.method_info, Q_CONST));
@@ -369,6 +431,27 @@ bool il2_types_build(TypeTable* t, const Il2Info* info, DebugTypes* out) {
     out->stats.records += 4 * n;
     out->stats.funcs += info->named_methods;
     return true;
+}
+
+const char* il2_enum_const_name(const Il2Info* info, u32 td, i64 value) {
+    if (!info || !is_enum(info, td)) return nullptr;
+    const Il2Meta& m = info->meta;
+    const Il2TypeDef& d = m.types[td];
+    const u8 et = enum_elem_type(info, td);
+    for (u32 i = 0; i < d.field_count; ++i) {
+        if (d.field_start < 0 || (u64)(u32)d.field_start + i >= m.field_count) continue;
+        const u32 fi = (u32)d.field_start + i;
+        if (m.fields[fi].type < 0) continue;
+        Il2Ty ft;
+        if (!il2_read_type(info, (u32)m.fields[fi].type, &ft)) continue;
+        if (!(ft.attrs & FIELD_STATIC) || !(ft.attrs & FIELD_LITERAL)) continue;
+        i64 v = 0;
+        if (il2_field_defval_int(&m, fi, et, &v) && v == value) {
+            const char* fn = il2_meta_str(&m, m.fields[fi].name);
+            return fn[0] ? fn : nullptr;
+        }
+    }
+    return nullptr;
 }
 
 u64 il2_types_key(const Il2Info* info) {

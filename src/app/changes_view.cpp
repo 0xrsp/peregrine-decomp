@@ -5,7 +5,7 @@
 #include "app/crecompile_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "arch/x86.h"
+#include "arch/arch.h"
 #include "db/patch_vcs.h"
 #include "imgui.h"
 #include <float.h>
@@ -121,8 +121,8 @@ static void draw_disasm_block(const Session* s, const u8* bytes, u32 len, u64 ba
 
     while (off < len && count < max_insns) {
         insn_text[0] = 0;
-        const u32 decoded = x86_format(arch, bytes + off, len - off, base_va + off,
-                                       insn_text, sizeof(insn_text), diff_symbolize, &ctx);
+        const u32 decoded = arch_format(isa_of_arch(arch), bytes + off, len - off, base_va + off,
+                                        insn_text, sizeof(insn_text), diff_symbolize, &ctx);
         const u32 step = (decoded > 0 && decoded <= len - off) ? decoded : 1u;
         u32 hw = 0;
         const u32 shown = step < 8u ? step : 8u;
@@ -158,8 +158,8 @@ static void draw_disasm_diff(const Session* s, const PatchVcs& vcs, const PatchC
     }
 
     const Image* img = &s->prog.img;
-    if (!isa_is_x86(img->isa) || img->arch == ARCH_NONE) {
-        ImGui::TextDisabled("Disassembly diff is only available for x86 / x64 images (see Hex Diff).");
+    if (!isa_is_native(img->isa) || img->arch == ARCH_NONE) {
+        ImGui::TextDisabled("Disassembly diff is only available for native images (see Hex Diff).");
         ImGui::EndChild();
         return;
     }

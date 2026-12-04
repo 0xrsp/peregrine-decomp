@@ -16,8 +16,21 @@ const IsaDesc* isa_desc(u8 isa) { return isa < ISA_COUNT ? s_rows[isa] : nullptr
 
 const char* isa_name(u8 isa) {
     if (const IsaDesc* d = isa_desc(isa)) return d->name;
-    static const char* const names[ISA_COUNT] = { "x86-16", "x86", "x86-64", "Wasm", "CIL", "Dalvik", "JVM", "Python", "test" };
-    return isa < ISA_COUNT ? names[isa] : "?";
+    switch (isa) {
+        case ISA_X86_16: return "x86-16";
+        case ISA_X86:    return "x86";
+        case ISA_X64:    return "x86-64";
+        case ISA_ARM32:  return "ARM32";
+        case ISA_THUMB:  return "Thumb";
+        case ISA_ARM64:  return "ARM64";
+        case ISA_WASM:   return "Wasm";
+        case ISA_CIL:    return "CIL";
+        case ISA_DALVIK: return "Dalvik";
+        case ISA_JVM:    return "JVM";
+        case ISA_PYC:    return "Python";
+        case ISA_TEST:   return "test";
+        default:         return "?";
+    }
 }
 
 u8 image_isa_at(const Image* img, Rva rva) {
@@ -131,7 +144,7 @@ bool isa_decode(const IsaCtx* c, u8 isa, Rva rva, VmInsn* out) {
     out->flow = FLOW_INVALID;
     out->target = out->ref = RVA_NONE;
     const IsaDesc* d = isa_desc(isa);
-    const u32 avail = avail_at(c, rva, isa_is_x86(isa) ? 15 : 0);
+    const u32 avail = avail_at(c, rva, isa_is_x86(isa) ? 15 : isa_is_arm(isa) ? 4 : 0);
     if (!d || !d->decode || !avail) return false;
     out->flow = FLOW_NONE;                  // decoders only set what differs from a plain fall-through instruction
     if (!d->decode(c, c->img->mem + rva, avail, rva, out)) {

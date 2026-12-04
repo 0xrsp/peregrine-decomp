@@ -109,7 +109,9 @@ static u32 resolve_record_ptr(Database* db, const TypeTable* t, const char* ptr_
     return (rt->kind == TK_STRUCT || rt->kind == TK_UNION) && !(rt->flags & TF_FORWARD) ? rec : 0;
 }
 
-bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                     char* ftype, u32 ftype_cap) {
+    if (ftype && ftype_cap) ftype[0] = 0;
     Database* db = (Database*)user;
     if (!db || !ptr_type || !cap) return false;
     TypesLock lock;
@@ -134,7 +136,22 @@ bool db_decomp_field(void* user, const char* ptr_type, u32 off, u32 size, char* 
         snprintf(path + cur, cap - cur, "%s%s", cur ? "." : "", mn);
         ft = m0.type;
     }
-    return ft && field_off == off && type_size(t, ft) == size && path[0];
+    const bool ok = ft && field_off == off && type_size(t, ft) == size && path[0];
+    if (ok && ftype && ftype_cap) decomp_type_text(t, ft, ftype, ftype_cap);
+    return ok;
+}
+
+bool db_decomp_data_type(void* user, Rva rva, char* type_buf, u32 cap) {
+    if (type_buf && cap) type_buf[0] = 0;
+    Database* db = (Database*)user;
+    if (!db || !type_buf || !cap || rva == RVA_NONE) return false;
+    TypesLock lock;
+    Rva start = RVA_NONE;
+    const u32 ty = db_type_at(db, rva, &start);
+    if (!ty || start != rva) return false;
+    const TypeTable* t = db_types(db);
+    decomp_type_text(t, ty, type_buf, cap);
+    return type_buf[0] != 0;
 }
 
 bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out) {
@@ -148,7 +165,8 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
     if (!f || !types_proto_info(t, f, &pi)) return false;
     memset(out, 0, sizeof(*out));
     const bool x64 = types_pointer_size(t->abi) == 8;
-    const bool sysv = t->abi == ABI_SYSV64 || t->abi == ABI_DARWIN64;
+    const bool arm = t->abi >= ABI_WIN64_ARM64 && t->abi <= ABI_UEFI_ARM32;
+    const bool sysv = t->abi == ABI_SYSV64 || t->abi == ABI_DARWIN64 || t->abi == ABI_AAPCS64 || t->abi == ABI_DARWIN_ARM64;
     const Type* ft = type_get(t, types_resolve(t, f));
     out->cc = acc_of(ft->kind == TK_FUNC ? ft->extra : CC_DEFAULT, t->abi, x64);
     out->nargs = (u8)(pi.param_count < 16 ? pi.param_count : 16);
@@ -164,7 +182,7 @@ bool db_decomp_proto(void* user, Rva target, const char* name, DecompProto* out)
     decomp_type_text(t, pi.ret.type, out->ret_type, sizeof(out->ret_type));
     switch (pi.ret.vclass) {
     case VC_VOID: out->ret = RET_VOID; break;
-    case VC_FLOAT: out->ret = !x64 || pi.ret.size > 8 ? RET_X87 : RET_FLOAT; break;
+    case VC_FLOAT: out->ret = (!x64 && !arm) || pi.ret.size > 8 ? RET_X87 : RET_FLOAT; break;
     default: out->ret = RET_INT; break;
     }
     out->ret_size = (u8)(pi.ret.vclass == VC_PTR || pi.ret.size > 255 ? 0 : pi.ret.size);

@@ -3,14 +3,14 @@ int dc_find(const int * p, int n, int key)
 {
     if (n > 0) {
         unsigned __int64 v1 = (unsigned int)n;
-        unsigned __int64 v2 = 0;
+        unsigned __int64 i = 0;
 
         do {
-            int v3 = p[v2];
-            if (v3 == key) return (int)v2;
-            if (v3 < 0) break;
-            v2++;
-        } while (v2 < v1);
+            int v2 = p[i];
+            if (v2 == key) return (int)i;
+            if (v2 < 0) break;
+            i++;
+        } while (i < v1);
     }
     return -1;
 }

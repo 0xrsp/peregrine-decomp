@@ -427,11 +427,11 @@ TEST(test_il2cpp_bad_metadata, "il2cpp encrypted / unsupported metadata") {
     analysis_free(&a);
     program_close(&p);
     meta.data[0] ^= 0x5A;
-    const u32 v22 = 22;
-    memcpy(meta.data + 4, &v22, 4);
+    const u32 v12 = 12;
+    memcpy(meta.data + 4, &v12, 4);
     CHECK(make_game_dir("il2fx_badver", "il2fx_v290_x64.dll", meta, path, sizeof(path)));
     CHECK(open_game(&p, path));
-    CHECK(!p.il2 && strstr(p.img.warnings, "unsupported IL2CPP metadata version 22"));
+    CHECK(!p.il2 && strstr(p.img.warnings, "unsupported IL2CPP metadata version 12"));
     program_close(&p);
     // A layout that matches no candidate (a 31 file claiming 29: longer method records).
     build_meta(310, &meta);

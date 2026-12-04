@@ -2,6 +2,7 @@
 // location expressions reduced to the common simple forms (register, frame-base offset, address, ...).
 #include "dbg/dwarf/internal.h"
 #include "dbg/dwarf/consts.h"
+#include "arch/abi.h"
 
 static constexpr u32 MAX_LIST = 1u << 20;      // entries per list: a corrupt list ends here
 
@@ -90,17 +91,19 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
     out->kind = DWL_EXPR;
     out->reg = 0;
     out->value = 0;
+    out->offset = 0;
     out->pieces = 0;
     if (len == 0) { out->kind = DWL_NONE; return; }
     Cur c = cur_make(p, len);
     const u8 op = cur_u8(&c);
-    u8 kind = DWL_EXPR, reg = 0;
+    u8 kind = DWL_EXPR;
+    u16 reg = 0;
     i64 val = 0;
     bool is_const = false;
-    if (op >= DW_OP_reg0 && op <= DW_OP_reg31) { kind = DWL_REG; reg = (u8)(op - DW_OP_reg0); }
-    else if (op == DW_OP_regx) { const u64 r = cur_uleb(&c); kind = DWL_REG; reg = r > 255 ? 255 : (u8)r; }
-    else if (op >= DW_OP_breg0 && op <= DW_OP_breg31) { kind = DWL_BREG; reg = (u8)(op - DW_OP_breg0); val = cur_sleb(&c); }
-    else if (op == DW_OP_bregx) { const u64 r = cur_uleb(&c); reg = r > 255 ? 255 : (u8)r; val = cur_sleb(&c); kind = DWL_BREG; }
+    if (op >= DW_OP_reg0 && op <= DW_OP_reg31) { kind = DWL_REG; reg = (u16)(op - DW_OP_reg0); }
+    else if (op == DW_OP_regx) { const u64 r = cur_uleb(&c); kind = DWL_REG; reg = r > 0xFFFFu ? 0xFFFFu : (u16)r; }
+    else if (op >= DW_OP_breg0 && op <= DW_OP_breg31) { kind = DWL_BREG; reg = (u16)(op - DW_OP_breg0); val = cur_sleb(&c); }
+    else if (op == DW_OP_bregx) { const u64 r = cur_uleb(&c); reg = r > 0xFFFFu ? 0xFFFFu : (u16)r; val = cur_sleb(&c); kind = DWL_BREG; }
     else if (op == DW_OP_fbreg) { kind = DWL_FBREG; val = cur_sleb(&c); }
     else if (op == DW_OP_call_frame_cfa) kind = DWL_CFA;
     else if (op == DW_OP_addr) { kind = DWL_ADDR; val = (i64)cur_uN(&c, u->addr_size); }
@@ -110,6 +113,13 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
     } else if (op == DW_OP_constx || op == DW_OP_GNU_const_index) {
         u64 a;
         if (dw_addrx(u, cur_uleb(&c), &a)) { is_const = true; val = (i64)a; }
+    } else if (op == DW_OP_WASM_location) {
+        const u8 wkind = cur_u8(&c);
+        u64 idx = 0;
+        if (wkind <= 2) idx = cur_uleb(&c);
+        else if (wkind == 3) idx = cur_u32(&c);
+        else c.bad = true;
+        if (!c.bad) { kind = DWL_WASM_LOCAL; reg = wkind; val = (i64)idx; }
     } else if (op >= DW_OP_lit0 && op <= DW_OP_lit31) { is_const = true; val = op - DW_OP_lit0; }
     else {
         is_const = true;
@@ -127,6 +137,34 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
         }
     }
     if (c.bad) return;
+    if (kind == DWL_WASM_LOCAL) {
+        i64 add_off = 0;
+        u8 pieces = 0;
+        bool ok_tail = true;
+        while (cur_left(&c) > 0 && !c.bad && ok_tail) {
+            const u8 nop = cur_u8(&c);
+            if (nop == DW_OP_plus_uconst) {
+                add_off += (i64)cur_uleb(&c);
+            } else if (nop == DW_OP_stack_value) {
+                if (cur_left(&c) != 0) ok_tail = false;
+                break;
+            } else if (nop == DW_OP_piece) {
+                cur_uleb(&c);
+                if (!c.bad) pieces = cur_left(&c) ? 2 : 1;
+                break;
+            } else {
+                ok_tail = false;
+            }
+        }
+        if (!c.bad && ok_tail) {
+            out->kind = DWL_WASM_LOCAL;
+            out->reg = reg;
+            out->value = val;
+            out->offset = add_off;
+            out->pieces = pieces;
+        }
+        return;
+    }
     if (cur_left(&c) == 0) {
         if (is_const) kind = DWL_ADDR;                  // a lone constant is the address of the object
         out->kind = kind;
@@ -135,6 +173,11 @@ void dw_decode_expr(const Unit* u, const u8* p, u64 len, DwLoc* out) {
         return;
     }
     const u8 next = cur_u8(&c);
+    if (next == DW_OP_plus_uconst && kind == DWL_ADDR) {
+        val += (i64)cur_uleb(&c);
+        if (!c.bad && cur_left(&c) == 0) { out->kind = DWL_ADDR; out->value = val; }
+        return;
+    }
     if (next == DW_OP_stack_value && is_const && cur_left(&c) == 0) { out->kind = DWL_IMPLICIT; out->value = val; return; }
     if ((next == DW_OP_GNU_push_tls_address || next == DW_OP_form_tls_address) && (is_const || kind == DWL_ADDR) &&
         cur_left(&c) == 0) {
@@ -234,4 +277,34 @@ void dw_read_location(DwBuild* b, const Unit* u, const Attr* a, u32* first, u32*
         if (c.bad) return;
         push_loc(b, u, DWS_LOC, s->data, expr, len, base + x, base + y, count);
     }
+}
+
+u8 dwarf_reg_abi(Arch arch, u16 r) {
+    if (arch == ARCH_ARM64) {
+        if (r <= 30) return (u8)r;                                     // X0..X30 (FP=29, LR=30)
+        if (r == 31) return A64_SP;                                    // SP
+        if (r >= 64 && r <= 95) return (u8)(A64_V0 + (r - 64));        // V0..V31
+        return AR_NONE;
+    }
+    if (arch == ARCH_ARM32) {
+        if (r <= 15) return (u8)r;                                     // R0..R15 (SP=13, LR=14, PC=15)
+        if (r >= 64 && r <= 95) return (u8)(A32_D0 + (r - 64) / 2);    // S0..S31 -> D0..D15
+        if (r >= 256 && r <= 287) return (u8)(A32_D0 + (r - 256));     // D0..D31
+        return AR_NONE;
+    }
+    if (arch == ARCH_X64) {
+        static const u8 x64_gpr[16] = { AR_AX, AR_DX, AR_CX, AR_BX, AR_SI, AR_DI, AR_BP, AR_SP,
+                                        AR_R8, AR_R9, AR_R10, AR_R11, AR_R12, AR_R13, AR_R14, AR_R15 };
+        if (r < 16) return x64_gpr[r];
+        if (r >= 17 && r <= 32) return (u8)(AR_XMM0 + (r - 17));       // xmm0..15
+        if (r >= 67 && r <= 82) return (u8)(AR_XMM0 + 16 + (r - 67));  // xmm16..31
+        return AR_NONE;
+    }
+    if (arch == ARCH_X86 || arch == ARCH_X86_16) {
+        static const u8 x86_gpr[8] = { AR_AX, AR_CX, AR_DX, AR_BX, AR_SP, AR_BP, AR_SI, AR_DI };
+        if (r < 8) return x86_gpr[r];
+        if (r >= 21 && r <= 28) return (u8)(AR_XMM0 + (r - 21));       // xmm0..7
+        return AR_NONE;
+    }
+    return AR_NONE;
 }

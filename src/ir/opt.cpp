@@ -559,10 +559,37 @@ static bool fold_cond(PirFunc* f, u32 oi) {
             const u16 ck = cc == CC_E ? P_EQ : cc == CC_NE ? P_NE : cc == CC_S ? P_SLT : P_SGE;
             return cmp_to(f, oi, ck, r, zero(a));
         }
+        case FK_ARM_SBC: {
+            if (b == NONE || prev == NONE) return false;
+            const u32 s = vsz(f, a);
+            // ARM sbc/sbcs computes a - b - (1 - C), where C=1 means no borrow.
+            // In PIR, FK_SUB/FK_SBB/FK_ARM_SBC encode borrow in CC_B (!C), whereas FK_ADD/FK_ADC/FK_CF encode carry in CC_B (C).
+            const PirOp* pfl = pir_def(f, prev);
+            const bool prev_carry_is_cc_b = pfl && pfl->kind == P_FLAGS &&
+                                            (pfl->aux == FK_ADD || pfl->aux == FK_ADC || pfl->aux == FK_CF);
+            if (cc == CC_B || cc == CC_AE) {
+                if (!prev_carry_is_cc_b && same_value(f, a, b)) return retarget();
+                const u32 borrow_in = mk_cond(f, oi, prev_carry_is_cc_b ? CC_AE : CC_B, prev);
+                // borrow out: a < b, or a == b with a borrow in
+                const u32 v = mk(f, oi, P_LOR, 1, mk(f, oi, P_ULT, 1, a, b),
+                                 mk(f, oi, P_LAND, 1, mk(f, oi, P_EQ, 1, a, b), borrow_in));
+                return cc == CC_B ? to_copy(f, oi, v) : set2(f, oi, P_LNOT, v, NONE);
+            }
+            if (cc != CC_E && cc != CC_NE && cc != CC_S && cc != CC_NS) return false;
+            const u32 borrow_in = mk_cond(f, oi, prev_carry_is_cc_b ? CC_AE : CC_B, prev);
+            const u32 bz = s == 1 ? borrow_in : mk(f, oi, P_ZEXT, (u8)s, borrow_in);
+            const u32 r = mk(f, oi, P_SUB, (u8)s, mk(f, oi, P_SUB, (u8)s, a, b), bz);
+            const u16 ck = cc == CC_E ? P_EQ : cc == CC_NE ? P_NE : cc == CC_S ? P_SLT : P_SGE;
+            return cmp_to(f, oi, ck, r, zero(a));
+        }
         case FK_ZERO:
             if (cc == CC_E) return cmp_to(f, oi, P_EQ, a, zero(a));
             if (cc == CC_NE) return cmp_to(f, oi, P_NE, a, zero(a));
             return false;
+        case FK_ZF:
+            if (cc == CC_E) return to_copy(f, oi, a);
+            if (cc == CC_NE) return set2(f, oi, P_LNOT, a, NONE);
+            return (cc == CC_BE || cc == CC_A || cc == CC_LE || cc == CC_G) ? false : retarget();
         case FK_CMPSTR: {
             // pcmpistri / pcmpistrm: CF = result nonzero, ZF / SF = a null in s1 / s0, OF = result bit 0
             const char* nm = nullptr;
@@ -955,6 +982,21 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
             if (db && db->kind == P_TRUNC && db->src[0] == a && db->aux2 == off) return to_copy(f, oi, a);
             if (da && da->kind == P_INSERT && da->aux2 == off && vsz(f, da->src[1]) == vsz(f, b))
                 return set2(f, oi, P_INSERT, da->src[0], b, (u16)off);
+            // Full-coverage insert chains (e.g. 16-byte stack struct values written as two 8-byte halves):
+            // P_INSERT(P_ZEXT(lo, 16), hi, 8) / P_INSERT(P_INSERT(_, lo, 0), hi, 8) -> P_CONCAT(hi, lo).
+            if (sz <= 16 && da) {
+                if (off > 0 && off + vsz(f, b) == sz) {
+                    if (da->kind == P_ZEXT && vsz(f, da->src[0]) == off) return set2(f, oi, P_CONCAT, b, da->src[0]);
+                    if (da->kind == P_ZEXT && vsz(f, da->src[0]) < off && off <= 8) {
+                        const u32 lo = mk(f, oi, P_ZEXT, (u8)off, da->src[0]);
+                        if (lo != NONE) return set2(f, oi, P_CONCAT, b, lo);
+                    }
+                    if (da->kind == P_INSERT && da->aux2 == 0 && vsz(f, da->src[1]) == off)
+                        return set2(f, oi, P_CONCAT, b, da->src[1]);
+                }
+                if (!off && da->kind == P_INSERT && da->aux2 == vsz(f, b) && da->aux2 + vsz(f, da->src[1]) == sz)
+                    return set2(f, oi, P_CONCAT, da->src[1], b);
+            }
             return changed;
         }
         case P_CONCAT: {
@@ -963,6 +1005,10 @@ static bool simplify(PirFunc* f, u32 oi, const u32* uses, u32 nuses) {
             const PirOp* da = pir_def(f, a);
             if (L > 0 && da && da->kind == P_SAR && da->src[0] == b && is_c(f, da->src[1]) && cv(f, da->src[1]) == L * 8 - 1)
                 return set2(f, oi, P_SEXT, b, NONE);
+            const PirOp* db = pir_def(f, b);
+            if (da && db && da->kind == P_TRUNC && db->kind == P_TRUNC && da->src[0] == db->src[0] &&
+                db->aux2 == 0 && da->aux2 == L && vsz(f, da->src[0]) == sz)
+                return to_copy(f, oi, da->src[0]);
             if (is_c(f, a) && is_c(f, b) && sz <= 8 && L < 8) return to_const(f, oi, (cv(f, a) << (L * 8)) | cv(f, b));
             return changed;
         }
@@ -2016,7 +2062,7 @@ u32 pir_find_escapes(PirFunc* f) {
         if (!obj_sz || sv >= nvals || !pir_is_stack_const(f, sv)) return;
         const i64 off = (i64)vals[sv].c;
         if (off < -0x1000000 || off > 0x1000000) return;
-        if (off >= 0 && off < (i64)f->ptr) return;
+        if (arch_is_x86(f->arch) && off >= 0 && off < (i64)f->ptr) return;
         const i32 o32 = (i32)off;
         for (u32 e = 0; e < f->end_addrs.count; ++e)
             if (f->end_addrs.data[e] == o32) return;
@@ -2067,18 +2113,19 @@ u32 pir_find_escapes(PirFunc* f) {
         const FuncSummary* sum = fn != NONE ? decomp_summary(f->dc, fn) : nullptr;
         if (!sum || sum->state != 2) continue;
         bool has_ext = false;
-        for (u32 k = 0; k < 6; ++k)
+        for (u32 k = 0; k < 8; ++k)
             if (sum->arg_extent[k]) { has_ext = true; break; }
         if (!has_ext) continue;
         const DecompProto* proto = decomp_proto_ref(f->dc, target);
         const bool has_proto = proto && proto->nargs != 0xFF && !proto->variadic;
         const CallConvDesc* ccc = has_proto && proto->cc != ACC_DEFAULT ? abi_cc((AbiCc)proto->cc) : f->cc;
         static const u8 fast[2] = { AR_CX, AR_DX };
+        const bool is_x86 = arch_is_x86(f->arch);
         const u8* iregs = ccc->int_args;
         u32 niregs = ccc->int_arg_count;
-        if (!niregs && sum->int_args) { iregs = fast; niregs = 2; }
-        const u8* sum_regs = f->cc->int_arg_count ? f->cc->int_args : fast;
-        const u32 nsum_regs = f->cc->int_arg_count ? f->cc->int_arg_count : 2u;
+        if (!niregs && sum->int_args && is_x86) { iregs = fast; niregs = 2; }
+        const u8* sum_regs = f->cc->int_arg_count ? f->cc->int_args : (is_x86 ? fast : nullptr);
+        const u32 nsum_regs = f->cc->int_arg_count ? f->cc->int_arg_count : (is_x86 ? 2u : 0u);
         if (has_proto) {
             u32 regi = 0, flti = 0;
             for (u32 a = 0; a < proto->nargs && 2 + a < nsrc; ++a) {
@@ -2087,18 +2134,653 @@ u32 pir_find_escapes(PirFunc* f) {
                 if (fl && pos < ccc->float_arg_count) {
                     ++flti;
                 } else if (!fl && pos < niregs) {
-                    if (pos < 6 && pos < nsum_regs && iregs[pos] == sum_regs[pos] && sum->arg_extent[pos])
+                    if (pos < 8 && pos < nsum_regs && iregs[pos] == sum_regs[pos] && sum->arg_extent[pos])
                         record_esc_obj(s[2 + a], sum->arg_extent[pos]);
                     ++regi;
                 }
             }
         } else {
             const u32 sum_nr = ccc->positional && sum->stack_args ? niregs : sum->int_args < niregs ? sum->int_args : niregs;
-            for (u32 k = 0; k < sum_nr && k < 6 && 2 + k < nsrc; ++k) {
+            for (u32 k = 0; k < sum_nr && k < 8 && 2 + k < nsrc; ++k) {
                 if (ccc->positional && ((sum->float_mask >> k) & 1)) continue;
                 if (sum->arg_extent[k]) record_esc_obj(s[2 + k], sum->arg_extent[k]);
             }
         }
     }
     return added;
+}
+
+// ---- IR CFG passes: dominating branch-condition propagation and reverse jump threading ----
+
+namespace {
+struct CondFact {
+    u32 val;
+    u64 c;
+    u8 size;
+    u8 is_stack;
+    u32 prev;                       // previous fact index for `val`, NONE if none
+};
+
+struct CmpFact {
+    u16 kind;
+    u8 truth;
+    u32 a, b;
+};
+
+struct PropFrame {
+    u32 b;
+    u32 ci;
+    u32 fmark;
+    u32 cmark;
+};
+}  // namespace
+
+// Finds the last live op of block `b`, or NONE.
+static u32 block_term_op(const PirFunc* f, u32 b) {
+    const PirBlock& B = f->blocks.data[b];
+    for (u32 k = B.count; k-- > 0;) {
+        const u32 oi = f->order.data[B.first + k];
+        if (!(f->ops.data[oi].flags & OPF_DEAD)) return oi;
+    }
+    return NONE;
+}
+
+// Evaluates a boolean expression when all its leaves are constants (after substitution). Returns -1 if not constant.
+static int eval_const_bool(PirFunc* f, u32 v, u32 depth = 0) {
+    if (v == NONE || depth > 8) return -1;
+    v = resolve(f, v);
+    if (is_c(f, v)) return cv(f, v) != 0 ? 1 : 0;
+    const PirOp* d = pir_def(f, v);
+    if (!d) return -1;
+    if (d->kind == P_LNOT) {
+        const int r = eval_const_bool(f, d->src[0], depth + 1);
+        return r < 0 ? -1 : !r;
+    }
+    if (d->kind == P_LAND) {
+        const int a = eval_const_bool(f, d->src[0], depth + 1);
+        if (a == 0) return 0;
+        const int b = eval_const_bool(f, d->src[1], depth + 1);
+        if (b == 0) return 0;
+        return (a == 1 && b == 1) ? 1 : -1;
+    }
+    if (d->kind == P_LOR) {
+        const int a = eval_const_bool(f, d->src[0], depth + 1);
+        if (a == 1) return 1;
+        const int b = eval_const_bool(f, d->src[1], depth + 1);
+        if (b == 1) return 1;
+        return (a == 0 && b == 0) ? 0 : -1;
+    }
+    if (d->kind >= P_EQ && d->kind <= P_SGE) {
+        const u32 a = resolve(f, d->src[0]), b = resolve(f, d->src[1]);
+        u64 r = 0;
+        if (is_c(f, a) && is_c(f, b) && fold_cmp(d->kind, cv(f, a), cv(f, b), vsz(f, a), &r)) return r ? 1 : 0;
+        if (a == b)
+            return (d->kind == P_EQ || d->kind == P_ULE || d->kind == P_UGE || d->kind == P_SLE || d->kind == P_SGE) ? 1 : 0;
+    }
+    return -1;
+}
+
+// Rewrites a P_PHI op after its incoming arms have been compacted into `buf[0..nw)`.
+static void set_phi_arms(PirFunc* f, u32 oi, const u32* buf, u32 nw) {
+    if (nw == 0) {
+        PirOp* op = &f->ops.data[oi];
+        op->kind = P_UNDEF;
+        op->nsrc = 0;
+        op->src[0] = op->src[1] = op->src[2] = NONE;
+        return;
+    }
+    if (nw == 1) {
+        PirOp* op = &f->ops.data[oi];
+        if (buf[0] == op->dst || buf[0] == NONE) {
+            op->kind = P_UNDEF;
+            op->nsrc = 0;
+            op->src[0] = op->src[1] = op->src[2] = NONE;
+        } else {
+            op->kind = P_COPY;
+            op->nsrc = 1;
+            op->src[0] = buf[0];
+            op->src[1] = op->src[2] = NONE;
+        }
+        return;
+    }
+    pir_set_srcs(f, oi, buf, nw);
+}
+
+// Removes ops and outgoing edges from blocks made unreachable after a CFG edit, compacting successor phis and
+// rebuilding CFG/dominator tables so phis and preds stay in lockstep.
+static void prune_unreachable_cfg(PirFunc* f) {
+    const u32 nb = f->blocks.count;
+    for (u32 iter = 0; iter < 8; ++iter) {
+        bool removed_edge = false;
+        for (u32 b = 0; b < nb; ++b) {
+            PirBlock& B = f->blocks.data[b];
+            if (B.rpo != NONE) continue;
+            for (u32 k = 0; k < B.count; ++k) f->ops.data[f->order.data[B.first + k]].flags |= OPF_DEAD;
+            if (B.nsucc) removed_edge = true;
+        }
+        if (!removed_edge) break;
+        u32 buf[256];
+        for (u32 b = 0; b < nb; ++b) {
+            const PirBlock& B = f->blocks.data[b];
+            if (B.rpo == NONE || !B.npred) continue;
+            bool any_dead = false;
+            for (u32 p = 0; p < B.npred && !any_dead; ++p)
+                if (f->blocks.data[f->preds.data[B.pred + p]].rpo == NONE) any_dead = true;
+            if (!any_dead) continue;
+            for (u32 k = 0; k < B.count; ++k) {
+                const u32 oi = f->order.data[B.first + k];
+                const PirOp& op = f->ops.data[oi];
+                if ((op.flags & OPF_DEAD) || op.kind != P_PHI) continue;
+                if (op.nsrc != B.npred) continue;
+                const u32* s = pir_srcs(f, &op);
+                u32 nw = 0;
+                for (u32 p = 0; p < op.nsrc && nw < 256; ++p)
+                    if (f->blocks.data[f->preds.data[B.pred + p]].rpo != NONE) buf[nw++] = s[p];
+                set_phi_arms(f, oi, buf, nw);
+            }
+        }
+        for (u32 b = 0; b < nb; ++b)
+            if (f->blocks.data[b].rpo == NONE) f->blocks.data[b].nsucc = 0;
+        pir_build_cfg_info(f);
+    }
+}
+
+bool pir_prop_conds(PirFunc* f) {
+    if (!f || !f->ssa || !f->dc || f->blocks.count < 2 || f->rpo.count < 2) return false;
+    bool any_changed = false;
+    bool any_cfg = false;
+    for (u32 round = 0; round < 4; ++round) {
+        const u32 nb = f->blocks.count;
+        const u32 nv0 = f->vals.count;
+        if (nb < 2 || f->rpo.count < 2) break;
+        Arena* A = scratch(f);
+        const u64 mark = A->used;
+        u32* cfirst = arena_push_array<u32>(A, nb + 2);
+        u32* child = arena_push_array_raw<u32>(A, nb + 1);
+        u32* fill = arena_push_array_raw<u32>(A, nb + 1);
+        u32* val_fact = arena_push_array_raw<u32>(A, nv0 + 1);
+        u8* drop_succ = arena_push_array_raw<u8>(A, nb + 1);
+        constexpr u32 FACT_CAP = 1024;
+        CondFact* facts = arena_push_array_raw<CondFact>(A, FACT_CAP);
+        CmpFact* cfacts = arena_push_array_raw<CmpFact>(A, FACT_CAP);
+        PropFrame* st = arena_push_array_raw<PropFrame>(A, nb + 1);
+        if (!cfirst || !child || !fill || !val_fact || !drop_succ || !facts || !cfacts || !st) { A->used = mark; break; }
+        memset(val_fact, 0xFF, (size_t)nv0 * sizeof(u32));
+        memset(drop_succ, 0xFF, nb);
+        const PirBlock* B = f->blocks.data;
+        for (u32 b = 0; b < nb; ++b)
+            if (B[b].rpo != NONE && B[b].idom != NONE && B[b].idom < nb) ++cfirst[B[b].idom + 1];
+        for (u32 b = 0; b < nb; ++b) cfirst[b + 1] += cfirst[b];
+        memcpy(fill, cfirst, (size_t)(nb + 1) * sizeof(u32));
+        for (u32 b = 0; b < nb; ++b)
+            if (B[b].rpo != NONE && B[b].idom != NONE && B[b].idom < nb) child[fill[B[b].idom]++] = b;
+
+        u32 nfacts = 0, ncfacts = 0;
+        bool round_chg = false, round_cfg = false;
+
+        auto push_val = [&](u32 v, u64 c, u8 sz, u8 is_stk) {
+            if (v >= nv0 || nfacts >= FACT_CAP) return;
+            facts[nfacts] = CondFact{ v, c, sz, is_stk, val_fact[v] };
+            val_fact[v] = nfacts++;
+        };
+        auto push_cmp = [&](u16 kind, u32 a, u32 b, bool truth) {
+            if (ncfacts >= FACT_CAP) return;
+            cfacts[ncfacts++] = CmpFact{ kind, truth ? (u8)1 : (u8)0, a, b };
+            if (const u16 neg = negate_cmp(kind); neg && ncfacts < FACT_CAP)
+                cfacts[ncfacts++] = CmpFact{ neg, truth ? (u8)0 : (u8)1, a, b };
+        };
+
+        auto record_cond = [&](auto&& self, u32 cond, bool truth, u32 depth) -> void {
+            if (cond == NONE || depth > 8) return;
+            cond = resolve(f, cond);
+            if (cond >= nv0 || pir_is_const(f, cond)) return;
+            if (vsz(f, cond) == 1) push_val(cond, truth ? 1ull : 0ull, 1, 0);
+            const PirOp* d = pir_def(f, cond);
+            if (!d) return;
+            if (d->kind == P_LNOT) { self(self, d->src[0], !truth, depth + 1); return; }
+            if (d->kind == P_LAND && truth) {
+                self(self, d->src[0], true, depth + 1);
+                self(self, d->src[1], true, depth + 1);
+                return;
+            }
+            if (d->kind == P_LOR && !truth) {
+                self(self, d->src[0], false, depth + 1);
+                self(self, d->src[1], false, depth + 1);
+                return;
+            }
+            if (d->kind >= P_EQ && d->kind <= P_SGE && d->nsrc == 2) {
+                const u32 a = resolve(f, d->src[0]), b = resolve(f, d->src[1]);
+                push_cmp(d->kind, a, b, truth);
+                const bool eq_true = (d->kind == P_EQ && truth) || (d->kind == P_NE && !truth);
+                if (eq_true) {
+                    const bool ca = pir_is_const(f, a), cb = pir_is_const(f, b);
+                    if (ca != cb) {
+                        const u32 v = ca ? b : a;
+                        const u32 k = ca ? a : b;
+                        const u64 kv = cv(f, k);
+                        const u8 stk = pir_is_stack_const(f, k) ? 1 : 0;
+                        push_val(v, kv, (u8)vsz(f, v), stk);
+                        if (!stk) {
+                            const PirOp* dv = pir_def(f, v);
+                            if (dv && (dv->kind == P_ZEXT || dv->kind == P_SEXT)) {
+                                const u32 x = resolve(f, dv->src[0]);
+                                const u32 xs = vsz(f, x);
+                                const bool fits = dv->kind == P_ZEXT ? (kv & ~pir_mask(xs)) == 0
+                                                                     : pir_sext(kv, vsz(f, v)) == pir_sext(kv, xs);
+                                if (fits) push_val(x, kv & pir_mask(xs), (u8)xs, 0);
+                            }
+                        }
+                    }
+                } else if ((d->kind == P_NE && truth) || (d->kind == P_EQ && !truth)) {
+                    const bool ca = is_c(f, a), cb = is_c(f, b);
+                    if (ca != cb) {
+                        const u32 v = ca ? b : a;
+                        const u64 kv = cv(f, ca ? a : b);
+                        if (is_bool(f, v) && kv <= 1) self(self, v, kv == 0, depth + 1);
+                    }
+                }
+            }
+        };
+
+        // True when every path from entry to `c` must traverse the single branch edge `p -> c`.
+        auto edge_dominates = [&](u32 p, u32 c, u32* out_cond, bool* out_truth) -> bool {
+            if (B[p].nsucc != 2 || drop_succ[p] != 0xFF) return false;
+            const u32 s0 = f->succs.data[B[p].succ], s1 = f->succs.data[B[p].succ + 1];
+            if (s0 == s1 || (c != s0 && c != s1)) return false;
+            const u32 term = block_term_op(f, p);
+            if (term == NONE || f->ops.data[term].kind != P_CBRANCH || f->ops.data[term].nsrc != 1) return false;
+            for (u32 k = 0; k < B[c].npred; ++k) {
+                const u32 q = f->preds.data[B[c].pred + k];
+                if (q >= nb || B[q].rpo == NONE || q == p) continue;
+                if (!pir_dominates(f, c, q)) return false;
+            }
+            *out_cond = f->ops.data[term].src[0];
+            *out_truth = (c == s0);
+            return true;
+        };
+
+        u32 sp = 0;
+        st[sp++] = PropFrame{ f->entry, NONE, 0, 0 };
+        while (sp) {
+            PropFrame& fr = st[sp - 1];
+            const u32 b = fr.b;
+            if (fr.ci == NONE) {
+                fr.ci = 0;
+                fr.fmark = nfacts;
+                fr.cmark = ncfacts;
+                const u32 par = B[b].idom;
+                if (par != NONE && par < nb) {
+                    u32 cond = NONE;
+                    bool truth = false;
+                    if (edge_dominates(par, b, &cond, &truth)) record_cond(record_cond, cond, truth, 0);
+                }
+                if (nfacts || ncfacts) {
+                    const u32 bend = B[b].first + B[b].count;
+                    for (u32 idx = B[b].first; idx < bend; ++idx) {
+                        const u32 oi = f->order.data[idx];
+                        PirOp* op = &f->ops.data[oi];
+                        if (op->flags & OPF_DEAD) continue;
+                        if (op->kind != P_PHI) {
+                            const u32 nsrc = op->nsrc;
+                            for (u32 k = 0; k < nsrc; ++k) {
+                                const u32 sv = pir_srcs(f, &f->ops.data[oi])[k];
+                                if (sv >= nv0 || val_fact[sv] == NONE) continue;
+                                const CondFact& cf = facts[val_fact[sv]];
+                                const u32 cval = cf.is_stack ? pir_stack_const(f, (i64)cf.c, cf.size) : pir_const(f, cf.c, cf.size);
+                                pir_srcs_mut(f, &f->ops.data[oi])[k] = cval;
+                                round_chg = true;
+                            }
+                            op = &f->ops.data[oi];
+                        }
+                        if (op->kind >= P_EQ && op->kind <= P_SGE && op->nsrc == 2 && ncfacts) {
+                            const u32 a = resolve(f, op->src[0]), bv = resolve(f, op->src[1]);
+                            for (u32 ci = ncfacts; ci-- > 0;) {
+                                const CmpFact& cf = cfacts[ci];
+                                if (cf.kind == op->kind && cf.a == a && cf.b == bv) {
+                                    const u32 cval = pir_const(f, cf.truth, 1);
+                                    to_copy(f, oi, cval);
+                                    round_chg = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (B[b].nsucc == 2) {
+                    const u32 term = block_term_op(f, b);
+                    if (term != NONE && f->ops.data[term].kind == P_CBRANCH && f->ops.data[term].nsrc == 1) {
+                        const int ev = eval_const_bool(f, f->ops.data[term].src[0]);
+                        if (ev >= 0) {
+                            drop_succ[b] = ev ? 1 : 0;
+                            round_cfg = true;
+                        }
+                    }
+                }
+            }
+            if (cfirst[b] + fr.ci < cfirst[b + 1]) {
+                const u32 c = child[cfirst[b] + fr.ci++];
+                // Don't descend into a child whose only entry edge from `b` was just folded away.
+                if (drop_succ[b] != 0xFF && B[b].nsucc == 2) {
+                    const u32 dropped = f->succs.data[B[b].succ + drop_succ[b]];
+                    const u32 kept = f->succs.data[B[b].succ + (1 - drop_succ[b])];
+                    if (c == dropped && c != kept && B[c].npred == 1) continue;
+                }
+                st[sp++] = PropFrame{ c, NONE, 0, 0 };
+                continue;
+            }
+            while (nfacts > fr.fmark) {
+                --nfacts;
+                val_fact[facts[nfacts].val] = facts[nfacts].prev;
+            }
+            ncfacts = fr.cmark;
+            --sp;
+        }
+
+        if (round_cfg) {
+            u32* arm_cur = arena_push_array<u32>(A, nb + 1);
+            u8* arm_drop = arena_push_array<u8>(A, f->preds.count + 1);
+            u8* blk_drop = arena_push_array<u8>(A, nb + 1);
+            if (arm_cur && arm_drop && blk_drop) {
+                for (u32 u = 0; u < nb; ++u) {
+                    const PirBlock& U = f->blocks.data[u];
+                    for (u32 j = 0; j < U.nsucc; ++j) {
+                        const u32 t = f->succs.data[U.succ + j];
+                        if (t >= nb) continue;
+                        const u32 arm = arm_cur[t]++;
+                        if (drop_succ[u] == j) {
+                            arm_drop[f->blocks.data[t].pred + arm] = 1;
+                            blk_drop[t] = 1;
+                        }
+                    }
+                }
+                u32 buf[256];
+                for (u32 t = 0; t < nb; ++t) {
+                    if (!blk_drop[t]) continue;
+                    const PirBlock& T = f->blocks.data[t];
+                    for (u32 k = 0; k < T.count; ++k) {
+                        const u32 oi = f->order.data[T.first + k];
+                        const PirOp& op = f->ops.data[oi];
+                        if ((op.flags & OPF_DEAD) || op.kind != P_PHI) continue;
+                        if (op.nsrc != T.npred) continue;
+                        const u32* s = pir_srcs(f, &op);
+                        u32 nw = 0;
+                        for (u32 p = 0; p < op.nsrc && nw < 256; ++p)
+                            if (!arm_drop[T.pred + p]) buf[nw++] = s[p];
+                        set_phi_arms(f, oi, buf, nw);
+                    }
+                }
+                for (u32 b = 0; b < nb; ++b) {
+                    if (drop_succ[b] == 0xFF) continue;
+                    const u32 keep = f->succs.data[f->blocks.data[b].succ + (1 - drop_succ[b])];
+                    f->blocks.data[b].nsucc = 1;
+                    f->succs.data[f->blocks.data[b].succ] = keep;
+                    const u32 term = block_term_op(f, b);
+                    if (term != NONE) {
+                        PirOp* to = &f->ops.data[term];
+                        to->kind = P_BRANCH;
+                        to->nsrc = 0;
+                        to->src[0] = to->src[1] = to->src[2] = NONE;
+                    }
+                }
+                A->used = mark;
+                pir_build_cfg_info(f);
+                prune_unreachable_cfg(f);
+            } else {
+                A->used = mark;
+            }
+        } else {
+            A->used = mark;
+        }
+        any_changed |= round_chg;
+        any_cfg |= round_cfg;
+        if (!round_cfg) break;
+    }
+    if (any_cfg) {
+        pir_opt_reset(f);
+        pir_dce(f);
+    }
+    return any_changed || any_cfg;
+}
+
+// Evaluates `v` (inside join block `J`) assuming control arrived along predecessor arm `pi`.
+static bool eval_for_pred(PirFunc* f, u32 J, u32 pi, u32 v, u64* out, u32 depth) {
+    if (v == NONE || depth > 8) return false;
+    v = resolve(f, v);
+    if (is_c(f, v)) { *out = cv(f, v); return true; }
+    const PirOp* d = pir_def(f, v);
+    if (!d || d->block != J) return false;
+    if (d->kind == P_PHI) {
+        if (pi >= d->nsrc) return false;
+        const u32 inc = resolve(f, pir_srcs(f, d)[pi]);
+        if (is_c(f, inc)) { *out = cv(f, inc); return true; }
+        return false;
+    }
+    if (d->kind == P_COPY) return eval_for_pred(f, J, pi, d->src[0], out, depth + 1);
+    if (d->kind == P_LNOT) {
+        u64 a = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1)) return false;
+        *out = a == 0 ? 1 : 0;
+        return true;
+    }
+    if (d->kind == P_LAND) {
+        u64 a = 0, b = 0;
+        const bool ha = eval_for_pred(f, J, pi, d->src[0], &a, depth + 1);
+        if (ha && !a) { *out = 0; return true; }
+        const bool hb = eval_for_pred(f, J, pi, d->src[1], &b, depth + 1);
+        if (hb && !b) { *out = 0; return true; }
+        if (ha && hb) { *out = (a && b) ? 1 : 0; return true; }
+        return false;
+    }
+    if (d->kind == P_LOR) {
+        u64 a = 0, b = 0;
+        const bool ha = eval_for_pred(f, J, pi, d->src[0], &a, depth + 1);
+        if (ha && a) { *out = 1; return true; }
+        const bool hb = eval_for_pred(f, J, pi, d->src[1], &b, depth + 1);
+        if (hb && b) { *out = 1; return true; }
+        if (ha && hb) { *out = (a || b) ? 1 : 0; return true; }
+        return false;
+    }
+    if (d->kind == P_ZEXT || d->kind == P_SEXT) {
+        u64 a = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1) || d->size > 8) return false;
+        const u32 ss = vsz(f, d->src[0]);
+        *out = (d->kind == P_ZEXT ? (a & pir_mask(ss)) : (u64)pir_sext(a, ss)) & pir_mask(d->size);
+        return true;
+    }
+    if (d->kind == P_TRUNC) {
+        u64 a = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1) || d->size > 8 || d->aux2 >= 8) return false;
+        *out = (a >> (d->aux2 * 8)) & pir_mask(d->size);
+        return true;
+    }
+    if (d->kind == P_NEG || d->kind == P_NOT) {
+        u64 a = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1) || d->size > 8) return false;
+        *out = (d->kind == P_NEG ? (0ull - a) : ~a) & pir_mask(d->size);
+        return true;
+    }
+    if (d->kind == P_SELECT && d->nsrc == 3) {
+        u64 c = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &c, depth + 1)) return false;
+        return eval_for_pred(f, J, pi, c ? d->src[1] : d->src[2], out, depth + 1);
+    }
+    if (d->kind >= P_EQ && d->kind <= P_SGE && d->nsrc == 2) {
+        u64 a = 0, b = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1) || !eval_for_pred(f, J, pi, d->src[1], &b, depth + 1))
+            return false;
+        return fold_cmp(d->kind, a, b, vsz(f, d->src[0]), out);
+    }
+    if (d->kind >= P_ADD && d->kind <= P_SREM && d->nsrc == 2) {
+        u64 a = 0, b = 0;
+        if (!eval_for_pred(f, J, pi, d->src[0], &a, depth + 1) || !eval_for_pred(f, J, pi, d->src[1], &b, depth + 1))
+            return false;
+        return fold_bin(d->kind, a, b, d->size, out);
+    }
+    return false;
+}
+
+static bool is_threadable_pure(const PirOp& op) {
+    if (pir_has_side_effects(&op)) return false;
+    switch (op.kind) {
+        case P_COPY: case P_ADD: case P_SUB: case P_MUL: case P_UDIV: case P_SDIV: case P_UREM: case P_SREM:
+        case P_AND: case P_OR: case P_XOR: case P_SHL: case P_SHR: case P_SAR: case P_ROL: case P_ROR:
+        case P_NEG: case P_NOT: case P_ZEXT: case P_SEXT: case P_TRUNC: case P_INSERT: case P_CONCAT:
+        case P_EQ: case P_NE: case P_ULT: case P_ULE: case P_UGT: case P_UGE:
+        case P_SLT: case P_SLE: case P_SGT: case P_SGE: case P_LNOT: case P_LAND: case P_LOR: case P_SELECT:
+            return true;
+        default: return false;
+    }
+}
+
+bool pir_thread_jumps(PirFunc* f) {
+    if (!f || !f->ssa || !f->dc || f->blocks.count < 3) return false;
+    constexpr u32 MAX_THREADED = 32;
+    u32 threaded = 0;
+    while (threaded < MAX_THREADED) {
+        const u32 nb = f->blocks.count;
+        bool did_one = false;
+        for (u32 ri = 0; ri < f->rpo.count && !did_one; ++ri) {
+            const u32 J = f->rpo.data[ri];
+            if (J == f->entry || J >= nb) continue;
+            const PirBlock& BJ = f->blocks.data[J];
+            if (BJ.rpo == NONE || BJ.npred < 2 || BJ.nsucc != 2 || BJ.neh) continue;
+            const u32 s0 = f->succs.data[BJ.succ], s1 = f->succs.data[BJ.succ + 1];
+            if (s0 >= nb || s1 >= nb || s0 == s1 || s0 == J || s1 == J) continue;
+            // Verify J is a small join block: phis (<= 32) + <= 6 pure ops + P_CBRANCH.
+            u32 term = NONE, nphi = 0, npure = 0;
+            bool ok_j = true;
+            for (u32 k = 0; k < BJ.count && ok_j; ++k) {
+                const u32 oi = f->order.data[BJ.first + k];
+                const PirOp& op = f->ops.data[oi];
+                if (op.flags & OPF_DEAD) continue;
+                if (term != NONE) { ok_j = false; break; }
+                if (op.kind == P_PHI) {
+                    if (++nphi > 32 || op.nsrc != BJ.npred) ok_j = false;
+                } else if (op.kind == P_CBRANCH) {
+                    if (op.nsrc != 1) ok_j = false;
+                    term = oi;
+                } else if (is_threadable_pure(op)) {
+                    if (++npure > 6) ok_j = false;
+                } else {
+                    ok_j = false;
+                }
+            }
+            if (!ok_j || !nphi || term == NONE) continue;
+            const u32 cond = f->ops.data[term].src[0];
+
+            for (u32 pi = 0; pi < BJ.npred && !did_one; ++pi) {
+                const u32 P = f->preds.data[BJ.pred + pi];
+                if (P >= nb || f->blocks.data[P].rpo == NONE || P == J) continue;
+                u64 cval = 0;
+                if (!eval_for_pred(f, J, pi, cond, &cval, 0)) continue;
+                const u32 T = cval ? s0 : s1;
+                if (T == P || T == J) continue;
+                const PirBlock& BP = f->blocks.data[P];
+                const u32 pterm = block_term_op(f, P);
+                if (pterm == NONE) continue;
+                const u16 pk = f->ops.data[pterm].kind;
+                if (pk != P_BRANCH && pk != P_CBRANCH) continue;
+                // Find the unique edge P -> J, and check if P already goes to T.
+                u32 ei = NONE, to_j_cnt = 0;
+                bool already_to_T = false;
+                for (u32 e = 0; e < BP.nsucc; ++e) {
+                    const u32 sc = f->succs.data[BP.succ + e];
+                    if (sc == J) { ei = e; ++to_j_cnt; }
+                    if (sc == T) already_to_T = true;
+                }
+                if (to_j_cnt != 1) continue;
+                const PirBlock& BT = f->blocks.data[T];
+                if (!already_to_T && BT.npred >= 255) continue;
+                // If P already branches to T and T has phis, skip to avoid parallel edges into phis.
+                bool t_has_phi = false;
+                u32 j_arm = NONE;
+                for (u32 k = 0; k < BT.npred; ++k)
+                    if (f->preds.data[BT.pred + k] == J) { j_arm = k; break; }
+                if (j_arm == NONE) continue;
+                for (u32 k = 0; k < BT.count; ++k) {
+                    const PirOp& to = f->ops.data[f->order.data[BT.first + k]];
+                    if ((to.flags & OPF_DEAD) || to.kind != P_PHI) continue;
+                    t_has_phi = true;
+                    if (to.nsrc != BT.npred) { j_arm = NONE; break; }
+                }
+                if (j_arm == NONE || (already_to_T && t_has_phi)) continue;
+
+                // Ensure no non-phi op in J is used outside J, and any phi in J used outside J is only read
+                // as a P_PHI arm on edge J -> s0 or J -> s1 (preserving SSA dominance).
+                bool safe = true;
+                const PirOp* ops = f->ops.data;
+                const u32 nops = f->ops.count;
+                for (u32 oi = 0; oi < nops && safe; ++oi) {
+                    const PirOp& uo = ops[oi];
+                    if ((uo.flags & OPF_DEAD) || uo.block == NONE || uo.block == J) continue;
+                    const u32* us = pir_srcs(f, &uo);
+                    for (u32 k = 0; k < uo.nsrc; ++k) {
+                        const PirOp* def = pir_def(f, us[k]);
+                        if (!def || def->block != J) continue;
+                        if (def->kind != P_PHI) { safe = false; break; }
+                        if (uo.kind != P_PHI || (uo.block != s0 && uo.block != s1) ||
+                            k >= f->blocks.data[uo.block].npred ||
+                            f->preds.data[f->blocks.data[uo.block].pred + k] != J) {
+                            safe = false;
+                            break;
+                        }
+                    }
+                }
+                if (!safe) continue;
+
+                // 1. Update T's phis FIRST (while J's phis still hold arm `pi`).
+                u32 buf[256];
+                if (!already_to_T && t_has_phi) {
+                    u32 ins_pos = 0;
+                    while (ins_pos < BT.npred && f->preds.data[BT.pred + ins_pos] < P) ++ins_pos;
+                    for (u32 k = 0; k < BT.count; ++k) {
+                        const u32 toi = f->order.data[BT.first + k];
+                        const PirOp& top = f->ops.data[toi];
+                        if ((top.flags & OPF_DEAD) || top.kind != P_PHI) continue;
+                        const u32* ts = pir_srcs(f, &top);
+                        u32 nv = ts[j_arm];
+                        if (const PirOp* d = pir_def(f, nv); d && d->block == J && d->kind == P_PHI && pi < d->nsrc)
+                            nv = pir_srcs(f, d)[pi];
+                        u32 nw = 0;
+                        for (u32 q = 0; q < ins_pos && nw < 256; ++q) buf[nw++] = ts[q];
+                        if (nw < 256) buf[nw++] = nv;
+                        for (u32 q = ins_pos; q < top.nsrc && nw < 256; ++q) buf[nw++] = ts[q];
+                        pir_set_srcs(f, toi, buf, nw);
+                    }
+                }
+                // 2. Remove arm `pi` from J's phis.
+                for (u32 k = 0; k < BJ.count; ++k) {
+                    const u32 joi = f->order.data[BJ.first + k];
+                    const PirOp& jop = f->ops.data[joi];
+                    if ((jop.flags & OPF_DEAD) || jop.kind != P_PHI) continue;
+                    const u32* js = pir_srcs(f, &jop);
+                    u32 nw = 0;
+                    for (u32 q = 0; q < jop.nsrc && nw < 256; ++q)
+                        if (q != pi) buf[nw++] = js[q];
+                    set_phi_arms(f, joi, buf, nw);
+                }
+                // 3. Retarget P -> J directly to P -> T.
+                if (already_to_T) {
+                    f->blocks.data[P].nsucc = 1;
+                    f->succs.data[f->blocks.data[P].succ] = T;
+                    PirOp* po = &f->ops.data[pterm];
+                    po->kind = P_BRANCH;
+                    po->nsrc = 0;
+                    po->src[0] = po->src[1] = po->src[2] = NONE;
+                } else {
+                    f->succs.data[f->blocks.data[P].succ + ei] = T;
+                }
+                // 4. Rebuild CFG / dominators and prune any blocks that became unreachable.
+                pir_build_cfg_info(f);
+                prune_unreachable_cfg(f);
+                ++threaded;
+                did_one = true;
+            }
+        }
+        if (!did_one) break;
+    }
+    if (!threaded) return false;
+    pir_opt_reset(f);
+    pir_dce(f);
+    return true;
 }

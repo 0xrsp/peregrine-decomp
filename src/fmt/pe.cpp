@@ -15,6 +15,13 @@ static constexpr u32 MAX_IMPORT_DLLS = 1u << 16;
 static constexpr u32 MAX_IMPORTS = 1u << 20;
 static constexpr u32 MAX_EXPORTS = 1u << 20;
 
+static constexpr u16 PE_MACHINE_ARMNT   = 0x01C4;
+static constexpr u16 PE_MACHINE_ARM64   = 0xAA64;
+static constexpr u16 PE_MACHINE_ARM64EC = 0xA641;
+static constexpr u16 PE_MACHINE_ARM64X  = 0xA64E;
+static constexpr u32 PE_REL_ARM_MOV32   = 5;
+static constexpr u32 PE_REL_THUMB_MOV32 = 7;
+
 static void warn(Image* img, const char* fmt, ...) {
     const size_t len = strlen(img->warnings);
     if (len + 4 >= sizeof(img->warnings)) return;
@@ -214,8 +221,7 @@ static void sort_rvas(Rva* v, u32 n) {
         if (v[i] < v[i - 1]) { qsort(v, n, sizeof(Rva), cmp_rva); return; }
 }
 
-// Base relocations: keep the sites of absolute pointers (DIR64 on x64, HIGHLOW on x86). They make pointer
-// detection in data and code reliable.
+// Base relocations: keep the sites of absolute pointers (DIR64, HIGHLOW) and ARM/Thumb MOVW+MOVT address pairs.
 static u32 walk_relocs(const Image* img, Rva dir, u32 size, Rva* out) {
     u32 n = 0;
     u64 at = dir;
@@ -229,8 +235,11 @@ static u32 walk_relocs(const Image* img, Rva dir, u32 size, Rva* out) {
             if (!rd(img, at + 8 + (u64)i * 2, &e)) break;
             const u32 type = e >> 12;
             if (type == IMAGE_REL_BASED_HIGHADJ) { ++i; continue; }     // consumes an extra 16-bit parameter word
-            if (type != IMAGE_REL_BASED_DIR64 && type != IMAGE_REL_BASED_HIGHLOW) continue;
-            const u32 width = type == IMAGE_REL_BASED_DIR64 ? 8 : 4;
+            u32 width = 0;
+            if (type == IMAGE_REL_BASED_DIR64) width = 8;
+            else if (type == IMAGE_REL_BASED_HIGHLOW) width = 4;
+            else if (type == PE_REL_ARM_MOV32 || type == PE_REL_THUMB_MOV32) width = 8;
+            else continue;
             const u64 site = (u64)blk.VirtualAddress + (e & 0xFFF);
             if (site + width > img->mem_size) continue;
             if (out) out[n] = (Rva)site;
@@ -279,22 +288,59 @@ static Rva rtfunc_root(const Image* img, Rva begin, Rva unwind) {
 }
 
 static void load_pdata(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir) {
-    if (img->arch != ARCH_X64 || !dir.VirtualAddress || !dir.Size) return;
+    if (!dir.VirtualAddress || !dir.Size) return;
+    if (img->arch != ARCH_X64 && !arch_is_arm(img->arch)) return;
     if (!range_ok(img, dir.VirtualAddress, dir.Size)) { warn(img, "exception directory outside the image"); return; }
-    const u32 n = dir.Size / sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY);
-    img->rtfuncs = arena_push_array<RtFunc>(arena, n ? n : 1);
-    if (!img->rtfuncs) return;
-    const IMAGE_RUNTIME_FUNCTION_ENTRY* src = (const IMAGE_RUNTIME_FUNCTION_ENTRY*)(img->mem + dir.VirtualAddress);
     u32 bad = 0;
-    for (u32 i = 0; i < n; ++i) {
-        IMAGE_RUNTIME_FUNCTION_ENTRY e;
-        memcpy(&e, &src[i], sizeof(e));
-        if (e.BeginAddress >= e.EndAddress || e.EndAddress > img->mem_size) { ++bad; continue; }
-        RtFunc* f = &img->rtfuncs[img->rtfunc_count++];
-        f->begin = e.BeginAddress;
-        f->end = e.EndAddress;
-        f->unwind = e.UnwindData;
-        f->root = rtfunc_root(img, e.BeginAddress, e.UnwindData);
+    if (img->arch == ARCH_X64) {
+        const u32 n = dir.Size / sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY);
+        img->rtfuncs = arena_push_array<RtFunc>(arena, n ? n : 1);
+        if (!img->rtfuncs) return;
+        const IMAGE_RUNTIME_FUNCTION_ENTRY* src = (const IMAGE_RUNTIME_FUNCTION_ENTRY*)(img->mem + dir.VirtualAddress);
+        for (u32 i = 0; i < n; ++i) {
+            IMAGE_RUNTIME_FUNCTION_ENTRY e;
+            memcpy(&e, &src[i], sizeof(e));
+            if (e.BeginAddress >= e.EndAddress || e.EndAddress > img->mem_size) { ++bad; continue; }
+            RtFunc* f = &img->rtfuncs[img->rtfunc_count++];
+            f->begin = e.BeginAddress;
+            f->end = e.EndAddress;
+            f->unwind = e.UnwindData;
+            f->root = rtfunc_root(img, e.BeginAddress, e.UnwindData);
+        }
+    } else {
+        // ARM64 and ARMNT use 8-byte .pdata entries: { u32 begin_rva; u32 unwind_data; }.
+        // flag = unwind_data & 3: 0 = RVA to .xdata header (18-bit FunctionLength), 1/2 = packed (11-bit FunctionLength
+        // in bits [2..12]). Scaled by 4 bytes on ARM64 and 2 bytes on ARMNT.
+        const bool arm64 = img->arch == ARCH_ARM64;
+        const u32 scale = arm64 ? 4 : 2;
+        const u32 n = dir.Size / 8;
+        if (!n) return;
+        img->rtfuncs = arena_push_array<RtFunc>(arena, n);
+        if (!img->rtfuncs) return;
+        for (u32 i = 0; i < n; ++i) {
+            u32 ent[2];
+            if (!rd(img, (u64)dir.VirtualAddress + (u64)i * 8, &ent)) break;
+            const Rva begin = arm64 ? ent[0] : (ent[0] & ~1u);
+            const u32 uw = ent[1];
+            const u32 flag = uw & 3u;
+            u32 func_len = 0;
+            if (flag == 0) {
+                u32 xhdr = 0;
+                if (!uw || !rd(img, uw, &xhdr)) { ++bad; continue; }
+                func_len = (xhdr & 0x3FFFFu) * scale;
+            } else if (flag == 1 || flag == 2) {
+                func_len = ((uw >> 2) & 0x7FFu) * scale;
+            } else {
+                ++bad;
+                continue;
+            }
+            if (!func_len || begin >= img->mem_size || func_len > img->mem_size - begin) { ++bad; continue; }
+            RtFunc* f = &img->rtfuncs[img->rtfunc_count++];
+            f->begin = begin;
+            f->end = begin + func_len;
+            f->unwind = uw;
+            f->root = begin;
+        }
     }
     if (bad) warn(img, "%u invalid .pdata entries skipped", bad);
     for (u32 i = 1; i < img->rtfunc_count; ++i)
@@ -324,6 +370,7 @@ static void load_tls(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, 
     for (u32 i = 0; i < MAX_CALLBACKS; ++i) {
         u64 va = 0;
         if (!image_read_ptr(img, list + i * (pe64 ? 8 : 4), &va) || !va) break;
+        if (img->arch == ARCH_ARM32) va &= ~1ull;
         const Rva r = image_rva(img, va);
         if (r != RVA_NONE) tmp[n++] = r;
     }
@@ -335,7 +382,8 @@ static void load_tls(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, 
 }
 
 // RVA table of `count` entries, `stride` bytes apart (the first 4 bytes of each are the RVA).
-static Rva* read_rva_table(Image* img, Arena* arena, u64 va, u64 count, u32 stride, u32* out_count) {
+static Rva* read_rva_table(Image* img, Arena* arena, u64 va, u64 count, u32 stride, u32* out_count,
+                           bool strip_thumb = false) {
     *out_count = 0;
     const Rva at = image_rva(img, va);
     if (!va || !count || at == RVA_NONE) return nullptr;
@@ -346,11 +394,71 @@ static Rva* read_rva_table(Image* img, Arena* arena, u64 va, u64 count, u32 stri
     for (u64 i = 0; i < count; ++i) {
         u32 r = 0;
         memcpy(&r, img->mem + at + i * stride, 4);
+        if (strip_thumb) r &= ~1u;
         if (r < img->mem_size) out[n++] = r;
     }
     sort_rvas(out, n);
     *out_count = n;
     return out;
+}
+
+static int cmp_isa_range(const void* a, const void* b) {
+    const IsaRange* x = (const IsaRange*)a;
+    const IsaRange* y = (const IsaRange*)b;
+    if (x->rva != y->rva) return x->rva < y->rva ? -1 : 1;
+    return x->size < y->size ? -1 : x->size > y->size;
+}
+
+// CHPE v2 / ARM64EC CodeMap (pointed to by Load Config CHPEMetadataPointer) -> sorted non-overlapping Image.isa_ranges.
+static void load_chpe_codemap(Image* img, Arena* arena, u64 chpe_va) {
+    const Rva meta = image_rva(img, chpe_va);
+    if (meta == RVA_NONE) return;
+    // IMAGE_ARM64EC_METADATA: { u32 Version; u32 CodeMap; u32 CodeMapCount; ... }
+    u32 hdr[3];
+    if (!rd(img, meta, &hdr)) return;
+    const u32 version = hdr[0], map_rva = hdr[1], map_count = hdr[2];
+    if (version == 0 || version > 4 || !map_rva || !map_count) return;
+    if (map_count > (1u << 20) || !range_ok(img, map_rva, (u64)map_count * 8)) {
+        warn(img, "CHPE CodeMap out of range");
+        return;
+    }
+    IsaRange* ranges = arena_push_array<IsaRange>(arena, map_count);
+    if (!ranges) return;
+    u32 n = 0;
+    for (u32 i = 0; i < map_count; ++i) {
+        // Entry: { u32 rva_and_type; u32 length; } — low 2 bits: 0=ARM64, 1=ARM64EC, 2=X64, 3=X64.
+        u32 ent[2];
+        if (!rd(img, (u64)map_rva + (u64)i * 8, &ent)) break;
+        const u32 type = ent[0] & 3u;
+        const Rva rva = ent[0] & ~3u;
+        u32 len = ent[1];
+        if (!len || rva >= img->mem_size) continue;
+        if (len > img->mem_size - rva) len = img->mem_size - rva;
+        ranges[n++] = IsaRange{ rva, len, (u8)(type <= 1 ? ISA_ARM64 : ISA_X64) };
+    }
+    if (!n) return;
+    qsort(ranges, n, sizeof(IsaRange), cmp_isa_range);
+    u32 out = 0;
+    for (u32 i = 0; i < n; ++i) {
+        IsaRange cur = ranges[i];
+        if (out) {
+            IsaRange& prev = ranges[out - 1];
+            const u64 prev_end = (u64)prev.rva + prev.size;
+            const u64 cur_end = (u64)cur.rva + cur.size;
+            if (cur.rva <= prev_end) {
+                if (cur.isa == prev.isa) {
+                    if (cur_end > prev_end) prev.size = (u32)(cur_end - prev.rva);
+                    continue;
+                }
+                if (cur_end <= prev_end) continue;
+                cur.rva = (Rva)prev_end;
+                cur.size = (u32)(cur_end - prev_end);
+            }
+        }
+        if (cur.size) ranges[out++] = cur;
+    }
+    img->isa_ranges = ranges;
+    img->isa_range_count = out;
 }
 
 static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& dir, bool pe64) {
@@ -359,7 +467,7 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
     u32 size = 0;
     if (!rd(img, dir.VirtualAddress, &size)) { warn(img, "load config outside the image"); return; }
     u64 cookie = 0, guard_table = 0, guard_count = 0, seh_table = 0, seh_count = 0, guard_check = 0, guard_dispatch = 0;
-    u64 xfg_check = 0, xfg_dispatch = 0;
+    u64 xfg_check = 0, xfg_dispatch = 0, chpe_ptr = 0;
     u32 guard_flags = 0;
     // Older images have a smaller structure: copy only what `Size` says exists, the rest stays zero.
     if (pe64) {
@@ -377,6 +485,8 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
             xfg_check = lc.GuardXFGCheckFunctionPointer;            // zero when `Size` ends before them
             xfg_dispatch = lc.GuardXFGDispatchFunctionPointer;
         }
+        if (n >= offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, CHPEMetadataPointer) + 8)
+            chpe_ptr = lc.CHPEMetadataPointer;
     } else {
         IMAGE_LOAD_CONFIG_DIRECTORY32 lc = {};
         const u32 n = size < sizeof(lc) ? size : (u32)sizeof(lc);
@@ -406,8 +516,10 @@ static void load_config(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& di
     img->guard_xfg_check_slot = slot(xfg_check);
     img->guard_xfg_dispatch_slot = slot(xfg_dispatch);
     const u32 stride = 4 + ((guard_flags & IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_MASK) >> IMAGE_GUARD_CF_FUNCTION_TABLE_SIZE_SHIFT);
-    img->guard_funcs = read_rva_table(img, arena, guard_table, guard_count, stride, &img->guard_count);
+    img->guard_funcs = read_rva_table(img, arena, guard_table, guard_count, stride, &img->guard_count,
+                                      img->arch == ARCH_ARM32);
     img->seh_handlers = read_rva_table(img, arena, seh_table, seh_count, 4, &img->seh_count);
+    if (pe64 && chpe_ptr) load_chpe_codemap(img, arena, chpe_ptr);
 }
 
 static void load_debug(Image* img, const IMAGE_DATA_DIRECTORY& dir) {
@@ -480,7 +592,8 @@ static void load_exports(Image* img, Arena* arena, const IMAGE_DATA_DIRECTORY& d
             e->forward = mem_str(img, rva, 1024);
             e->rva = RVA_NONE;
         } else {
-            e->rva = rva < img->mem_size ? rva : RVA_NONE;
+            const Rva target = img->arch == ARCH_ARM32 ? (rva & ~1u) : rva;
+            e->rva = target < img->mem_size ? target : RVA_NONE;
         }
     };
     for (u32 i = 0; i < nf; ++i) {
@@ -510,10 +623,14 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         return false;
     }
     switch (fh.Machine) {
-        case IMAGE_FILE_MACHINE_AMD64: img->arch = ARCH_X64; break;
-        case IMAGE_FILE_MACHINE_I386: img->arch = ARCH_X86; break;
+        case IMAGE_FILE_MACHINE_AMD64: img->arch = ARCH_X64;   img->isa = ISA_X64;   break;
+        case IMAGE_FILE_MACHINE_I386:  img->arch = ARCH_X86;   img->isa = ISA_X86;   break;
+        case PE_MACHINE_ARM64:
+        case PE_MACHINE_ARM64EC:
+        case PE_MACHINE_ARM64X:        img->arch = ARCH_ARM64; img->isa = ISA_ARM64; break;
+        case PE_MACHINE_ARMNT:         img->arch = ARCH_ARM32; img->isa = ISA_THUMB; break;
         default:
-            snprintf(err, err_cap, "unsupported machine type 0x%04X (only x86 / x86-64)", fh.Machine);
+            snprintf(err, err_cap, "unsupported machine type 0x%04X (only x86 / x86-64 / ARM / ARM64)", fh.Machine);
             return false;
     }
     const u64 opt_off = nt_off + 4 + sizeof(fh);
@@ -523,7 +640,7 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
         snprintf(err, err_cap, "bad optional header");
         return false;
     }
-    if (pe64 != (img->arch == ARCH_X64)) warn(img, "optional header kind doesn't match the machine type");
+    if (pe64 != arch_is_64(img->arch)) warn(img, "optional header kind doesn't match the machine type");
     if (oh.size_of_image == 0 || oh.size_of_image > MAX_IMAGE_SIZE) {
         snprintf(err, err_cap, "bad SizeOfImage 0x%X", oh.size_of_image);
         return false;
@@ -533,8 +650,14 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     img->timestamp = fh.TimeDateStamp;
     img->is_dll = (fh.Characteristics & IMAGE_FILE_DLL) != 0;
     img->format = FMT_PE;
-    img->abi = img->arch == ARCH_X64 ? ABI_WIN64 : ABI_WIN32;
-    if (oh.subsystem >= 10 && oh.subsystem <= 13) img->abi = ABI_UEFI;       // EFI application / drivers / ROM
+    const bool uefi = oh.subsystem >= 10 && oh.subsystem <= 13;       // EFI application / drivers / ROM
+    switch (img->arch) {
+        case ARCH_X64:   img->abi = uefi ? ABI_UEFI       : ABI_WIN64;       break;
+        case ARCH_X86:   img->abi = uefi ? ABI_UEFI       : ABI_WIN32;       break;
+        case ARCH_ARM64: img->abi = uefi ? ABI_UEFI_ARM64 : ABI_WIN64_ARM64; break;
+        case ARCH_ARM32: img->abi = uefi ? ABI_UEFI_ARM32 : ABI_WIN32_ARM;   break;
+        default:         img->abi = ABI_NONE;                                break;
+    }
 
     img->mem_size = align_up(oh.size_of_image, 4096);
     {
@@ -625,7 +748,8 @@ bool pe_load(Image* img, Arena* arena, const u8* data, u64 size, char* err, u32 
     }
 
     if (oh.entry) {
-        if (oh.entry < img->mem_size) img->entry = oh.entry;
+        const Rva entry_rva = img->arch == ARCH_ARM32 ? (oh.entry & ~1u) : oh.entry;
+        if (entry_rva < img->mem_size) img->entry = entry_rva;
         else warn(img, "entry point 0x%X outside the image", oh.entry);
     }
     if (oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].VirtualAddress && oh.dirs[IMAGE_DIRECTORY_ENTRY_IAT].Size &&

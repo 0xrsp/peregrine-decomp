@@ -58,16 +58,17 @@ u32 typelibs_open(TypeLibSet* s, Abi abi) {
     const bool has_dir = typelib_dir(dir, sizeof(dir));
     const char* names[4] = {};
     switch (abi) {
-    case ABI_WIN64: names[0] = "win32-x64"; names[1] = "ucrt-x64"; break;
-    case ABI_WIN32: names[0] = "win32-x86"; names[1] = "ucrt-x86"; break;
-    case ABI_UEFI: names[0] = "uefi-x64"; break;
-    case ABI_SYSV64: names[0] = "posix-x64"; break;
-    case ABI_DARWIN64: names[0] = "darwin-x64"; names[1] = "posix-x64"; break;     // posix only if darwin is missing
-    case ABI_SYSV32: case ABI_DARWIN32: names[0] = "posix-x86"; break;
+    case ABI_WIN64: case ABI_WIN64_ARM64: names[0] = "win32-x64"; names[1] = "ucrt-x64"; break;
+    case ABI_WIN32: case ABI_WIN32_ARM: names[0] = "win32-x86"; names[1] = "ucrt-x86"; break;
+    case ABI_UEFI: case ABI_UEFI_ARM64: names[0] = "uefi-x64"; break;
+    case ABI_UEFI_ARM32: break;
+    case ABI_SYSV64: case ABI_AAPCS64: names[0] = "posix-x64"; break;
+    case ABI_DARWIN64: case ABI_DARWIN_ARM64: names[0] = "darwin-x64"; names[1] = "posix-x64"; break;     // posix only if darwin is missing
+    case ABI_SYSV32: case ABI_DARWIN32: case ABI_AAPCS32: case ABI_DARWIN_ARM32: names[0] = "posix-x86"; break;
     default: break;
     }
     for (u32 i = 0; i < 4 && names[i] && s->count < 8; ++i) {
-        if (abi == ABI_DARWIN64 && i == 1 && s->count) break;          // darwin-x64 found: no posix fallback
+        if ((abi == ABI_DARWIN64 || abi == ABI_DARWIN_ARM64) && i == 1 && s->count) break;          // darwin-x64 found: no posix fallback
         bool loaded = false;
         if (has_dir) {
             char path[1200];

@@ -56,7 +56,15 @@ inline u8 tt_log2(u32 x) {
     return n;
 }
 
-inline bool tt_is_msvc(Abi abi) { return abi == ABI_WIN32 || abi == ABI_WIN64 || abi == ABI_UEFI || abi == ABI_NONE; }
+inline bool tt_is_msvc(Abi abi) {
+    return abi == ABI_WIN32 || abi == ABI_WIN64 || abi == ABI_UEFI ||
+           abi == ABI_WIN64_ARM64 || abi == ABI_WIN32_ARM || abi == ABI_UEFI_ARM64 || abi == ABI_UEFI_ARM32 ||
+           abi == ABI_NONE;
+}
+inline bool tt_is_arm(Abi abi) { return abi >= ABI_WIN64_ARM64 && abi <= ABI_UEFI_ARM32; }
+inline bool tt_is_darwin(Abi abi) {
+    return abi == ABI_DARWIN32 || abi == ABI_DARWIN64 || abi == ABI_DARWIN_ARM32 || abi == ABI_DARWIN_ARM64;
+}
 
 // Debug info converters (conv_common.cpp): defines a record by the ABI rules and keeps the recorded layout when
 // they disagree; sorts / dedups an rva list.

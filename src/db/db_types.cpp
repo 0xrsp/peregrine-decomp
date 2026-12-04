@@ -1,5 +1,7 @@
 // The database's type table (db_types.h): debug info + user definitions + library types, rebuilt on type edits.
 #include "db/db_types.h"
+#include "analysis/graalvm.h"
+#include "analysis/nativeaot.h"
 #include "core/arena.h"
 #include "core/hashmap.h"
 #include "fmt/dotnet/cli_module.h"
@@ -35,8 +37,14 @@ struct DbTypes {
 static Abi program_abi(const Program* p) {
     if (!p) return ABI_WIN64;
     const Image& img = p->img;
-    if (img.format == FMT_TE || (img.format == FMT_PE && img.subsystem >= 10 && img.subsystem <= 13)) return ABI_UEFI;
+    if (img.format == FMT_TE || (img.format == FMT_PE && img.subsystem >= 10 && img.subsystem <= 13)) {
+        if (img.arch == ARCH_ARM64) return ABI_UEFI_ARM64;
+        if (img.arch == ARCH_ARM32) return ABI_UEFI_ARM32;
+        return ABI_UEFI;
+    }
     if (img.abi != ABI_NONE) return img.abi;
+    if (img.arch == ARCH_ARM64) return ABI_WIN64_ARM64;
+    if (img.arch == ARCH_ARM32) return ABI_WIN32_ARM;
     return img.arch == ARCH_X86 ? ABI_WIN32 : ABI_WIN64;
 }
 
@@ -106,7 +114,9 @@ static void ensure_base(DbTypes* s) {
     if (p && p->pdb) converted = types_from_pdb(&s->base, p->pdb, &dt);
     else if (p && p->dwarf) converted = types_from_dwarf(&s->base, p->dwarf, p->img.base, p->img.mem_size, &dt);
     else if (p) converted = cli_r2r_types(&s->base, &p->img, &dt);     // .NET ReadyToRun bodies (docs/MANAGED.md §3.2)
-    if (p && p->il2) converted |= il2_types_build(&s->base, p->il2, &dt);     // Unity IL2CPP classes + method prototypes
+    if (p && p->il2) converted |= il2_types_build(&s->base, p->il2, &dt);             // Unity IL2CPP classes + method prototypes
+    if (p && p->nao) converted |= nao_types_build(&s->base, p->nao, &p->img, &dt);    // .NET NativeAOT MethodTables + vtables
+    if (p && p->gvm) converted |= gvm_types_build(&s->base, p->gvm, &p->img, &dt);    // GraalVM DynamicHubs + vtables
     debug_types_free(&s->debug);
     if (converted) s->debug = dt;
     s->base_ok = true;

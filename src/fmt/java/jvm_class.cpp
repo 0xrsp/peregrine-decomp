@@ -1,6 +1,7 @@
 // Java class-file reader (jvm_class.h): JVMS §4.1 ClassFile, §4.4 constant pool, §4.5 / §4.6 fields / methods,
 // §4.7 attributes.
 #include "fmt/java/jvm_class.h"
+#include "fmt/vm/kotlin_meta.h"
 #include "fmt/vm/reader.h"
 #include "core/arena.h"
 #include "core/vec.h"
@@ -648,4 +649,250 @@ bool jvm_annotation_text(const JvmClassFile* c, const u8* d, u32* pos, u32 limit
     const bool ok = annotation_body(c, d, &r, &o, 0);
     *pos = (u32)r.pos;
     return ok;
+}
+
+// ---- StackMapTable (JVMS §4.7.4) ----
+
+namespace {
+
+bool read_verify_type(VmReader* r, JvmVerifyType* out) {
+    *out = {};
+    const u8 tag = vr_u8(r);
+    if (r->bad || tag > JVT_UNINIT) { r->bad = true; return false; }
+    out->tag = tag;
+    if (tag == JVT_OBJECT || tag == JVT_UNINIT) out->data = vr_u16be(r);
+    return !r->bad;
+}
+
+}  // namespace
+
+bool jvm_stack_map_parse(const JvmClassFile* c, const u8* d, u32 method_index, Arena* arena, JvmStackMap* out) {
+    *out = {};
+    if (!c || !d || !arena || method_index >= c->method_count) return false;
+    const JvmMember& jm = c->methods[method_index];
+    const JvmAttr* attr = jvm_attr_find(c, jm.code_attr_first, jm.code_attr_count, JATTR_STACK_MAP_TABLE);
+    if (!attr || attr->len < 2 || (u64)attr->off + attr->len > c->size) return false;
+
+    VmReader r = vr_make(d, (u64)attr->off + attr->len, attr->off);
+    const u16 nentries = vr_u16be(&r);
+    if (r.bad || !nentries) return false;
+
+    // Initial locals at pc = 0 from method flags + descriptor (JVMS §4.10.1.6).
+    Vec<JvmVerifyType> cur_locals = {};
+    if (!(jm.flags & JACC_STATIC)) {
+        char mname[32];
+        jvm_cp_str(c, d, jm.name, mname, sizeof(mname));
+        const bool is_init = !strcmp(mname, "<init>");
+        vec_push(&cur_locals, JvmVerifyType{ is_init ? (u8)JVT_UNINIT_THIS : (u8)JVT_OBJECT, is_init ? (u16)0 : c->this_class });
+    }
+    char desc[1024];
+    jvm_cp_str(c, d, jm.desc, desc, sizeof(desc));
+    if (desc[0] == '(') {
+        const char* p = desc + 1;
+        while (*p && *p != ')' && cur_locals.count < 1024) {
+            JvmVerifyType vt = {};
+            if (*p == 'J') { vt.tag = JVT_LONG; ++p; }
+            else if (*p == 'D') { vt.tag = JVT_DOUBLE; ++p; }
+            else if (*p == 'F') { vt.tag = JVT_FLOAT; ++p; }
+            else if (*p == 'L') {
+                vt.tag = JVT_OBJECT;
+                while (*p && *p != ';') ++p;
+                if (*p) ++p;
+            } else if (*p == '[') {
+                vt.tag = JVT_OBJECT;
+                while (*p == '[') ++p;
+                if (*p == 'L') { while (*p && *p != ';') ++p; if (*p) ++p; }
+                else if (*p) ++p;
+            } else {
+                vt.tag = JVT_INTEGER;
+                ++p;
+            }
+            vec_push(&cur_locals, vt);
+        }
+    }
+
+    constexpr u32 MAX_SM_TYPES = 262144;
+    Vec<JvmStackMapFrame> frames = {};
+    Vec<JvmVerifyType> types = {};
+    Vec<JvmVerifyType> cur_stack = {};
+    u32 pc = 0;
+    bool ok = true;
+
+    for (u32 i = 0; i < nentries && !r.bad && ok; ++i) {
+        const u8 ft = vr_u8(&r);
+        if (r.bad) { ok = false; break; }
+        u32 delta = 0;
+        cur_stack.count = 0;
+        if (ft <= 63) {                                         // same_frame
+            delta = ft;
+        } else if (ft <= 127) {                                 // same_locals_1_stack_item_frame
+            delta = ft - 64u;
+            JvmVerifyType st;
+            if (!read_verify_type(&r, &st)) { ok = false; break; }
+            vec_push(&cur_stack, st);
+        } else if (ft == 247) {                                 // same_locals_1_stack_item_frame_extended
+            delta = vr_u16be(&r);
+            JvmVerifyType st;
+            if (!read_verify_type(&r, &st)) { ok = false; break; }
+            vec_push(&cur_stack, st);
+        } else if (ft >= 248 && ft <= 250) {                    // chop_frame
+            delta = vr_u16be(&r);
+            const u32 k = 251u - ft;
+            cur_locals.count = cur_locals.count > k ? cur_locals.count - k : 0;
+        } else if (ft == 251) {                                 // same_frame_extended
+            delta = vr_u16be(&r);
+        } else if (ft >= 252 && ft <= 254) {                    // append_frame
+            delta = vr_u16be(&r);
+            const u32 k = ft - 251u;
+            for (u32 j = 0; j < k; ++j) {
+                JvmVerifyType lt;
+                if (!read_verify_type(&r, &lt)) { ok = false; break; }
+                if (cur_locals.count < 65536) vec_push(&cur_locals, lt);
+            }
+        } else if (ft == 255) {                                 // full_frame
+            delta = vr_u16be(&r);
+            const u16 nl = vr_u16be(&r);
+            cur_locals.count = 0;
+            for (u32 j = 0; j < nl && !r.bad; ++j) {
+                JvmVerifyType lt;
+                if (!read_verify_type(&r, &lt)) { ok = false; break; }
+                if (cur_locals.count < 65536) vec_push(&cur_locals, lt);
+            }
+            if (!ok) break;
+            const u16 ns = vr_u16be(&r);
+            for (u32 j = 0; j < ns && !r.bad; ++j) {
+                JvmVerifyType st;
+                if (!read_verify_type(&r, &st)) { ok = false; break; }
+                if (cur_stack.count < 4096) vec_push(&cur_stack, st);
+            }
+        } else {
+            ok = false;
+            break;
+        }
+        if (!ok || r.bad) break;
+        pc = i == 0 ? delta : pc + delta + 1u;
+        if (pc >= jm.code_len && jm.code_len > 0) { ok = false; break; }
+        if (types.count + cur_locals.count + cur_stack.count > MAX_SM_TYPES) break;
+        JvmStackMapFrame fr = {};
+        fr.pc = pc;
+        fr.local_first = types.count;
+        fr.local_count = cur_locals.count < 0xFFFFu ? (u16)cur_locals.count : 0xFFFFu;
+        for (u32 j = 0; j < fr.local_count; ++j) vec_push(&types, cur_locals.data[j]);
+        fr.stack_first = types.count;
+        fr.stack_count = cur_stack.count < 0xFFFFu ? (u16)cur_stack.count : 0xFFFFu;
+        for (u32 j = 0; j < fr.stack_count; ++j) vec_push(&types, cur_stack.data[j]);
+        vec_push(&frames, fr);
+    }
+
+    vec_free(&cur_locals);
+    vec_free(&cur_stack);
+    if (!frames.count) {
+        vec_free(&frames);
+        vec_free(&types);
+        return false;
+    }
+    out->frames = arena_push_array<JvmStackMapFrame>(arena, frames.count);
+    out->types = types.count ? arena_push_array<JvmVerifyType>(arena, types.count) : nullptr;
+    if (!out->frames || (types.count && !out->types)) {
+        vec_free(&frames);
+        vec_free(&types);
+        *out = {};
+        return false;
+    }
+    memcpy(out->frames, frames.data, (size_t)frames.count * sizeof(JvmStackMapFrame));
+    out->frame_count = frames.count;
+    if (types.count) {
+        memcpy(out->types, types.data, (size_t)types.count * sizeof(JvmVerifyType));
+        out->type_count = types.count;
+    }
+    vec_free(&frames);
+    vec_free(&types);
+    return true;
+}
+
+// ---- @kotlin.Metadata extraction ----
+
+bool jvm_kotlin_meta(const JvmClassFile* c, const u8* d, Arena* arena, KotlinMeta* out) {
+    *out = {};
+    if (!c || !d || !arena) return false;
+    const JvmAttr* a = jvm_class_attr(c, JATTR_RT_VISIBLE_ANNOTATIONS);
+    if (!a || a->len < 2 || (u64)a->off + a->len > c->size) return false;
+    VmReader r = vr_make(d, (u64)a->off + a->len, a->off);
+    const u16 n = vr_u16be(&r);
+    char t[128];
+    for (u32 i = 0; i < n && !r.bad; ++i) {
+        const u32 start = (u32)r.pos;
+        const u16 type = vr_u16be(&r);
+        jvm_cp_str(c, d, type, t, sizeof(t));
+        if (strcmp(t, "Lkotlin/Metadata;")) {
+            u32 pos = start;
+            char tmp[16];
+            if (!jvm_annotation_text(c, d, &pos, a->off + a->len, tmp, sizeof(tmp))) return false;
+            if (!vr_seek(&r, pos)) return false;
+            continue;
+        }
+        KotlinRaw raw = {};
+        Vec<const u8*> d1_ptrs = {};
+        Vec<u32> d1_lens = {};
+        Vec<const char*> d2_strs = {};
+        const u16 pairs = vr_u16be(&r);
+        for (u32 k = 0; k < pairs && !r.bad; ++k) {
+            char key[32];
+            jvm_cp_str(c, d, vr_u16be(&r), key, sizeof(key));
+            const u8 tag = vr_u8(&r);
+            if (tag == 'I') {
+                const u16 idx = vr_u16be(&r);
+                if (!strcmp(key, "k")) raw.kind = (u8)jvm_cp_u32(c, d, idx);
+            } else if (tag == '[') {
+                const u16 cnt = vr_u16be(&r);
+                const bool is_d1 = !strcmp(key, "d1");
+                const bool is_d2 = !strcmp(key, "d2");
+                const bool is_mv = !strcmp(key, "mv");
+                for (u32 e = 0; e < cnt && !r.bad; ++e) {
+                    const u8 et = vr_u8(&r);
+                    const u16 idx = vr_u16be(&r);
+                    if (et != 's' && et != 'I') { r.bad = true; break; }
+                    if (is_d1 && et == 's' && d1_ptrs.count < 4096) {
+                        u32 slen = 0;
+                        const u8* s = jvm_cp_utf8(c, d, idx, &slen);
+                        if (s) { vec_push(&d1_ptrs, s); vec_push(&d1_lens, slen); }
+                    } else if (is_d2 && et == 's' && d2_strs.count < 65536) {
+                        u32 slen = 0;
+                        const u8* s = jvm_cp_utf8(c, d, idx, &slen);
+                        if (s) {
+                            char* copy = arena_push_array<char>(arena, slen + 4);
+                            if (copy) {
+                                mutf8_to_utf8(s, slen, copy, slen + 4, nullptr);
+                                vec_push(&d2_strs, (const char*)copy);
+                            } else {
+                                vec_push(&d2_strs, (const char*)"");
+                            }
+                        } else {
+                            vec_push(&d2_strs, (const char*)"");
+                        }
+                    } else if (is_mv && et == 'I' && raw.mv_count < 3) {
+                        raw.mv[raw.mv_count++] = (i32)jvm_cp_u32(c, d, idx);
+                    }
+                }
+            } else if (tag == 'e') {
+                vr_skip(&r, 4);
+            } else if (tag == '@') {
+                r.bad = true;
+                break;
+            } else {
+                vr_skip(&r, 2);
+            }
+        }
+        raw.d1 = d1_ptrs.data;
+        raw.d1_len = d1_lens.data;
+        raw.d1_count = d1_ptrs.count;
+        raw.d2 = d2_strs.data;
+        raw.d2_count = d2_strs.count;
+        const bool ok = !r.bad && kotlin_meta_decode(&raw, arena, out);
+        vec_free(&d1_ptrs);
+        vec_free(&d1_lens);
+        vec_free(&d2_strs);
+        return ok;
+    }
+    return false;
 }

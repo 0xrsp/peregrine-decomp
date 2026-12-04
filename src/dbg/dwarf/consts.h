@@ -57,7 +57,7 @@ enum : u8 {
     DW_OP_reg31 = 0x6f, DW_OP_breg0 = 0x70, DW_OP_breg31 = 0x8f, DW_OP_regx = 0x90, DW_OP_fbreg = 0x91,
     DW_OP_bregx = 0x92, DW_OP_piece = 0x93, DW_OP_form_tls_address = 0x9b, DW_OP_call_frame_cfa = 0x9c,
     DW_OP_stack_value = 0x9f, DW_OP_addrx = 0xa1, DW_OP_constx = 0xa2, DW_OP_GNU_push_tls_address = 0xe0,
-    DW_OP_GNU_addr_index = 0xfb, DW_OP_GNU_const_index = 0xfc,
+    DW_OP_WASM_location = 0xed, DW_OP_GNU_addr_index = 0xfb, DW_OP_GNU_const_index = 0xfc,
 };
 
 enum : u8 {

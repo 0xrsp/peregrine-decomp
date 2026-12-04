@@ -99,9 +99,18 @@ bool ui_db_wanted() { return s_db_wanted.load(std::memory_order_relaxed); }
 void ui_db_wait(void* cv, u32 ms) { SleepConditionVariableSRW((CONDITION_VARIABLE*)cv, &s_db_lock, ms, 0); }
 
 // Worker: typed member paths under the database lock.
-static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap) {
+static bool worker_field(void* db, const char* ptr_type, u32 off, u32 size, char* path, u32 cap,
+                         char* ftype, u32 ftype_cap) {
     ui_db_lock_bg();
-    const bool ok = db_decomp_field(db, ptr_type, off, size, path, cap);
+    const bool ok = db_decomp_field(db, ptr_type, off, size, path, cap, ftype, ftype_cap);
+    ui_db_unlock_bg();
+    return ok;
+}
+
+// Worker: typed global data items under the database lock.
+static bool worker_data_type(void* db, Rva rva, char* type_buf, u32 cap) {
+    ui_db_lock_bg();
+    const bool ok = db_decomp_data_type(db, rva, type_buf, cap);
     ui_db_unlock_bg();
     return ok;
 }
@@ -377,8 +386,11 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
         const bool has_equates = db->tables[UT_EQUATE].count != 0;
         const bool has_inlines = db->tables[UT_INLINE].count != 0;
         const bool has_xtable = db->xtable != nullptr;
-        const bool has_fields = (an->prog && an->prog->il2 != nullptr) || db->tables[UT_TYPE].count != 0 ||
-                                db->tables[UT_PROTO].count != 0;
+        const bool has_fields = (an->prog && (an->prog->il2 != nullptr || an->prog->nao != nullptr ||
+                                              an->prog->gvm != nullptr || an->prog->pdb != nullptr ||
+                                              an->prog->dwarf != nullptr)) ||
+                                db->tables[UT_TYPE].count != 0 || db->tables[UT_PROTO].count != 0 ||
+                                db->tables[UT_DATATYPE].count != 0;
         ui_db_unlock_shared();
         opt.proto = worker_proto;
         opt.vars = has_stackvars ? worker_vars : nullptr;
@@ -387,6 +399,7 @@ bool decomp_ui_init(Decompiler* dc, const Analysis* an, Database* db, DecompType
         opt.const_user = has_equates ? db : nullptr;
         opt.inline_choice = has_inlines ? worker_inline : nullptr;
         opt.field = has_fields ? worker_field : nullptr;
+        opt.data_type = has_fields ? worker_data_type : nullptr;
         opt.table = has_xtable ? worker_table : worker_table_local;
         opt.user = db;
     }
@@ -719,6 +732,7 @@ void decomp_draw_options_body() {
         { DFO_CHAR, "Character literals 'c'" },
         { DFO_GOTO, "Fewer gotos" },
         { DFO_NAMES, "Role names for locals (fl1.. for bit flags)" },
+        { DFO_RUNTIME, "Collapse managed/AOT runtime guards & write barriers" },
     };
     for (const auto& p : passes) {
         bool on = !(g_settings.dc_fold_off & p.bit);
@@ -1781,8 +1795,11 @@ bool decomp_ui_function_text(Session* s, u32 func, Vec<char>* out) {
     const bool has_equates = db->tables[UT_EQUATE].count != 0;
     const bool has_inlines = db->tables[UT_INLINE].count != 0;
     const bool has_xtable = db->xtable != nullptr;
-    const bool has_fields = (s->an->prog && s->an->prog->il2 != nullptr) || db->tables[UT_TYPE].count != 0 ||
-                            db->tables[UT_PROTO].count != 0;
+    const bool has_fields = (s->an->prog && (s->an->prog->il2 != nullptr || s->an->prog->nao != nullptr ||
+                                             s->an->prog->gvm != nullptr || s->an->prog->pdb != nullptr ||
+                                             s->an->prog->dwarf != nullptr)) ||
+                            db->tables[UT_TYPE].count != 0 || db->tables[UT_PROTO].count != 0 ||
+                            db->tables[UT_DATATYPE].count != 0;
     opt.proto = db_decomp_proto;
     opt.vars = has_stackvars ? sync_vars : nullptr;
     opt.var_name = has_varnames ? sync_var_name : nullptr;
@@ -1790,6 +1807,7 @@ bool decomp_ui_function_text(Session* s, u32 func, Vec<char>* out) {
     opt.const_user = has_equates ? db : nullptr;
     opt.inline_choice = has_inlines ? db_decomp_inline : nullptr;
     opt.field = has_fields ? db_decomp_field : nullptr;
+    opt.data_type = has_fields ? db_decomp_data_type : nullptr;
     opt.table = has_xtable ? sync_table : worker_table_local;
     opt.user = db;
     s_vars_prog = s->an->prog;

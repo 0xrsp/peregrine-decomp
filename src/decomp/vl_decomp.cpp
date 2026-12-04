@@ -44,6 +44,16 @@ bool decomp_function_vm(Decompiler* d, u32 func, u32 flags, DecompOut* out) {
     const u32 fold = DFO_ALL & ~d->opt.fold_off;
     if (pir_fold_readable(f, (fold & DFO_CONST) != 0, (fold & DFO_BOOL) != 0)) pir_optimize(f);
     vl_fix_switches(f);
+    for (u32 i = 0; i < f->indirect.count; ++i) {
+        const PirIndirect& r = f->indirect.data[i];
+        DecompIndirect* o = vec_push(&out->indirect);
+        if (!o) break;
+        o->site = r.site;
+        o->is_call = r.is_call;
+        o->first = out->targets.count;
+        o->count = r.count;
+        for (u32 k = 0; k < r.count; ++k) vec_push(&out->targets, f->ind_targets.data[r.first + k]);
+    }
     const f64 t_opt = timer_now() - t;
     if (flags & DF_IL_SSA) decomp_il_text(f, &out->il[1]);
     t = timer_now();

@@ -10,6 +10,7 @@
 #include "core/arena.h"
 #include "core/file.h"
 #include "dbg/pdb/msf.h"
+#include "fmt/image.h"
 
 constexpr u32 PDB_NONE = 0xFFFFFFFFu;
 
@@ -395,8 +396,11 @@ u32 pdb_inline_lines(const Pdb* pdb, u32 site, PdbLineInfo* out, u32 cap);
 
 // ---- frames and registers (pdb_regs.cpp, pdb_program.cpp) ---------------------------------------------------
 
-const char* pdb_reg_name(u16 cv_reg);          // "rcx", "ebp", "xmm1", "r8d", "vframe"; null when unknown
-u8 pdb_reg_abi(u16 cv_reg);                    // AbiReg (arch/abi.h) of the full register (ecx -> AR_CX), 0xFF if none
+Arch pdb_machine_arch(u16 machine);            // IMAGE_FILE_MACHINE_* -> Arch
+const char* pdb_reg_name(Arch arch, u16 cv_reg);  // arch-aware: "x0"/"w0"/"r0"/"rcx"/"xmm1"/"vframe"; null when unknown
+const char* pdb_reg_name(u16 cv_reg);          // x86/x64 default wrapper
+u8 pdb_reg_abi(Arch arch, u16 cv_reg);         // arch-aware AbiReg (arch/abi.h) of the full register, 0xFF if none
+u8 pdb_reg_abi(u16 cv_reg);                    // x86/x64 default wrapper
 // Frame offset (DESIGN.md §6.6: from the stack pointer at entry, 0 = return-address slot) of [cv_reg + off] in
 // procedure `proc`. Known for x64 RSP (after the prologue: S_FRAMEPROC frame + saved-register bytes), x86 EBP
 // (standard frame) and x86 VFRAME (= the entry stack pointer); false otherwise (x64 RBP / R13 frames, x86 ESP).

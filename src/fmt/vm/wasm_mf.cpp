@@ -80,10 +80,15 @@ bool wasm_manifest(const MfSource* src, MfDoc* d) {
            w->tag_count, w->export_count, w->elem_count, w->data_count);
     if (w->start != VM_NONE) mf_kvf(d, sec, "start", "func %u %s", w->start, wasm_func_name(m, w->start, buf, sizeof(buf)));
     for (u32 i = 0; i < w->mem_count; ++i) {
-        char lim[96], key[32];
+        char lim[96], key[32], mapped_note[48] = "";
         snprintf(key, sizeof(key), "memory %u", i);
+        const bool is_mapped = w->mem_maps ? w->mem_maps[i].base != RVA_NONE : (i == 0 && w->mem_base != RVA_NONE);
+        if (is_mapped) {
+            if (i == 0) snprintf(mapped_note, sizeof(mapped_note), ", data mapped in .memory");
+            else snprintf(mapped_note, sizeof(mapped_note), ", data mapped in .memory_%u", i);
+        }
         mf_kvf(d, sec, key, "%s pages%s%s", limits_text(w->mems[i].lim, lim, sizeof(lim)), i < w->mem_imports ? " (imported)" : "",
-               i == 0 && w->mem_base != RVA_NONE ? ", data mapped in .memory" : "");
+               mapped_note);
     }
     for (u32 i = 0; i < w->table_count; ++i) {
         char lim[96], key[32], t[48];
@@ -271,7 +276,9 @@ bool elem_cell(CELL_ARGS) {
             buf[0] = 0;
             for (u32 i = 0; i < e.func_count && e.first_func + i < w->elem_func_count; ++i) {
                 char nm[96];
-                wasm_func_name(wmod(s), w->elem_funcs[e.first_func + i], nm, sizeof(nm));
+                const u32 fi = w->elem_funcs[e.first_func + i];
+                if (fi == VM_NONE) snprintf(nm, sizeof(nm), "ref.null");
+                else wasm_func_name(wmod(s), fi, nm, sizeof(nm));
                 if (n + strlen(nm) + 8 >= cap) { snprintf(buf + n, cap - n, " ..."); break; }
                 n += snprintf(buf + n, cap - n, "%s%s", i ? ", " : "", nm);
             }

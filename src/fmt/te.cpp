@@ -47,9 +47,13 @@ static void load_relocs(Image* img, Arena* arena, Rva dir, u32 size) {
                 const u16 e = rd16(blk + k);
                 const u32 type = e >> 12;
                 if (type == 4) { k += 2; continue; }                // IMAGE_REL_BASED_HIGHADJ extra word
-                if (type != 3 && type != 10) continue;              // HIGHLOW / DIR64
+                u32 width = 0;
+                if (type == 10) width = 8;                          // DIR64
+                else if (type == 3) width = 4;                      // HIGHLOW
+                else if (type == 5 || type == 7) width = 8;         // ARM_MOV32 / THUMB_MOV32
+                else continue;
                 const u64 site = (u64)page + (e & 0xFFF);
-                if (site + (type == 10 ? 8 : 4) > img->mem_size) continue;
+                if (site + width > img->mem_size) continue;
                 if (pass) img->relocs[n] = (Rva)site;
                 ++n;
             }
@@ -111,10 +115,14 @@ bool te_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptio
     const Rva reloc_dir = rd32(data + 24), debug_dir = rd32(data + 32);
     const u32 reloc_size = rd32(data + 28), debug_size = rd32(data + 36);
     switch (machine) {
-        case 0x14C: img->arch = ARCH_X86; break;
-        case 0x8664: img->arch = ARCH_X64; break;
+        case 0x014C: img->arch = ARCH_X86;   img->isa = ISA_X86;   img->abi = ABI_UEFI;       break;
+        case 0x8664: img->arch = ARCH_X64;   img->isa = ISA_X64;   img->abi = ABI_UEFI;       break;
+        case 0xAA64:
+        case 0xA641:
+        case 0xA64E: img->arch = ARCH_ARM64; img->isa = ISA_ARM64; img->abi = ABI_UEFI_ARM64; break;
+        case 0x01C4: img->arch = ARCH_ARM32; img->isa = ISA_THUMB; img->abi = ABI_UEFI_ARM32; break;
         default:
-            snprintf(err, err_cap, "unsupported TE machine type 0x%04X (only x86 / x86-64)", machine);
+            snprintf(err, err_cap, "unsupported TE machine type 0x%04X (only x86 / x86-64 / ARM / ARM64)", machine);
             return false;
     }
     if (stripped < TE_HDR) {
@@ -151,7 +159,6 @@ bool te_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptio
     memcpy(img->mem + shift, data, hdr_end);
     img->base = opts && opts->has_base ? opts->base : image_base;
     img->format = FMT_TE;
-    img->abi = ABI_UEFI;
     img->subsystem = data[5];
     img->segs = arena_push_array<Segment>(arena, nsec ? nsec : 1);
     if (!img->segs) { image_free(img); snprintf(err, err_cap, "out of memory"); return false; }
@@ -181,7 +188,8 @@ bool te_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptio
         s->file_size = (u32)n;
         if (n) memcpy(img->mem + s->rva, data + off, n);
     }
-    if (entry && entry < img->mem_size) img->entry = entry;
+    const Rva entry_rva = img->arch == ARCH_ARM32 ? (entry & ~1u) : entry;
+    if (entry && entry_rva < img->mem_size) img->entry = entry_rva;
     else if (entry) img_warn(img, "entry point 0x%X outside the image", entry);
     load_relocs(img, arena, reloc_dir, reloc_size);
     load_debug(img, debug_dir, debug_size, shift);

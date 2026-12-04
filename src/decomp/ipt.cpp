@@ -12,8 +12,6 @@ namespace {
 constexpr u32 IPT_PARAMS = 8;
 constexpr u32 IPT_TEXT = 40;
 constexpr u32 IPT_MAX_NEST = 2;         // callee of a callee
-constexpr u32 IPT_MAX_INSNS = 600;      // larger functions are not decompiled just for their types
-constexpr u32 IPT_MAX_CALLERS = 3;
 
 struct IptFunc {
     u8 state;                           // 0 unknown, 1 in progress, 2 decompiled (own types recorded)
@@ -239,6 +237,12 @@ void dc_types_body_purge(DecompTypeCache* c, u32 key) {
         }
 }
 
+bool decomp_types_is_done(const DecompTypeCache* c, u32 func) {
+    return c && !c->base && func < c->count && dc_observe(&c->f[func].state) == 2;
+}
+
+bool decomp_types_is_shared(const DecompTypeCache* c) { return c && c->shared; }
+
 // Decompiles `func` with a nested decompiler; its emitter records the types into the cache.
 static void infer(Decompiler* d, u32 func) {
     DecompTypeCache* c = d->opt.types;
@@ -251,6 +255,8 @@ static void infer(Decompiler* d, u32 func) {
     Decompiler nd;
     if (decomp_init_nested(&nd, d, &d->opt)) {
         nd.tr_kind = DRK_INFER;
+        if (nd.tr_mode == DTM_RECORD && nd.spec && nd.spec->infer_claim && func < nd.spec->count && nd.nest >= 1 && nd.nest <= 2)
+            nd.spec->infer_claim[(size_t)func * 2 + nd.nest - 1].store(1, std::memory_order_relaxed);
         decomp_function(&nd, func, DF_TYPES_ONLY, nd.tmp_out);
         decomp_free(&nd);
     }

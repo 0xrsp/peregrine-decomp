@@ -13,6 +13,7 @@ struct Pdb;
 struct ContainerList;
 struct Dwarf;
 struct DwarfSections;
+struct WasmSourceMap;
 struct GoPcln;
 struct Il2Info;
 struct NaoInfo;
@@ -39,6 +40,7 @@ struct Program {
     // DWARF / Go / Mach-O unwind seeds (dbg/dwarf/dwarf_program.cpp)
     Dwarf* dwarf;                                 // DWARF of the image or its separate debug file, null when none
     DwarfSections* dwarf_secs;
+    WasmSourceMap* wasm_sm;                       // Wasm Source Map v3 (fmt/vm/wasm_sourcemap.h), null when none
     GoPcln* go;                                   // Go pclntab, null for non-Go binaries
     NaoInfo* nao;                                 // .NET NativeAOT runtime metadata (analysis/nativeaot.h), or null
     GvmInfo* gvm;                                 // GraalVM native-image heap (analysis/graalvm.h), or null

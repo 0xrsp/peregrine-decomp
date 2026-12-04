@@ -168,9 +168,9 @@ static bool vslot_ok(const RttiCtx* c, Rva site, Rva* target) {
 
 bool rtti_scan(Builder* b) {
     const Image* img = b->img;
-    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return true;
+    if (img->arch != ARCH_X64 && img->arch != ARCH_X86 && img->arch != ARCH_ARM64 && img->arch != ARCH_ARM32) return true;
     if (!image_is_pe(img)) return itanium_rtti_scan(b);    // ELF / Mach-O: Itanium C++ ABI (rtti_itanium.cpp)
-    RttiCtx c ={ b, img, img->arch == ARCH_X64, img->arch == ARCH_X64 ? 8u : 4u };
+    RttiCtx c = { b, img, arch_is_64(img->arch), image_ptr_size(img) };
     DepthState* d = &b->d;
     ClassIndex ix = {};
     ix.cap = 64;
@@ -512,7 +512,7 @@ void rtti_name_functions(Builder* b) {
     const Image* img = b->img;
     const DepthState* d = &b->d;
     if (!d->vtables.count || !d->classes.count || !b->funcs.count) return;
-    const u32 ptr = img->arch == ARCH_X64 ? 8u : 4u;
+    const u32 ptr = image_ptr_size(img);
     RttiSlotOwner* owners = (RttiSlotOwner*)calloc(b->funcs.count, sizeof(RttiSlotOwner));
     if (!owners) return;
 

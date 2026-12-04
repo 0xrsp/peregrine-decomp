@@ -3,7 +3,7 @@
   "serverInfo": {
     "name": "peregrine",
     "title": "Peregrine binary analysis",
-    "version": "0.3.0"
+    "version": "0.3.1"
   },
   "instructions": "Peregrine: x86 / x64 binary analysis (PE, ELF, Mach-O, raw). Addresses are hex virtual addresses (0x optional) or names (exports, imports, sub_<va>, loc_<va>, user names). If no program is open, call open_binary first. List tools page with cursor / limit (follow next_cursor). Edits (rename, set_comment, define, create_function, ...) are recorded with source=agent, are undoable and visible to the user; call save to write the database. Pass json=true to any tool for JSON output.",
   "toolCount": 129,

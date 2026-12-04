@@ -11,7 +11,7 @@ static constexpr u32 MAX_LINE_BYTES = 16u << 20;
 static constexpr u32 MAX_BATCH_ITEMS = 128;
 
 static const char* SERVER_NAME = "peregrine";
-static const char* SERVER_VERSION = "0.3.0";
+static const char* SERVER_VERSION = "0.3.1";
 static const char* INSTRUCTIONS =
     "Peregrine: x86 / x64 binary analysis (PE, ELF, Mach-O, raw). Addresses are hex virtual addresses "
     "(0x optional) or names (exports, imports, sub_<va>, loc_<va>, user names). If no program is open, call "

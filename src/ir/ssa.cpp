@@ -299,6 +299,7 @@ bool pir_split_irreducible(PirFunc* f) {
         if (nent < 2) {
             if (nskipped < 64) skipped[nskipped++] = irred_h;
             A->used = mark;
+            if (!is_skipped(irred_h)) break;        // no room to remember it: the next pass would find it again
             continue;
         }
 
@@ -312,7 +313,6 @@ bool pir_split_irreducible(PirFunc* f) {
             for (u32 si = 0; si < nent; ++si) {
                 if (si == mi || entries[si] == f->entry) continue;
                 const u32 e_sec = entries[si];
-                memset(sub_mark, 0, nb);
                 u32 sub[MAX_SUB_BLOCKS];
                 u32 nsub = 0, nops = 0;
                 bool ok = true;
@@ -335,6 +335,7 @@ bool pir_split_irreducible(PirFunc* f) {
                         if (v < nb && in_scc[v] && v != e_main && !sub_mark[v]) { sub_mark[v] = 1; q[qt++] = v; }
                     }
                 }
+                for (u32 k = 0; k < qt; ++k) sub_mark[q[k]] = 0;     // the next pair starts clean (no nb-wide memset)
                 if (ok && nsub && (best_nsub == NONE || nsub < best_nsub || (nsub == best_nsub && nops < best_nops))) {
                     best_nsub = nsub;
                     best_nops = nops;
@@ -346,6 +347,7 @@ bool pir_split_irreducible(PirFunc* f) {
             for (u32 u = 0; u < nb && nskipped < 64; ++u)
                 if (in_scc[u] && !is_skipped(u)) skipped[nskipped++] = u;
             A->used = mark;
+            if (!is_skipped(irred_h)) break;
             continue;
         }
 

@@ -560,3 +560,45 @@ TEST(test_decomp_ir_cfg_passes, "decomp IR CFG passes: pir_prop_conds, pir_threa
 
     synth_free(&s);
 }
+
+// More unsplittable irreducible loops than pir_split_irreducible remembers as skipped: it used to find the first one it
+// could not record again and again forever (the GUI's background decompile stalled with every worker spinning).
+TEST(test_decomp_ir_split_many, "decomp IR: pir_split_irreducible stops on many unsplittable irreducible loops") {
+    SynthImg s;
+    if (!synth_init(&s, ARCH_X64, ABI_WIN64, 0x140000000ull, "entry:\n  xor eax, eax\n  ret\n")) return;
+    PirFunc f = {};
+    pir_reset(&f);
+    f.an = &s.a;
+    f.prog = &s.p;
+    f.dc = &s.d;
+    f.arch = ARCH_X64;
+    f.ptr = 8;
+    f.cc = abi_cc(ACC_WIN64);
+
+    // Region k: d -> {x, y}, x -> {y, next}, y -> {x, next}; x and y are too big to duplicate (> 48 ops).
+    constexpr u32 REGIONS = 40, BODY_OPS = 50;
+    const u32 ax_loc = pir_reg_loc(&f, AR_AX);      // (may grow `locs`: not inside the subscript)
+    const u32 ax = f.locs.data[ax_loc].val;
+    const u32 c1 = pir_const(&f, 1, 8);
+    for (u32 k = 0; k < REGIONS; ++k) {
+        const u32 d = k * 3, x = d + 1, y = d + 2, next = d + 3;
+        for (u32 b = d; b <= y; ++b) {
+            ir_add_block(&f, 0x1000 + b * 0x10);
+            const u32 t = pir_new_val(&f, V_SSA, 1, NONE);
+            const u32 cmp[2] = { ax, c1 };
+            for (u32 i = 0; b != d && i < BODY_OPS; ++i) ir_emit(&f, b, P_ADD, 8, ax, cmp, 2);
+            ir_emit(&f, b, P_ULT, 1, t, cmp, 2);
+            ir_emit(&f, b, P_CBRANCH, 0, NONE, &t, 1);
+            const u32 succ[2] = { b == d ? x : b == x ? y : x, b == d ? y : next };
+            ir_set_succs(&f, b, succ, 2);
+        }
+    }
+    const u32 last = ir_add_block(&f, 0x1000 + REGIONS * 3 * 0x10);
+    ir_emit(&f, last, P_RET, 0, NONE, &ax, 1);
+    pir_build_cfg_info(&f);
+
+    CHECK(!pir_split_irreducible(&f));
+    CHECKF(f.blocks.count == REGIONS * 3 + 1, "expected no duplicated blocks, got %u", f.blocks.count);
+    pir_free(&f);
+    synth_free(&s);
+}

@@ -55,18 +55,21 @@ NOINLINE int arm_recursive(int n) {
     return n * arm_recursive(n - 1) + (n & 3);
 }
 
-// Dense switch (9 arms): produces jump table on ARM64 / ARM32, TBB/TBH on Thumb-2.
-NOINLINE int arm_switch_dense(int x) {
+// Dense switch (12 non-trivial arms): produces jump table on ARM64 / ARM32, TBB/TBH on Thumb-2.
+NOINLINE int arm_switch_dense(int x, int y) {
     switch (x) {
-        case 0: return arm_leaf_add(x, 11);
-        case 1: return arm_arith(x, 23, g_arm_counter);
-        case 2: return x * 37 + 1;
-        case 3: return arm_recursive(x + 2);
-        case 4: return x * 59 - 7;
-        case 5: return arm_leaf_add(x ^ 61, 3);
-        case 6: return x * 79 + 13;
-        case 7: return arm_arith(x, 83, 5);
-        case 8: return x * 97 - 19;
+        case 0: return arm_leaf_add(y, 11);
+        case 1: return arm_arith(y, 23, g_arm_counter);
+        case 2: return arm_leaf_add(y ^ 17, g_arm_counter + 2);
+        case 3: return arm_recursive((y & 3) + 2);
+        case 4: return arm_arith(y + 5, 59, g_arm_counter);
+        case 5: return arm_leaf_add(y ^ 61, 3);
+        case 6: return arm_strlen(g_arm_banner) + y;
+        case 7: return arm_arith(y, 83, 5);
+        case 8: return arm_leaf_add(y * 3, 19);
+        case 9: return arm_recursive((y & 1) + 3) + g_arm_counter;
+        case 10: return arm_arith(y ^ 7, 13, 29);
+        case 11: return arm_leaf_add(y + 41, g_arm_counter);
         default: return -1;
     }
 }
@@ -110,7 +113,7 @@ static NOINLINE int arm_op_add(int a, int b) { return a + b + g_arm_counter; }
 static NOINLINE int arm_op_sub(int a, int b) { return a - b + 1; }
 static NOINLINE int arm_op_mul(int a, int b) { return a * b; }
 static NOINLINE int arm_op_xor(int a, int b) { return (a ^ b) + 2; }
-arm_op_fn const g_arm_ops[4] = { arm_op_add, arm_op_sub, arm_op_mul, arm_op_xor };
+arm_op_fn g_arm_ops[4] = { arm_op_add, arm_op_sub, arm_op_mul, arm_op_xor };
 
 NOINLINE int arm_indirect_dispatch(int op, int a, int b) {
     return g_arm_ops[op & 3](a, b);
@@ -124,7 +127,7 @@ NOINLINE int arm_frame_heavy(int seed) {
     for (int i = 0; i < 8; ++i) vals[i] = buf[i * 4];
     ArmPoint pt = { seed, seed + 2, 5, 1.25 };
     int r = arm_loop_sum(vals, 8) + arm_struct_eval(&pt);
-    r += arm_switch_dense(seed & 7) + arm_switch_sparse(seed * 100);
+    r += arm_switch_dense(seed & 15, seed) + arm_switch_sparse(seed * 100);
     r += arm_varargs_sum(4, seed, seed + 1, seed + 2, seed + 3);
     r += arm_indirect_dispatch(seed, 9, 4);
     r += (int)arm_fp_mix((double)seed, 1.5, 2.0f);

@@ -1051,15 +1051,31 @@ u8 listing_reg_family(const char* s, u32 len) {
     for (u32 f = 0; f < 8; ++f)
         for (u32 k = 0; k < 5 && gpr[f][k]; ++k)
             if (eq_lower(s, len, gpr[f][k])) return (u8)(1 + f);
-    if (eq_lower(s, len, "rip") || eq_lower(s, len, "eip") || eq_lower(s, len, "ip")) return 17;
+    if (eq_lower(s, len, "rip") || eq_lower(s, len, "eip") || eq_lower(s, len, "ip") || eq_lower(s, len, "pc")) return 17;
+    if (eq_lower(s, len, "wsp")) return 5;
+    if (eq_lower(s, len, "fp")) return 169;
+    if (eq_lower(s, len, "lr")) return 170;
+    if (eq_lower(s, len, "xzr") || eq_lower(s, len, "wzr")) return 171;
+    if (eq_lower(s, len, "cpsr") || eq_lower(s, len, "apsr") || eq_lower(s, len, "spsr") ||
+        eq_lower(s, len, "fpscr") || eq_lower(s, len, "nzcv"))
+        return 172;
     const char c0 = (char)(s[0] | 0x20);
-    if (c0 == 'r') {        // r8..r15 with an optional d / w / b suffix
+    if (c0 == 'r') {        // r8..r15 with optional d / w / b suffix, or ARM r0..r7
         u32 n = len;
         const char last = (char)(s[len - 1] | 0x20);
         if (last == 'd' || last == 'w' || last == 'b') --n;
         const i32 v = parse_num(s + 1, n - 1);
         if (v >= 8 && v <= 15) return (u8)(9 + (v - 8));
+        if (n == len && v >= 0 && v <= 7) return (u8)(140 + v);
         return 0;
+    }
+    if (c0 == 'x' || c0 == 'w') {           // ARM64 x0..x30 / w0..w30 (same family per register number)
+        const i32 v = parse_num(s + 1, len - 1);
+        if (v >= 0 && v <= 30) return (u8)(140 + v);
+    }
+    if (c0 == 'v' || c0 == 'q' || c0 == 'd' || c0 == 's' || c0 == 'h' || c0 == 'b') {    // ARM FP/SIMD v0..v31 etc.
+        const i32 v = parse_num(s + 1, len - 1);
+        if (v >= 0 && v <= 31) return (u8)(180 + v);
     }
     struct Bank { const char* prefix; u32 plen; i32 max; u8 base; };
     static const Bank banks[] = {
@@ -1286,8 +1302,14 @@ static void put_insn_text(LsLineText* t, const ListingIndex* ix, Rva insn, const
             const char* name = equates ? db_equate_for(db, insn, operand, v, v > 0xFFFFFFFFull ? 8 : 4, eq, sizeof(eq)) : nullptr;
             const char* slot = !name && depth > 0 && stack_vars ? stack_operand_name(db, a, insn, operand, eq, sizeof(eq)) : nullptr;
             if (slot) {
-                // [rbp-0x10] -> [rbp+name]: the name stands for the whole displacement.
-                if (t->len && t->text[t->len - 1] == '-') t->text[t->len - 1] = '+';
+                // [rbp-0x10] -> [rbp+name], [x29, #-0x10] -> [x29, #name]: the name stands for the whole displacement.
+                if (t->len >= 2 && t->text[t->len - 2] == '#' && t->text[t->len - 1] == '-') {
+                    --t->len;
+                    t->text[t->len] = 0;
+                    if (t->tok_count && t->toks[t->tok_count - 1].start == t->len) --t->tok_count;
+                } else if (t->len && t->text[t->len - 1] == '-') {
+                    t->text[t->len - 1] = '+';
+                }
                 put(t, slot, (u32)strlen(slot), LT_LABEL, RVA_NONE);
             } else if (name) put(t, name, (u32)strlen(name), LT_NUM, RVA_NONE);
             else put(t, s + i, j - i, LT_NUM, ref);
@@ -1619,8 +1641,11 @@ void listing_format(ListingIndex* ix, const LsLine* line, const ListingFormat* f
             } else {
                 const u8 isa = an_isa_at(a, r);
                 if (isa_is_arm(isa)) {
-                    arch_format(isa, img->mem + r, left < 4 ? left : 4, img->base + r, buf, sizeof(buf),
-                                capture_symbolize, &cap);
+                    IsaCtx ic;
+                    isa_ctx_at(img, r, &ic);
+                    if (!isa_desc(isa) || !isa_format_text(&ic, isa, r, buf, sizeof(buf), capture_symbolize, &cap))
+                        arch_format(isa, img->mem + r, left < 4 ? left : 4, img->base + r, buf, sizeof(buf),
+                                    capture_symbolize, &cap);
                 } else {
                     const u64 cs = a->seg_run_count ? an_cs_base(a, r) : X86_CS_UNKNOWN;
                     x86_format_cs(img->arch, img->mem + r, left < 15 ? left : 15, img->base + r, cs, buf, sizeof(buf),

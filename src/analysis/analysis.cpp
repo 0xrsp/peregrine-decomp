@@ -123,7 +123,9 @@ static void free_builder(Builder* b) {
     vec_free(&b->work);
     vec_free(&b->call_work);
     vec_free(&b->work_cs);
+    vec_free(&b->work_isa);
     vec_free(&b->seg_runs);
+    vec_free(&b->isa_runs);
     vec_free(&b->insns);
     vec_free(&b->insns_spare);
     for (u32 i = 0; i < ARRAY_COUNT(b->slice_insns); ++i) {
@@ -230,6 +232,8 @@ static bool snapshot_round(const Builder* b, Analysis* pv) {
     pv->sig_hit_count = b->sig_hits.count;
     pv->seg_runs = copy_out(&plan, b->seg_runs);
     pv->seg_run_count = pv->seg_runs ? b->seg_runs.count : 0;
+    pv->isa_runs = b->isa_runs.count ? copy_out(&plan, b->isa_runs) : nullptr;
+    pv->isa_run_count = pv->isa_runs ? b->isa_runs.count : 0;
     pv->overlaps = b->overlaps.count ? copy_out(&plan, b->overlaps) : nullptr;
     pv->overlap_count = pv->overlaps ? b->overlaps.count : 0;
     const DepthState& d = b->d;
@@ -244,7 +248,7 @@ static bool snapshot_round(const Builder* b, Analysis* pv) {
     pv->labels = copy_out(&plan, d.labels);
     pv->label_count = d.labels.count;
     bool ok = pv->bytes && pv->insns && pv->blocks && pv->edges && pv->funcs && pv->xrefs && pv->xrefs_by_from &&
-              pv->strings && pv->sig_hits && pv->seg_runs && (!b->overlaps.count || pv->overlaps) && pv->switches &&
+              pv->strings && pv->sig_hits && pv->seg_runs && (!b->isa_runs.count || pv->isa_runs) && (!b->overlaps.count || pv->overlaps) && pv->switches &&
               pv->eh.funcs && pv->eh.scopes && pv->eh.tries && pv->eh.catches && pv->eh.unwinds && pv->eh.ips &&
               pv->eh.funclets && pv->eh.sites && pv->rtti.classes && pv->rtti.bases && pv->rtti.vtables && pv->labels;
     if (!ok) { analysis_free(pv); return false; }
@@ -542,7 +546,10 @@ bool analysis_run(const Program* p, Analysis* a, AnalysisProgress* progress, con
         a->stats.sig_matches = b.sig_hits.count;
         a->seg_runs = copy_out(&plan, b.seg_runs);
         a->seg_run_count = a->seg_runs ? b.seg_runs.count : 0;
-        ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings;
+        a->isa_runs = b.isa_runs.count ? copy_out(&plan, b.isa_runs) : nullptr;
+        a->isa_run_count = a->isa_runs ? b.isa_runs.count : 0;
+        ok = a->insns && a->blocks && a->edges && a->funcs && a->xrefs && a->xrefs_by_from && a->strings &&
+             (!b.isa_runs.count || a->isa_runs);
         const DepthState& d = b.d;
         a->switches = copy_out(&plan, d.switches);
         a->switch_count = d.switches.count;

@@ -128,7 +128,7 @@ struct Fh3 {
 }  // namespace
 
 static bool read_fh3(const Image* img, Rva fi, Fh3* out) {
-    const bool x64 = img->arch == ARCH_X64;
+    const bool x64 = arch_is_64(img->arch);
     u32 w[7];
     for (u32 i = 0; i < 7; ++i)
         if (!rd32(img, (u64)fi + i * 4, &w[i])) return false;
@@ -153,9 +153,9 @@ static bool read_fh3(const Image* img, Rva fi, Fh3* out) {
     return true;
 }
 
-// Code pointer inside FuncInfo tables: x86 absolute (relocated), x64 RVA.
+// Code pointer inside FuncInfo tables: x86 absolute (relocated), x64 / ARM64 RVA.
 static Rva code_ptr(const Image* img, Rva site) {
-    if (img->arch == ARCH_X64) {
+    if (arch_is_64(img->arch)) {
         u32 v;
         return rd32(img, site, &v) && v && exec_at(img, v) ? v : RVA_NONE;
     }
@@ -164,7 +164,7 @@ static Rva code_ptr(const Image* img, Rva site) {
 }
 
 static Rva data_ptr(const Image* img, Rva site) {
-    if (img->arch == ARCH_X64) {
+    if (arch_is_64(img->arch)) {
         u32 v;
         return rd32(img, site, &v) && v && v < img->mem_size ? v : RVA_NONE;
     }
@@ -185,7 +185,7 @@ static void funclet(Builder* b, Rva start, Rva parent, u8 kind) {
 // (normally .pdata functions) are seeded when nothing reached them. Build mode: appends the records.
 static void walk_fh3(Builder* b, const Fh3& fh, Rva anchor, EhSink* sink) {
     const Image* img = b->img;
-    const bool x64 = img->arch == ARCH_X64;
+    const bool x64 = arch_is_64(img->arch);
     for (i32 s = 0; s < fh.max_state; ++s) {
         const Rva e = fh.unwind_map + (Rva)s * 8;
         u32 to;
@@ -474,18 +474,8 @@ static u32 c_scope_count(const Image* img, Rva data, Rva root) {
     return n;
 }
 
-static void x64_func(Builder* b, const RtFunc* rt, EhSink* sink) {
+static void pe64_eh_data(Builder* b, Rva root, Rva handler, Rva data, EhSink* sink) {
     const Image* img = b->img;
-    u8 h[4];
-    if ((u64)rt->unwind + 4 > img->mem_size || (rt->unwind & 3)) return;
-    memcpy(h, img->mem + rt->unwind, 4);
-    const u8 flags = h[0] >> 3;
-    if ((flags & 4) || !(flags & 3)) return;
-    const Rva hrva = rt->unwind + 4 + (((u32)h[2] + 1) & ~1u) * 2;
-    u32 handler;
-    if (!rd32(img, hrva, &handler) || !exec_at(img, handler)) return;
-    const Rva data = hrva + 4;
-    const Rva root = rt->begin;
     EhFunc f = {};
     f.func = root;
     f.handler = handler;
@@ -547,15 +537,59 @@ static void x64_func(Builder* b, const RtFunc* rt, EhSink* sink) {
     if (sink) vec_push(&b->d.eh_funcs, f);
 }
 
+static void x64_func(Builder* b, const RtFunc* rt, EhSink* sink) {
+    const Image* img = b->img;
+    u8 h[4];
+    if ((u64)rt->unwind + 4 > img->mem_size || (rt->unwind & 3)) return;
+    memcpy(h, img->mem + rt->unwind, 4);
+    const u8 flags = h[0] >> 3;
+    if ((flags & 4) || !(flags & 3)) return;
+    const Rva hrva = rt->unwind + 4 + (((u32)h[2] + 1) & ~1u) * 2;
+    u32 handler;
+    if (!rd32(img, hrva, &handler) || !exec_at(img, handler)) return;
+    pe64_eh_data(b, rt->begin, handler, hrva + 4, sink);
+}
+
+// PE ARM64 unpacked .xdata (flag == 0) with bit 20 (X == 1, Exception Data Present).
+static void arm64_func(Builder* b, const RtFunc* rt, EhSink* sink) {
+    const Image* img = b->img;
+    if (!rt->unwind || (rt->unwind & 3u) != 0) return;
+    u32 hdr = 0;
+    if (!rd32(img, rt->unwind, &hdr)) return;
+    if (((hdr >> 18) & 3u) != 0) return;            // Version != 0
+    if (((hdr >> 20) & 1u) == 0) return;            // X == 0 (no exception data)
+    const bool epilog_in_hdr = ((hdr >> 21) & 1u) != 0;
+    u32 epilog_count = (hdr >> 22) & 0x1Fu;
+    u32 code_words = (hdr >> 27) & 0x1Fu;
+    u64 off = (u64)rt->unwind + 4;
+    if (epilog_count == 0 && code_words == 0) {
+        u32 ext = 0;
+        if (!rd32(img, off, &ext)) return;
+        epilog_count = ext & 0xFFFFu;
+        code_words = (ext >> 16) & 0xFFu;
+        off += 4;
+    }
+    if (!epilog_in_hdr) off += (u64)epilog_count * 4;
+    off += (u64)code_words * 4;                     // 4-byte aligned
+    if (off + 4 > img->mem_size) return;
+    const Rva hrva = (Rva)off;
+    u32 handler = 0;
+    if (!rd32(img, hrva, &handler) || !exec_at(img, handler)) return;
+    pe64_eh_data(b, rt->begin, handler, hrva + 4, sink);
+}
+
 u32 eh_seed(Builder* b) {
     const Image* img = b->img;
     if (!image_is_pe(img)) return itanium_eh_seed(b);   // ELF / Mach-O landing pads (eh_itanium.cpp)
     if (img->arch == ARCH_X86) return eh_seed_x86(b);
-    if (img->arch != ARCH_X64 || b->d.eh_x64_seeded) return 0;
+    if ((img->arch != ARCH_X64 && img->arch != ARCH_ARM64) || b->d.eh_x64_seeded) return 0;
     b->d.eh_x64_seeded = true;
     const u32 before = b->work.count;
-    for (u32 i = 0; i < img->rtfunc_count; ++i)
-        if (img->rtfuncs[i].root == img->rtfuncs[i].begin) x64_func(b, &img->rtfuncs[i], nullptr);
+    for (u32 i = 0; i < img->rtfunc_count; ++i) {
+        if (img->rtfuncs[i].root != img->rtfuncs[i].begin) continue;
+        if (img->arch == ARCH_ARM64) arm64_func(b, &img->rtfuncs[i], nullptr);
+        else x64_func(b, &img->rtfuncs[i], nullptr);
+    }
     return b->work.count - before;
 }
 
@@ -590,12 +624,13 @@ bool eh_build(Builder* b) {
     DepthState* d = &b->d;
     if (!image_is_pe(img)) {
         if (!itanium_eh_build(b)) return false;         // ELF / Mach-O: LSDAs (eh_itanium.cpp)
-    } else if (img->arch == ARCH_X64) {
+    } else if (img->arch == ARCH_X64 || img->arch == ARCH_ARM64) {
         for (u32 i = 0; i < img->rtfunc_count; ++i) {
             const RtFunc* rt = &img->rtfuncs[i];
             if (rt->root != rt->begin) continue;
             EhSink sink = { b, nullptr, rt->begin };
-            x64_func(b, rt, &sink);
+            if (img->arch == ARCH_ARM64) arm64_func(b, rt, &sink);
+            else x64_func(b, rt, &sink);
         }
     } else if (img->arch == ARCH_X86) {
         for (u32 i = 0; i < d->seh_refs.count; ++i) {

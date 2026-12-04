@@ -6,6 +6,8 @@
 #include "analysis/apihash.h"
 #include "analysis/dynimport.h"
 #include "analysis/dynimport_internal.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "core/arena.h"
 #include "core/file.h"
 #include "core/sort.h"
@@ -17,12 +19,55 @@
 
 namespace {
 
+constexpr u8 SCK_SVC = 7;
+constexpr u8 SCABI_LINUX_ARM64 = 3;
+constexpr u8 SCABI_LINUX_ARM32 = 4;
+constexpr u8 SCABI_DARWIN_ARM64 = 5;
+
 struct SyscallName {
     u32 nr;
     const char* name;
 };
 
 #include "analysis/syscalls_linux.inc"
+#include "analysis/syscalls_linux_arm64.inc"
+#include "analysis/syscalls_linux_arm32.inc"
+
+// Darwin / XNU BSD syscall numbers (xnu/bsd/kern/syscalls.master), sorted ascending.
+static const SyscallName DARWIN_BSD[] = {
+    { 1, "exit" }, { 2, "fork" }, { 3, "read" }, { 4, "write" }, { 5, "open" }, { 6, "close" },
+    { 7, "wait4" }, { 9, "link" }, { 10, "unlink" }, { 12, "chdir" }, { 13, "fchdir" }, { 14, "mknod" },
+    { 15, "chmod" }, { 16, "chown" }, { 20, "getpid" }, { 23, "setuid" }, { 24, "getuid" }, { 25, "geteuid" },
+    { 26, "ptrace" }, { 27, "recvmsg" }, { 28, "sendmsg" }, { 29, "recvfrom" }, { 30, "accept" },
+    { 31, "getpeername" }, { 32, "getsockname" }, { 33, "access" }, { 34, "chflags" }, { 35, "fchflags" },
+    { 36, "sync" }, { 37, "kill" }, { 39, "getppid" }, { 41, "dup" }, { 42, "pipe" }, { 43, "getegid" },
+    { 46, "sigaction" }, { 47, "getgid" }, { 48, "sigprocmask" }, { 54, "ioctl" }, { 55, "reboot" },
+    { 57, "symlink" }, { 58, "readlink" }, { 59, "execve" }, { 60, "umask" }, { 61, "chroot" },
+    { 65, "msync" }, { 66, "vfork" }, { 73, "munmap" }, { 74, "mprotect" }, { 75, "madvise" },
+    { 78, "mincore" }, { 79, "getgroups" }, { 80, "setgroups" }, { 81, "getpgrp" }, { 82, "setpgid" },
+    { 90, "dup2" }, { 92, "fcntl" }, { 93, "select" }, { 95, "fsync" }, { 96, "setpriority" },
+    { 97, "socket" }, { 98, "connect" }, { 100, "getpriority" }, { 104, "bind" }, { 105, "setsockopt" },
+    { 106, "listen" }, { 116, "gettimeofday" }, { 117, "getrusage" }, { 118, "getsockopt" }, { 120, "readv" },
+    { 121, "writev" }, { 123, "fchown" }, { 124, "fchmod" }, { 126, "setreuid" }, { 127, "setregid" },
+    { 128, "rename" }, { 131, "flock" }, { 132, "mkfifo" }, { 133, "sendto" }, { 134, "shutdown" },
+    { 135, "socketpair" }, { 136, "mkdir" }, { 137, "rmdir" }, { 138, "utimes" }, { 147, "setsid" },
+    { 153, "pread" }, { 154, "pwrite" }, { 181, "setgid" }, { 182, "setegid" }, { 183, "seteuid" },
+    { 188, "stat" }, { 189, "fstat" }, { 190, "lstat" }, { 191, "pathconf" }, { 192, "fpathconf" },
+    { 194, "getrlimit" }, { 195, "setrlimit" }, { 196, "getdirentries" }, { 197, "mmap" }, { 199, "lseek" },
+    { 200, "truncate" }, { 201, "ftruncate" }, { 202, "sysctl" }, { 203, "mlock" }, { 204, "munlock" },
+    { 220, "getattrlist" }, { 266, "shm_open" }, { 267, "shm_unlink" }, { 327, "issetugid" },
+    { 338, "stat64" }, { 339, "fstat64" }, { 340, "lstat64" }, { 344, "getdirentries64" },
+    { 360, "bsdthread_create" }, { 361, "bsdthread_terminate" }, { 362, "kqueue" }, { 363, "kevent" },
+    { 369, "kevent64" }, { 372, "thread_selfid" }, { 374, "kevent_qos" }, { 398, "open_nocancel" },
+    { 399, "close_nocancel" }, { 400, "wait4_nocancel" }, { 401, "recvmsg_nocancel" },
+    { 402, "sendmsg_nocancel" }, { 403, "recvfrom_nocancel" }, { 404, "accept_nocancel" },
+    { 405, "msync_nocancel" }, { 406, "fcntl_nocancel" }, { 407, "select_nocancel" }, { 408, "fsync_nocancel" },
+    { 409, "connect_nocancel" }, { 411, "readv_nocancel" }, { 412, "writev_nocancel" },
+    { 413, "sendto_nocancel" }, { 414, "pread_nocancel" }, { 415, "pwrite_nocancel" }, { 463, "openat" },
+    { 464, "openat_nocancel" }, { 465, "renameat" }, { 466, "faccessat" }, { 467, "fchmodat" },
+    { 468, "fchownat" }, { 469, "fstatat" }, { 470, "fstatat64" }, { 471, "linkat" }, { 472, "unlinkat" },
+    { 473, "readlinkat" }, { 474, "symlinkat" }, { 475, "mkdirat" }, { 500, "getentropy" },
+};
 
 constexpr u32 MAX_TRACK_BLOCKS = 4;
 
@@ -169,6 +214,155 @@ u32 eax_value(const Analysis* a, const u32* preds, u32 ii) {
     return NONE;
 }
 
+// Tracks an ARM64 GPR (`target_reg`, e.g. X8 for Linux or X16 for Darwin) backward to a constant.
+u32 arm64_reg_const(const Analysis* a, const u32* preds, u32 ii, u8 target_reg) {
+    const Image* img = &a->prog->img;
+    u32 blk = a->insns[ii].block;
+    u32 j = ii;
+    u8 reg = target_reg;
+    u64 known_mask = 0, known_val = 0;
+    for (u32 hop = 0; hop < MAX_TRACK_BLOCKS && blk < a->block_count; ++hop) {
+        const Block& b = a->blocks[blk];
+        while (j > b.first_insn) {
+            --j;
+            const Insn& in = a->insns[j];
+            if (in.rva >= img->mem_size) return NONE;
+            if (in.flow == FLOW_CALL || in.flow == FLOW_CALL_IND || in.flow == FLOW_CALL_NORET) {
+                if (reg <= 18) return NONE;
+                continue;
+            }
+            const u32 left = img->mem_size - in.rva;
+            Arm64Insn ai;
+            if (!arm64_decode_full(img->mem + in.rva, left < 4 ? left : 4, img->base + in.rva, &ai)) return NONE;
+            if (ai.nops == 0) continue;
+            // Ignore instructions that don't write ops[0] as a GPR (stores, compares, branches).
+            if (ai.mem_access == MEM_WRITE ||
+                ai.op == A64_CMP || ai.op == A64_CMN || ai.op == A64_TST ||
+                ai.op == A64_CBZ || ai.op == A64_CBNZ || ai.op == A64_TBZ || ai.op == A64_TBNZ ||
+                ai.op == A64_BR || ai.op == A64_BLR || ai.op == A64_RET)
+                continue;
+            const bool pair_load = ai.op == A64_LDP || ai.op == A64_LDPSW || ai.op == A64_LDNP;
+            if (pair_load && ai.nops >= 2 && ai.ops[1].kind == A64O_REG &&
+                (ai.ops[1].reg_class == A64R_X || ai.ops[1].reg_class == A64R_W) && ai.ops[1].reg == reg)
+                return NONE;
+            const Arm64Operand& d = ai.ops[0];
+            if (d.kind != A64O_REG || (d.reg_class != A64R_X && d.reg_class != A64R_W) || d.reg != reg) continue;
+            if (ai.op == A64_MOVK && ai.nops >= 2 && ai.ops[1].kind == A64O_IMM) {
+                const u32 sh = ai.ops[1].shift_amt < 64 ? ai.ops[1].shift_amt : 0;
+                const u64 raw = (u64)ai.ops[1].imm;
+                const u64 chunk = (sh > 0 && raw <= 0xFFFFu) ? (raw << sh) : raw;
+                const u64 bits = (0xFFFFull << sh) & ~known_mask;
+                known_val |= chunk & bits;
+                known_mask |= bits;
+                continue;
+            }
+            if ((ai.op == A64_MOVZ || ai.op == A64_MOV) && ai.nops >= 2 && ai.ops[1].kind == A64O_IMM) {
+                const u32 sh = (ai.ops[1].shift == A64SH_LSL && ai.ops[1].shift_amt < 64) ? ai.ops[1].shift_amt : 0;
+                const u64 raw = (u64)ai.ops[1].imm;
+                const u64 base = (sh > 0 && raw <= 0xFFFFu) ? (raw << sh) : raw;
+                return (u32)((base & ~known_mask) | known_val);
+            }
+            if (ai.op == A64_MOVN && ai.nops >= 2 && ai.ops[1].kind == A64O_IMM) {
+                const u32 sh = (ai.ops[1].shift == A64SH_LSL && ai.ops[1].shift_amt < 64) ? ai.ops[1].shift_amt : 0;
+                const u64 raw = (u64)ai.ops[1].imm;
+                const u64 shifted = (sh > 0 && raw <= 0xFFFFu) ? (raw << sh) : raw;
+                const u64 base = d.reg_class == A64R_W ? (u64)(u32)(~shifted) : ~shifted;
+                return (u32)((base & ~known_mask) | known_val);
+            }
+            if (ai.op == A64_ORR && ai.nops >= 3 && ai.ops[1].kind == A64O_REG &&
+                (ai.ops[1].reg_class == A64R_X || ai.ops[1].reg_class == A64R_W) && ai.ops[1].reg == 31 &&
+                ai.ops[2].kind == A64O_IMM) {
+                return (u32)(((u64)ai.ops[2].imm & ~known_mask) | known_val);
+            }
+            if ((ai.op == A64_EOR || ai.op == A64_SUB) && ai.nops >= 3 &&
+                ai.ops[1].kind == A64O_REG && ai.ops[2].kind == A64O_REG && ai.ops[1].reg == ai.ops[2].reg) {
+                return (u32)known_val;
+            }
+            if (ai.op == A64_MOV && ai.nops >= 2 && ai.ops[1].kind == A64O_REG &&
+                (ai.ops[1].reg_class == A64R_X || ai.ops[1].reg_class == A64R_W)) {
+                if (ai.ops[1].reg == 31) return (u32)known_val;
+                reg = ai.ops[1].reg;
+                continue;
+            }
+            return NONE;
+        }
+        const u32 pred = preds ? preds[blk] : NONE;
+        if (pred >= a->block_count) return NONE;
+        blk = pred;
+        j = a->blocks[blk].first_insn + a->blocks[blk].insn_count;
+    }
+    return NONE;
+}
+
+// Tracks an ARM32 / Thumb GPR (`target_reg`, e.g. R7 for Linux EABI) backward to a constant.
+u32 arm32_reg_const(const Analysis* a, const u32* preds, u32 ii, u8 target_reg) {
+    const Image* img = &a->prog->img;
+    u32 blk = a->insns[ii].block;
+    u32 j = ii;
+    u8 reg = target_reg;
+    u32 known_mask = 0, known_val = 0;
+    for (u32 hop = 0; hop < MAX_TRACK_BLOCKS && blk < a->block_count; ++hop) {
+        const Block& b = a->blocks[blk];
+        const bool thumb = an_isa_at(a, b.start) == ISA_THUMB;
+        while (j > b.first_insn) {
+            --j;
+            const Insn& in = a->insns[j];
+            if (in.rva >= img->mem_size) return NONE;
+            if (in.flow == FLOW_CALL || in.flow == FLOW_CALL_IND || in.flow == FLOW_CALL_NORET) {
+                if (reg <= 3 || reg == 12) return NONE;
+                continue;
+            }
+            const u32 left = img->mem_size - in.rva;
+            Arm32Insn ai;
+            if (!arm32_decode_full(img->mem + in.rva, left < 4 ? left : 4, img->base + in.rva, thumb, &ai)) return NONE;
+            if (ai.op == A32_POP || ai.op == A32_LDM) {
+                if (ai.reglist & (1u << reg)) return NONE;
+                continue;
+            }
+            if (ai.nops == 0 || ai.mem_access == MEM_WRITE ||
+                ai.op == A32_CMP || ai.op == A32_CMN || ai.op == A32_TST || ai.op == A32_TEQ ||
+                ai.op == A32_CBZ || ai.op == A32_CBNZ)
+                continue;
+            const Arm32Operand& d = ai.ops[0];
+            if (d.kind != A32O_REG || d.reg_class != A32R_GPR || d.reg != reg) continue;
+            if (ai.cond != A32C_AL) return NONE;
+            if (ai.op == A32_MOVT && ai.nops >= 2 && ai.ops[1].kind == A32O_IMM) {
+                const u32 bits = 0xFFFF0000u & ~known_mask;
+                known_val |= (((u32)ai.ops[1].imm & 0xFFFFu) << 16) & bits;
+                known_mask |= bits;
+                continue;
+            }
+            if ((ai.op == A32_MOV || ai.op == A32_MOVW) && ai.nops >= 2 && ai.ops[1].kind == A32O_IMM)
+                return ((u32)ai.ops[1].imm & ~known_mask) | known_val;
+            if (ai.op == A32_MVN && ai.nops >= 2 && ai.ops[1].kind == A32O_IMM)
+                return (~(u32)ai.ops[1].imm & ~known_mask) | known_val;
+            if (ai.op == A32_LDR && ai.nops >= 2 && ai.ops[1].kind == A32O_MEM && ai.ops[1].addr_mode == A32M_LITERAL) {
+                const Rva lit = image_rva(img, (u64)ai.ops[1].imm);
+                if (lit != RVA_NONE && (u64)lit + 4 <= img->mem_size) {
+                    u32 w = 0;
+                    memcpy(&w, img->mem + lit, 4);
+                    return (w & ~known_mask) | known_val;
+                }
+                return NONE;
+            }
+            if ((ai.op == A32_EOR || ai.op == A32_SUB) && ai.nops >= 3 &&
+                ai.ops[1].kind == A32O_REG && ai.ops[2].kind == A32O_REG && ai.ops[1].reg == ai.ops[2].reg)
+                return known_val;
+            if (ai.op == A32_MOV && ai.nops >= 2 && ai.ops[1].kind == A32O_REG && ai.ops[1].reg_class == A32R_GPR &&
+                ai.ops[1].reg < 13) {
+                reg = ai.ops[1].reg;
+                continue;
+            }
+            return NONE;
+        }
+        const u32 pred = preds ? preds[blk] : NONE;
+        if (pred >= a->block_count) return NONE;
+        blk = pred;
+        j = a->blocks[blk].first_insn + a->blocks[blk].insn_count;
+    }
+    return NONE;
+}
+
 // ntdll / win32u: an exported Nt* stub function names its own syscall.
 const char* stub_export_name(const Analysis* a, u32 func) {
     if (func == NONE) return nullptr;
@@ -182,12 +376,12 @@ const char* stub_export_name(const Analysis* a, u32 func) {
 }  // namespace
 
 const char* syscall_abi_name(u8 abi) {
-    static const char* const names[] = { "linux-x86-64", "linux-i386", "nt" };
+    static const char* const names[] = { "linux-x86-64", "linux-i386", "nt", "linux-arm64", "linux-arm32", "darwin-arm64" };
     return abi < ARRAY_COUNT(names) ? names[abi] : "?";
 }
 
 const char* syscall_kind_name(u8 kind) {
-    static const char* const names[] = { "syscall", "sysenter", "int 0x80", "int 0x2e", "vsyscall", "wow64", "stub" };
+    static const char* const names[] = { "syscall", "sysenter", "int 0x80", "int 0x2e", "vsyscall", "wow64", "stub", "svc" };
     return kind < ARRAY_COUNT(names) ? names[kind] : "?";
 }
 
@@ -195,6 +389,9 @@ const char* syscall_name(u8 abi, u32 number) {
     if (number == NONE) return nullptr;
     if (abi == SCABI_LINUX64) return table_lookup(LINUX_X64, ARRAY_COUNT(LINUX_X64), number);
     if (abi == SCABI_LINUX32) return table_lookup(LINUX_I386, ARRAY_COUNT(LINUX_I386), number);
+    if (abi == SCABI_LINUX_ARM64) return table_lookup(LINUX_ARM64, ARRAY_COUNT(LINUX_ARM64), number);
+    if (abi == SCABI_LINUX_ARM32) return table_lookup(LINUX_ARM32, ARRAY_COUNT(LINUX_ARM32), number);
+    if (abi == SCABI_DARWIN_ARM64) return table_lookup(DARWIN_BSD, ARRAY_COUNT(DARWIN_BSD), number);
     return nt_lookup(number);
 }
 
@@ -208,12 +405,83 @@ void syscall_collect(SyscallScan* sc) {
     Vec<SyscallSite>& out = sc->sites;
     sc->ok = true;
     const Image* img = &a->prog->img;
-    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return;
+    if (img->arch != ARCH_X64 && img->arch != ARCH_X86 && !arch_is_arm(img->arch)) return;
     sc->ok = false;
     const bool nt = img->format == FMT_PE || img->format == FMT_TE;
+    const bool darwin = img->format == FMT_MACHO || img->abi == ABI_DARWIN_ARM64 || img->abi == ABI_DARWIN_ARM32;
     u8* has_site = (u8*)calloc(a->func_count ? a->func_count : 1, 1);   // functions with a trap site
     u32* preds = nullptr;                           // built at the first site
     if (!has_site) return;
+
+    if (arch_is_arm(img->arch)) {
+        const bool is64 = img->arch == ARCH_ARM64;
+        for (u32 i = 0; i < a->insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (in.rva >= img->mem_size) continue;
+            const u8 isa = an_isa_at(a, in.rva);
+            if (!isa_is_arm(isa)) continue;
+            if (is64 && isa == ISA_ARM64) {
+                if (in.mnemonic != A64_SVC) continue;
+                const u32 left = img->mem_size - in.rva;
+                Arm64Insn ai;
+                if (!arm64_decode_full(img->mem + in.rva, left < 4 ? left : 4, img->base + in.rva, &ai) ||
+                    ai.op != A64_SVC)
+                    continue;
+                const u32 imm16 = (ai.raw >> 5) & 0xFFFFu;
+                SyscallSite s = {};
+                s.insn = in.rva;
+                s.kind = SCK_SVC;
+                s.func = a->blocks[in.block].func;
+                if (nt) {
+                    s.abi = SCABI_NT;
+                    s.number = imm16;
+                    s.name = stub_export_name(a, s.func);
+                    if (!s.name) s.name = syscall_name(SCABI_NT, s.number);
+                } else if (darwin) {
+                    if (imm16 != 0x80) continue;
+                    s.abi = SCABI_DARWIN_ARM64;
+                    if (!preds) preds = single_preds(a);
+                    u32 nr = arm64_reg_const(a, preds, i, 16);
+                    if (nr != NONE && (nr & 0xFF000000u) == 0x02000000u) nr &= 0x00FFFFFFu;
+                    s.number = nr;
+                    s.name = syscall_name(SCABI_DARWIN_ARM64, s.number);
+                } else {
+                    s.abi = SCABI_LINUX_ARM64;
+                    if (!preds) preds = single_preds(a);
+                    s.number = arm64_reg_const(a, preds, i, 8);
+                    s.name = syscall_name(SCABI_LINUX_ARM64, s.number);
+                }
+                if (!vec_push(&out, s)) { vec_free(&out); free(has_site); free(preds); return; }
+                if (s.func < a->func_count) has_site[s.func] = 1;
+            } else if (!is64 && (isa == ISA_ARM32 || isa == ISA_THUMB)) {
+                if (in.mnemonic != A32_SVC) continue;
+                const u32 left = img->mem_size - in.rva;
+                Arm32Insn ai;
+                if (!arm32_decode_full(img->mem + in.rva, left < 4 ? left : 4, img->base + in.rva, isa == ISA_THUMB, &ai) ||
+                    ai.op != A32_SVC)
+                    continue;
+                SyscallSite s = {};
+                s.insn = in.rva;
+                s.kind = SCK_SVC;
+                s.func = a->blocks[in.block].func;
+                s.abi = SCABI_LINUX_ARM32;
+                if (!preds) preds = single_preds(a);
+                s.number = arm32_reg_const(a, preds, i, 7);
+                s.name = syscall_name(SCABI_LINUX_ARM32, s.number);
+                if (!vec_push(&out, s)) { vec_free(&out); free(has_site); free(preds); return; }
+                if (s.func < a->func_count) has_site[s.func] = 1;
+            }
+        }
+        free(has_site);
+        free(preds);
+        if (out.count > 1) {
+            SyscallSite* tmp = (SyscallSite*)malloc((size_t)out.count * sizeof(SyscallSite));
+            if (tmp) radix_sort(out.data, tmp, out.count, [](const SyscallSite& s) { return s.insn; });
+            free(tmp);
+        }
+        sc->ok = true;
+        return;
+    }
     for (u32 i = 0; i < a->insn_count; ++i) {
         const Insn& in = a->insns[i];
         const u8 kind = trap_kind(img, in.rva, in.len);

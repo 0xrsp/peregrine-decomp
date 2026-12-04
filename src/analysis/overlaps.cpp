@@ -70,6 +70,8 @@ void decode_stream(Builder* b, Rva start, u32 depth) {
 }  // namespace
 
 void decode_overlap(Builder* b, Rva start) {
+    const u8 isa = builder_isa_at(b, start);
+    if (isa == ISA_ARM64 || isa == ISA_ARM32 || isa == ISA_THUMB) return;
     if (b->img->arch != ARCH_X86 && b->img->arch != ARCH_X64) return;   // segmented / non-x86: not tracked
     decode_stream(b, start, 0);
 }

@@ -16,6 +16,8 @@
 // Rust: small C `main` wrapper calling `*lang_start*` with user `fn main()` as arg 0.
 // ELF: `_start` passes main as the first argument of __libc_start_main (rdi / the last push, including x86 PIE).
 #include "analysis/internal.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "arch/zyd.h"
 #include "fmt/elf.h"
 #include "fmt/pe_extra.h"
@@ -1439,6 +1441,545 @@ bool unwrap_rust_lang_start(const EmScan* S, Rva c_main, Rva* user_main, Rva* ca
     return false;
 }
 
+// ---- ARM64 & ARM32 ELF `_start` and ARM64 PE CRT recognizers ----------------------------------------------
+
+bool a64_dec(const Image* img, Rva rva, Arm64Insn* out) {
+    if (rva >= img->mem_size) return false;
+    const u32 left = img->mem_size - rva;
+    return arm64_decode_full(img->mem + rva, left < 4 ? left : 4, img->base + rva, out) != 0;
+}
+
+bool a64_writes_gpr(const Arm64Insn& ai, u8* out_reg) {
+    if (ai.nops == 0 || ai.mem_access == MEM_WRITE) return false;
+    if (ai.op == A64_CMP || ai.op == A64_CMN || ai.op == A64_TST ||
+        ai.op == A64_CBZ || ai.op == A64_CBNZ || ai.op == A64_TBZ || ai.op == A64_TBNZ ||
+        ai.op == A64_BR || ai.op == A64_BLR || ai.op == A64_RET)
+        return false;
+    const Arm64Operand& d = ai.ops[0];
+    if (d.kind != A64O_REG || (d.reg_class != A64R_X && d.reg_class != A64R_W) || d.reg >= 31) return false;
+    *out_reg = d.reg;
+    return true;
+}
+
+Rva read_arm_slot_func(const Analysis* a, Rva slot) {
+    const Image* img = &a->prog->img;
+    if (slot == RVA_NONE) return RVA_NONE;
+    u64 ptr = 0;
+    if (image_read_ptr(img, slot, &ptr)) {
+        if (img->arch == ARCH_ARM32) ptr &= ~1ull;
+        const Rva v = image_rva(img, ptr);
+        if (v != RVA_NONE && an_func_at(a, v) != NONE) return v;
+    }
+    u32 first = 0;
+    const u32 nx = an_xrefs_from(a, slot, &first);
+    for (u32 k = 0; k < nx; ++k) {
+        const Xref& x = a->xrefs[a->xrefs_by_from[first + k]];
+        if (x.kind == XREF_DATA_PTR && an_func_at(a, x.to) != NONE) return x.to;
+    }
+    return RVA_NONE;
+}
+
+bool find_elf_main_arm64(const Analysis* a, EntryMain* out) {
+    const Image* img = &a->prog->img;
+    const u32 e = an_func_at(a, img->entry);
+    if (e == NONE) return false;
+    const Func& f = a->funcs[e];
+    u64 page[31] = {};
+    bool has_page[31] = {};
+    Rva val[31];
+    for (u32 r = 0; r < 31; ++r) val[r] = RVA_NONE;
+
+    for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (is_call_flow(in.flow) || in.flow == FLOW_JMP || in.flow == FLOW_JMP_IND) {
+                if (is_libc_start_name(call_target_name(a, in))) {
+                    if (val[0] != RVA_NONE && an_func_at(a, val[0]) != NONE) {
+                        *out = { val[0], in.rva, EM_MAIN };
+                        return true;
+                    }
+                    return false;
+                }
+                if (is_call_flow(in.flow)) {
+                    for (u32 r = 0; r <= 18; ++r) { has_page[r] = false; val[r] = RVA_NONE; }
+                }
+                continue;
+            }
+            Arm64Insn ai;
+            if (!a64_dec(img, in.rva, &ai)) continue;
+            u8 rd = 0;
+            if (!a64_writes_gpr(ai, &rd)) continue;
+            if (ai.op == A64_ADRP) {
+                const u64 pva = ai.target != ~0ull ? ai.target
+                              : (ai.nops >= 2 && ai.ops[1].kind == A64O_ADDR ? (u64)ai.ops[1].imm : ~0ull);
+                page[rd] = pva;
+                has_page[rd] = pva != ~0ull;
+                val[rd] = RVA_NONE;
+            } else if (ai.op == A64_ADR) {
+                const u64 tva = ai.target != ~0ull ? ai.target
+                              : (ai.nops >= 2 && ai.ops[1].kind == A64O_ADDR ? (u64)ai.ops[1].imm : ~0ull);
+                has_page[rd] = false;
+                val[rd] = in.target != RVA_NONE ? in.target : (tva != ~0ull ? image_rva(img, tva) : RVA_NONE);
+            } else if (ai.op == A64_ADD && ai.nops >= 3 && ai.ops[1].kind == A64O_REG && ai.ops[1].reg < 31 &&
+                       ai.ops[2].kind == A64O_IMM) {
+                const u8 rs = ai.ops[1].reg;
+                Rva v = in.target;
+                if (v == RVA_NONE && has_page[rs]) {
+                    const u64 off = (ai.ops[2].shift == A64SH_LSL && ai.ops[2].shift_amt == 12 && ai.ops[2].imm < 0x1000)
+                                  ? ((u64)ai.ops[2].imm << 12) : (u64)ai.ops[2].imm;
+                    v = image_rva(img, page[rs] + off);
+                }
+                has_page[rd] = false;
+                val[rd] = v;
+            } else if ((ai.op == A64_LDR || ai.op == A64_LDUR) && ai.nops >= 2 && ai.ops[1].kind == A64O_MEM) {
+                Rva slot = in.target;
+                if (slot == RVA_NONE) {
+                    const Arm64Operand& m = ai.ops[1];
+                    if (m.addr_mode == A64M_LITERAL) slot = image_rva(img, (u64)m.imm);
+                    else if (m.idx_reg == 0xFF && m.reg < 31 && has_page[m.reg])
+                        slot = image_rva(img, page[m.reg] + (u64)m.imm);
+                }
+                has_page[rd] = false;
+                val[rd] = read_arm_slot_func(a, slot);
+            } else if (ai.op == A64_MOV && ai.nops >= 2 && ai.ops[1].kind == A64O_REG && ai.ops[1].reg < 31) {
+                const u8 rs = ai.ops[1].reg;
+                page[rd] = page[rs];
+                has_page[rd] = has_page[rs];
+                val[rd] = val[rs];
+            } else {
+                has_page[rd] = false;
+                val[rd] = RVA_NONE;
+            }
+        }
+    }
+    return false;
+}
+
+bool find_elf_main_arm32(const Analysis* a, EntryMain* out) {
+    const Image* img = &a->prog->img;
+    const u32 e = an_func_at(a, img->entry);
+    if (e == NONE) return false;
+    const Func& f = a->funcs[e];
+    u32 rval[16] = {};
+    bool rok[16] = {};
+    Rva rrva[16];
+    for (u32 r = 0; r < 16; ++r) rrva[r] = RVA_NONE;
+
+    for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        const bool thumb = an_isa_at(a, blk.start) == ISA_THUMB;
+        u8 it_state = 0;
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+            const Insn& in = a->insns[i];
+            if (is_call_flow(in.flow) || in.flow == FLOW_JMP || in.flow == FLOW_JMP_IND) {
+                if (is_libc_start_name(call_target_name(a, in))) {
+                    Rva m = rrva[0];
+                    if (m == RVA_NONE && rok[0]) m = image_rva(img, (u64)(rval[0] & ~1u));
+                    if (m != RVA_NONE && an_func_at(a, m) != NONE) {
+                        *out = { m, in.rva, EM_MAIN };
+                        return true;
+                    }
+                    return false;
+                }
+                if (is_call_flow(in.flow)) {
+                    for (u32 r = 0; r < 4; ++r) { rok[r] = false; rrva[r] = RVA_NONE; }
+                }
+                continue;
+            }
+            if (in.rva >= img->mem_size) continue;
+            const u32 left = img->mem_size - in.rva;
+            Arm32Insn ai;
+            if (!arm32_decode_full(img->mem + in.rva, left < 4 ? left : 4, img->base + in.rva, thumb, &ai, &it_state))
+                continue;
+            if (ai.nops == 0 || ai.mem_access == MEM_WRITE || ai.ops[0].kind != A32O_REG ||
+                ai.ops[0].reg_class != A32R_GPR || ai.ops[0].reg >= 15)
+                continue;
+            const u8 rd = ai.ops[0].reg;
+            if (ai.op == A32_LDR && ai.nops >= 2 && ai.ops[1].kind == A32O_MEM) {
+                const Arm32Operand& m = ai.ops[1];
+                if (m.addr_mode == A32M_LITERAL) {
+                    const Rva lit = in.target != RVA_NONE ? in.target : image_rva(img, (u64)m.imm);
+                    rok[rd] = false;
+                    rrva[rd] = RVA_NONE;
+                    if (lit != RVA_NONE && (u64)lit + 4 <= img->mem_size) {
+                        u32 w = 0;
+                        memcpy(&w, img->mem + lit, 4);
+                        rval[rd] = w;
+                        rok[rd] = true;
+                        rrva[rd] = read_arm_slot_func(a, lit);
+                    }
+                } else if (m.reg_class == A32R_GPR && m.reg < 15 && rok[m.reg]) {
+                    u32 addr = rval[m.reg];
+                    bool ok_addr = true;
+                    if (m.idx_reg != 0xFF) {
+                        if (m.idx_reg < 15 && rok[m.idx_reg])
+                            addr = m.neg_idx ? (addr - rval[m.idx_reg]) : (addr + rval[m.idx_reg]);
+                        else ok_addr = false;
+                    } else {
+                        addr += (u32)(i32)m.imm;
+                    }
+                    rok[rd] = false;
+                    rrva[rd] = ok_addr ? read_arm_slot_func(a, image_rva(img, (u64)addr)) : RVA_NONE;
+                } else {
+                    rok[rd] = false;
+                    rrva[rd] = RVA_NONE;
+                }
+            } else if (ai.op == A32_MOVW && ai.nops >= 2 && ai.ops[1].kind == A32O_IMM) {
+                rval[rd] = (u32)ai.ops[1].imm & 0xFFFFu;
+                rok[rd] = true;
+                rrva[rd] = RVA_NONE;
+            } else if (ai.op == A32_MOVT && ai.nops >= 2 && ai.ops[1].kind == A32O_IMM && rok[rd]) {
+                rval[rd] = (rval[rd] & 0xFFFFu) | (((u32)ai.ops[1].imm & 0xFFFFu) << 16);
+                rrva[rd] = RVA_NONE;
+            } else if (ai.op == A32_ADR && ai.target != ~0ull) {
+                rval[rd] = (u32)ai.target;
+                rok[rd] = true;
+                rrva[rd] = image_rva(img, ai.target & ~1ull);
+            } else if (ai.op == A32_ADD && ai.nops >= 2) {
+                // PIC `add rd, pc, rn` or `add rd, rd, pc`
+                const u32 pc_va = (u32)(img->base + in.rva + (thumb ? 4u : 8u));
+                const Arm32Operand& s1 = ai.nops >= 3 ? ai.ops[1] : ai.ops[0];
+                const Arm32Operand& s2 = ai.nops >= 3 ? ai.ops[2] : ai.ops[1];
+                if (s1.kind == A32O_REG && s1.reg_class == A32R_GPR && s2.kind == A32O_REG && s2.reg_class == A32R_GPR) {
+                    if (s1.reg == 15 && s2.reg < 15 && rok[s2.reg]) {
+                        rval[rd] = pc_va + rval[s2.reg];
+                        rok[rd] = true;
+                        rrva[rd] = RVA_NONE;
+                    } else if (s2.reg == 15 && s1.reg < 15 && rok[s1.reg]) {
+                        rval[rd] = pc_va + rval[s1.reg];
+                        rok[rd] = true;
+                        rrva[rd] = RVA_NONE;
+                    } else if (s1.reg < 15 && s2.reg < 15 && rok[s1.reg] && rok[s2.reg]) {
+                        rval[rd] = rval[s1.reg] + rval[s2.reg];
+                        rok[rd] = true;
+                        rrva[rd] = RVA_NONE;
+                    } else {
+                        rok[rd] = false;
+                        rrva[rd] = RVA_NONE;
+                    }
+                } else if (s1.kind == A32O_REG && s1.reg_class == A32R_GPR && s1.reg < 15 && rok[s1.reg] &&
+                           s2.kind == A32O_IMM) {
+                    rval[rd] = rval[s1.reg] + (u32)(i32)s2.imm;
+                    rok[rd] = true;
+                    rrva[rd] = RVA_NONE;
+                } else {
+                    rok[rd] = false;
+                    rrva[rd] = RVA_NONE;
+                }
+            } else if (ai.op == A32_MOV && ai.nops >= 2 && ai.ops[1].kind == A32O_REG && ai.ops[1].reg_class == A32R_GPR &&
+                       ai.ops[1].reg < 15) {
+                const u8 rs = ai.ops[1].reg;
+                rval[rd] = rval[rs];
+                rok[rd] = rok[rs];
+                rrva[rd] = rrva[rs];
+            } else {
+                rok[rd] = false;
+                rrva[rd] = RVA_NONE;
+            }
+        }
+    }
+    return false;
+}
+
+bool a64_zeroes(const Arm64Insn& ai) {
+    if ((ai.op == A64_MOV || ai.op == A64_MOVZ) && ai.nops >= 2) {
+        if (ai.ops[1].kind == A64O_IMM && ai.ops[1].imm == 0) return true;
+        if (ai.ops[1].kind == A64O_REG && (ai.ops[1].reg_class == A64R_X || ai.ops[1].reg_class == A64R_W) &&
+            ai.ops[1].reg == 31)
+            return true;
+    }
+    if ((ai.op == A64_EOR || ai.op == A64_SUB) && ai.nops >= 3 && ai.ops[1].kind == A64O_REG &&
+        ai.ops[2].kind == A64O_REG && ai.ops[1].reg == ai.ops[2].reg)
+        return true;
+    return false;
+}
+
+bool a64_result_kept(const Analysis* a, const Insn& call) {
+    const Image* img = &a->prog->img;
+    Rva at = call.rva + call.len;
+    for (u32 n = 0; n < 4; ++n) {
+        Arm64Insn ai;
+        if (!a64_dec(img, at, &ai)) return false;
+        at += 4;
+        if (ai.op == A64_STR || ai.op == A64_STUR || ai.op == A64_STP) {
+            if (ai.nops >= 1 && ai.ops[0].kind == A64O_REG &&
+                (ai.ops[0].reg_class == A64R_X || ai.ops[0].reg_class == A64R_W) && ai.ops[0].reg == 0)
+                return true;
+        }
+        if (ai.op == A64_MOV && ai.nops >= 2 && ai.ops[0].kind == A64O_REG && ai.ops[1].kind == A64O_REG &&
+            (ai.ops[1].reg_class == A64R_X || ai.ops[1].reg_class == A64R_W) && ai.ops[1].reg == 0) {
+            if (ai.ops[0].reg >= 19 && ai.ops[0].reg <= 28) return true;    // saved to callee-saved reg
+        }
+        if (ai.flow == FLOW_CALL || ai.flow == FLOW_CALL_NORET) return true; // exit(main(...)) with X0 intact
+        u8 rd = 0;
+        if ((a64_writes_gpr(ai, &rd) && rd == 0) || ai.flow == FLOW_RET || ai.flow == FLOW_JMP || ai.flow == FLOW_JCC)
+            return false;
+    }
+    return false;
+}
+
+u8 a64_call_shape(const Analysis* a, u32 ci, u32* provider) {
+    const Image* img = &a->prog->img;
+    const u32 blk = a->insns[ci].block;
+    *provider = NONE;
+    enum { W_NONE, W_ZERO, W_BASE, W_OTHER };
+    u8 x[4] = { W_NONE, W_NONE, W_NONE, W_NONE };
+    bool x2_from_x0 = false;
+    u32 i = ci, steps = 0;
+    while (i > 0 && steps < 16) {
+        const Insn* in = insn_at(a, i - 1);
+        if (!in || in->block != blk || is_call_flow(in->flow)) break;
+        --i;
+        ++steps;
+        Arm64Insn ai;
+        if (!a64_dec(img, in->rva, &ai)) return EM_NONE;
+        u8 rd = 0;
+        if (!a64_writes_gpr(ai, &rd) || rd >= 4 || x[rd] != W_NONE) continue;
+        if (a64_zeroes(ai)) x[rd] = W_ZERO;
+        else if ((ai.op == A64_ADR || ai.op == A64_ADRP || ai.op == A64_ADD) && in->target == 0) x[rd] = W_BASE;
+        else if (ai.op == A64_ADRP && ai.target == img->base) x[rd] = W_BASE;
+        else x[rd] = W_OTHER;
+        if (rd == 2 && ai.op == A64_MOV && ai.nops >= 2 && ai.ops[1].kind == A64O_REG && ai.ops[1].reg == 0)
+            x2_from_x0 = true;
+    }
+    if (x[0] == W_BASE && x[1] == W_ZERO && x[2] != W_NONE && x[3] != W_NONE) {
+        if (x2_from_x0 && i > 0) {
+            const Insn* p = insn_at(a, i - 1);
+            if (p && p->block == blk && is_call_flow(p->flow)) *provider = i - 1;
+        }
+        return EM_WINMAIN;
+    }
+    if (x[0] == W_OTHER && x[1] == W_OTHER && x[2] == W_OTHER && x[3] == W_NONE) return EM_MAIN;
+    return EM_NONE;
+}
+
+int width_from_names_an(const Analysis* a, u32 func, u32 ci) {
+    const Func& f = a->funcs[func];
+    int w = -1;
+    for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count && i < ci; ++i) {
+            if (!is_call_flow(a->insns[i].flow)) continue;
+            const int nw = name_width(call_target_name(a, a->insns[i]));
+            if (nw == 1) return 1;
+            if (nw == 0) w = 0;
+        }
+    }
+    if (w >= 0) return w;
+    const Block& mb = a->blocks[a->insns[ci].block];
+    for (u32 i = mb.first_insn; i < ci; ++i) {
+        const Insn& in = a->insns[i];
+        if (in.flow != FLOW_CALL || in.target == RVA_NONE) continue;
+        const u32 h = an_func_at(a, in.target);
+        if (h == NONE || a->funcs[h].insn_count > 64) continue;
+        const Func& hf = a->funcs[h];
+        for (u32 b = hf.first_block; b < hf.first_block + hf.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 k = blk.first_insn; k < blk.first_insn + blk.insn_count; ++k) {
+                const Insn& c = a->insns[k];
+                if (!is_call_flow(c.flow) && !(c.flow == FLOW_JMP && (blk.flags & BLK_TAILCALL))) continue;
+                const int nw = name_width(call_target_name(a, c));
+                if (nw == 1) return 1;
+                if (nw == 0) w = 0;
+            }
+        }
+    }
+    return w;
+}
+
+bool find_pe_main_arm64(const Analysis* a, EntryMain* out) {
+    const Image* img = &a->prog->img;
+    const u32 e = an_func_at(a, img->entry);
+    if (e == NONE) return false;
+    u32 cand[16], n = 0;
+    auto add = [&](u32 f) {
+        if (f == NONE || n == ARRAY_COUNT(cand)) return;
+        for (u32 k = 0; k < n; ++k)
+            if (cand[k] == f) return;
+        cand[n++] = f;
+    };
+    for (u32 f = 0; f < a->func_count; ++f) {
+        const char* nm = a->funcs[f].name;
+        if (nm && (!strcmp(nm, "__scrt_common_main_seh") || !strcmp(nm, "__tmainCRTStartup") ||
+                   !strcmp(nm, "__scrt_common_main")))
+            add(f);
+    }
+    const Func& ef = a->funcs[e];
+    for (u32 b = ef.first_block; b < ef.first_block + ef.block_count; ++b) {
+        const Block& blk = a->blocks[b];
+        if (!blk.insn_count) continue;
+        const Insn& last = a->insns[blk.first_insn + blk.insn_count - 1];
+        if ((blk.flags & BLK_TAILCALL) && last.flow == FLOW_JMP && last.target != RVA_NONE) add(an_func_at(a, last.target));
+    }
+    add(e);
+    if (ef.insn_count <= 24) {
+        for (u32 b = ef.first_block; b < ef.first_block + ef.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i)
+                if (a->insns[i].flow == FLOW_CALL && a->insns[i].target != RVA_NONE) add(an_func_at(a, a->insns[i].target));
+        }
+    }
+    for (u32 k = 0; k < n; ++k) {
+        const Func& f = a->funcs[cand[k]];
+        u32 hits = 0;
+        EmHit h = {};
+        for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                if ((in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET) || in.target == RVA_NONE) continue;
+                const u32 callee = an_func_at(a, in.target);
+                if (callee == NONE || callee == cand[k]) continue;
+                u32 provider = NONE;
+                const u8 kind = a64_call_shape(a, i, &provider);
+                if (kind == EM_NONE || !a64_result_kept(a, in)) continue;
+                if (++hits > 1) { hits = 2; break; }
+                h = { i, kind, provider };
+            }
+            if (hits > 1) break;
+        }
+        if (hits != 1) continue;
+        int wide = width_from_names_an(a, cand[k], h.call);
+        if (wide < 0 && h.kind == EM_WINMAIN && h.provider != NONE) {
+            const char* pn = call_target_name(a, a->insns[h.provider]);
+            if (pn) wide = (strstr(pn, "wide") || strstr(pn, "wcmdln")) ? 1 : 0;
+        }
+        out->rva = a->insns[h.call].target;
+        out->call = a->insns[h.call].rva;
+        out->kind = (u8)(h.kind == EM_WINMAIN ? (wide > 0 ? EM_WWINMAIN : EM_WINMAIN) : (wide > 0 ? EM_WMAIN : EM_MAIN));
+        return true;
+    }
+    return false;
+}
+
+bool a64_dllmain_call_shape(const Analysis* a, u32 ci) {
+    const Image* img = &a->prog->img;
+    const u32 blk = a->insns[ci].block;
+    bool x0 = false, x1 = false, x2 = false, x3 = false;
+    for (u32 i = ci, steps = 0; i > 0 && steps < 14; ++steps) {
+        const Insn* in = insn_at(a, --i);
+        if (!in || in->block != blk || is_call_flow(in->flow)) break;
+        Arm64Insn ai;
+        if (!a64_dec(img, in->rva, &ai)) return false;
+        u8 rd = 0;
+        if (!a64_writes_gpr(ai, &rd)) continue;
+        if (rd == 0) x0 = true;
+        else if (rd == 1) x1 = true;
+        else if (rd == 2) x2 = true;
+        else if (rd == 3) x3 = true;
+    }
+    return x0 && x1 && x2 && !x3;
+}
+
+bool find_pe_dllmain_arm64(const Analysis* a, EntryMain* out) {
+    const Image* img = &a->prog->img;
+    const u32 e = an_func_at(a, img->entry);
+    if (e == NONE) return false;
+    u32 cand[24];
+    bool trusted[24];
+    u32 n = 0;
+    auto add = [&](u32 f, bool tr) {
+        if (f == NONE) return;
+        for (u32 k = 0; k < n; ++k)
+            if (cand[k] == f) { if (tr) trusted[k] = true; return; }
+        if (n < ARRAY_COUNT(cand)) { cand[n] = f; trusted[n] = tr; ++n; }
+    };
+    for (u32 f = 0; f < a->func_count; ++f)
+        if (a->funcs[f].name && strstr(a->funcs[f].name, "dllmain_dispatch")) add(f, true);
+    for (u32 f = 0; f < a->func_count; ++f)
+        if (a->funcs[f].name && strstr(a->funcs[f].name, "DllMainCRTStartup")) add(f, true);
+    const bool entry_trusted = is_dllmain_dispatch_name(a->funcs[e].name) || func_calls_security_cookie(a, e);
+    auto add_callees = [&](u32 src, bool tr) {
+        const Func& sf = a->funcs[src];
+        for (u32 b = sf.first_block; b < sf.first_block + sf.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                const bool tail = (blk.flags & BLK_TAILCALL) && in.flow == FLOW_JMP;
+                if ((in.flow == FLOW_CALL || tail) && in.target != RVA_NONE) {
+                    const u32 cf = an_func_at(a, in.target);
+                    if (cf != NONE && cf != src) add(cf, tr || is_dllmain_dispatch_name(a->funcs[cf].name));
+                }
+            }
+        }
+    };
+    const u32 d1 = n;
+    add_callees(e, entry_trusted);
+    const u32 d2 = n;
+    for (u32 k = d1; k < d2; ++k)
+        if (a->funcs[cand[k]].insn_count <= 48) add_callees(cand[k], trusted[k]);
+    add(e, entry_trusted);
+
+    for (u32 ci_idx = 0; ci_idx < n; ++ci_idx) {
+        const u32 func = cand[ci_idx];
+        const bool tr = trusted[ci_idx];
+        const Func& f = a->funcs[func];
+        DmCand cands[16];
+        u32 cn = 0;
+        auto find_or_add = [&](u32 callee, u32 ci) -> DmCand* {
+            for (u32 k = 0; k < cn; ++k)
+                if (cands[k].callee == callee) return &cands[k];
+            if (cn == ARRAY_COUNT(cands)) return nullptr;
+            cands[cn] = { callee, ci, 0, false, false, false, false };
+            return &cands[cn++];
+        };
+        for (u32 b = f.first_block; b < f.first_block + f.block_count; ++b) {
+            const Block& blk = a->blocks[b];
+            for (u32 i = blk.first_insn; i < blk.first_insn + blk.insn_count; ++i) {
+                const Insn& in = a->insns[i];
+                if ((in.flow != FLOW_CALL && in.flow != FLOW_CALL_NORET) || in.target == RVA_NONE) continue;
+                const u32 callee = an_func_at(a, in.target);
+                if (callee == NONE || callee == func || a->funcs[callee].start == img->entry || is_crt_dllmain_helper(a, callee))
+                    continue;
+                if (!a64_dllmain_call_shape(a, i)) continue;
+                DmCand* c = find_or_add(callee, i);
+                if (!c) continue;
+                ++c->call_count;
+                u8 ret_reg = 0;
+                const u32 end_i = blk.first_insn + blk.insn_count;
+                for (u32 k = i + 1; k < end_i && k <= i + 8; ++k) {
+                    if (is_call_flow(a->insns[k].flow)) break;
+                    Arm64Insn ai;
+                    if (!a64_dec(img, a->insns[k].rva, &ai)) break;
+                    if (ai.op == A64_MOV && ai.nops >= 2 && ai.ops[0].kind == A64O_REG && ai.ops[1].kind == A64O_REG &&
+                        ai.ops[1].reg == 0 && ai.ops[0].reg < 31)
+                        ret_reg = ai.ops[0].reg;
+                    if (ai.op == A64_CMP && ai.nops >= 2 && ai.ops[1].kind == A64O_IMM && ai.ops[1].imm == 1)
+                        c->has_cmp1 = true;
+                    if ((ai.op == A64_CBZ || ai.op == A64_CBNZ) && ai.nops >= 1 && ai.ops[0].kind == A64O_REG &&
+                        (ai.ops[0].reg == 0 || ai.ops[0].reg == ret_reg))
+                        c->has_ret_test = true;
+                    if (ai.op == A64_CMP && ai.nops >= 2 && ai.ops[0].kind == A64O_REG &&
+                        (ai.ops[0].reg == 0 || ai.ops[0].reg == ret_reg) && ai.ops[1].kind == A64O_IMM && ai.ops[1].imm == 0)
+                        c->has_ret_test = true;
+                    if (ai.flow == FLOW_RET) c->has_ret_test = true;
+                }
+            }
+        }
+        int best_score = -1000;
+        u32 best = NONE;
+        bool tie = false;
+        for (u32 k = 0; k < cn; ++k) {
+            const DmCand& c = cands[k];
+            if (!tr && !c.has_rollback && !(c.has_cmp1 && cn == 1)) continue;
+            int score = 0;
+            if (c.has_rollback) score += 100;
+            if (c.has_cmp1) score += 20;
+            if (c.has_ret_test) score += 10;
+            if (c.call_count >= 3) score -= 30;
+            if (score < 10) continue;
+            if (score > best_score) { best_score = score; best = k; tie = false; }
+            else if (score == best_score) tie = true;
+        }
+        if (best != NONE && !tie) {
+            *out = { a->funcs[cands[best].callee].start, a->insns[cands[best].first_call].rva, EM_DLLMAIN };
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 const char* entry_main_name(u8 kind) {
@@ -1449,7 +1990,23 @@ const char* entry_main_name(u8 kind) {
 bool an_find_main(const Analysis* a, EntryMain* out) {
     *out = { RVA_NONE, RVA_NONE, EM_NONE };
     const Image* img = &a->prog->img;
-    if (!a->insn_count || (img->arch != ARCH_X86 && img->arch != ARCH_X64)) return false;
+    if (!a->insn_count) return false;
+    if (arch_is_arm(img->arch)) {
+        if (img->is_dll) {
+            if (img->arch == ARCH_ARM64 && img->format == FMT_PE && img->entry != RVA_NONE)
+                return find_pe_dllmain_arm64(a, out);
+            return false;
+        }
+        if ((img->format == FMT_PE || img->format == FMT_ELF || img->format == FMT_MACHO) && find_go_main(a, out))
+            return true;
+        if (img->entry != RVA_NONE) {
+            if (img->arch == ARCH_ARM64 && img->format == FMT_PE) return find_pe_main_arm64(a, out);
+            if (img->arch == ARCH_ARM64 && img->format == FMT_ELF) return find_elf_main_arm64(a, out);
+            if (img->arch == ARCH_ARM32 && img->format == FMT_ELF) return find_elf_main_arm32(a, out);
+        }
+        return false;
+    }
+    if (img->arch != ARCH_X86 && img->arch != ARCH_X64) return false;
     EmScan S;
     S.a = a;
     S.img = img;

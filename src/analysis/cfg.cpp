@@ -1,6 +1,8 @@
 // Basic blocks, edges and functions from the discovered instructions (DESIGN.md §6.5 steps 4, 6), plus noreturn
 // inference and thunk / export naming.
 #include "analysis/internal.h"
+#include "arch/arm32.h"
+#include "arch/arm64.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
 #include "core/timer.h"
@@ -207,6 +209,13 @@ static void block_edges(Builder* b, u32 lo, u32 hi, Vec<Edge>* edges) {
                     bool dup = false;
                     for (u32 e = blk->first_edge; e < edges->count; ++e) dup |= edges->data[e].to == to;
                     if (!dup) edge(to, EDGE_SWITCH);
+                }
+                // Predicated ARM32 PC-switches (`ADDLS`/`LDRLS pc, ...`) fall through to `B default` when out of range.
+                if (b->img->arch == ARCH_ARM32 && last.len == 4 && last.rva + 4 <= b->img->mem_size &&
+                    builder_isa_at(b, last.rva) == ISA_ARM32) {
+                    u32 w = 0;
+                    memcpy(&w, b->img->mem + last.rva, 4);
+                    if ((w >> 28) != 0xEu) edge(next, EDGE_COND_FALL);
                 }
                 break;
             }
@@ -446,6 +455,7 @@ static u32* assign_blocks(Builder* b) {
         if (!f) return nullptr;
         f->start = s.rva;
         f->flags = s.flags;
+        f->isa = builder_isa_at(b, s.rva);
         f->entry_block = bi;
         b->bytes[s.rva] |= BF_FUNC_START;
     }
@@ -483,6 +493,7 @@ static u32* assign_blocks(Builder* b) {
         if (!f) break;
         f->start = blocks[bi].start;
         f->flags = FN_ORPHAN;
+        f->isa = builder_isa_at(b, f->start);
         f->entry_block = bi;
         b->bytes[f->start] |= BF_FUNC_START;
         claim(b, owner, &stack, b->funcs.count - 1, bi, pdata_root(f->start));
@@ -531,6 +542,27 @@ static u32* assign_blocks(Builder* b) {
             auto is_cold_fragment = [&](u32 fi, u32 p) -> bool {
                 const Insn* insns = b->insns.data;
                 const Image* img = b->img;
+                if (arch_is_arm(img->arch)) {
+                    if (edge_mask[fi] == 1) return true;    // reached solely by conditional/switch branch from one parent
+                    bool has_push = false, has_pop = false;
+                    for (u32 bi = 0; bi < nb; ++bi) {
+                        if (owner[bi] != fi) continue;
+                        const Block& blk = blocks[bi];
+                        for (u32 e = 0; e < blk.edge_count; ++e)
+                            if (owner[edges[blk.first_edge + e].to] == p) return true;
+                        for (u32 ii = blk.first_insn; ii < blk.first_insn + blk.insn_count; ++ii) {
+                            const u16 mn = insns[ii].mnemonic;
+                            if (img->arch == ARCH_ARM32) {
+                                if (mn == A32_PUSH) has_push = true;
+                                else if (mn == A32_POP) has_pop = true;
+                            } else {
+                                if (mn == A64_STP) has_push = true;
+                                else if (mn == A64_LDP) has_pop = true;
+                            }
+                        }
+                    }
+                    return has_pop && !has_push;
+                }
                 if (!arch_is_x86(img->arch)) return false;
                 const bool x64 = img->arch == ARCH_X64;
                 bool has_sub_sp = false, has_add_sp = false, has_push = false, has_pop = false;
@@ -660,6 +692,7 @@ static u32* assign_blocks(Builder* b) {
                             if (!f) break;
                             f->start = blocks[bi].start;
                             f->flags = FN_ORPHAN;
+                            f->isa = builder_isa_at(b, f->start);
                             f->entry_block = bi;
                             b->bytes[f->start] |= BF_FUNC_START;
                             claim(b, owner, &stack, b->funcs.count - 1, bi, pdata_root(f->start));
@@ -831,6 +864,7 @@ static bool reorder(Builder* b, const u32* owner) {
 // returns (MSVC's __scrt_fastfail after UnhandledExceptionFilter). A lone int3 followed by code is __debugbreak().
 static bool call_before_padding(const Builder* b, const Insn& in) {
     const Image* img = b->img;
+    if (!arch_is_x86(img->arch)) return false;
     u64 p = (u64)in.rva + in.len;
     if (p < img->mem_size && img->mem[p] == 0x90) ++p;      // `call f; nop` (x64: the return address stays inside)
     u64 q = p;
@@ -871,10 +905,12 @@ static void infer_noreturn(Builder* b) {
             }
             if (in.flow != FLOW_CALL) continue;
             u32 j = i + 1;
-            while (j < nins && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
-                   insns[j].len == 1 && insns[j].block == in.block &&
-                   (mem[insns[j].rva] == 0x90 || mem[insns[j].rva] == 0xCC))
-                ++j;
+            if (arch_is_x86(b->img->arch)) {
+                while (j < nins && j < i + 3 && insns[j].rva == insns[j - 1].rva + insns[j - 1].len &&
+                       insns[j].len == 1 && insns[j].block == in.block &&
+                       (mem[insns[j].rva] == 0x90 || mem[insns[j].rva] == 0xCC))
+                    ++j;
+            }
             if (j < nins && insns[j].rva == insns[j - 1].rva + insns[j - 1].len && insns[j].block == in.block &&
                 insns[j].flow != FLOW_TRAP)
                 __atomic_fetch_or(&forced[g], (u8)2, __ATOMIC_RELAXED);
@@ -957,16 +993,30 @@ void name_functions_tables(const Program* prog, Arena* arena, Func* funcs, u32 f
             }
         }
         if (!fn->block_count) continue;
-        // One jump through an import slot, optionally behind endbr64 / endbr32 (IBT PLT stubs).
-        const u32 first = blocks[fn->first_block].first_insn;
-        const u8* code = img->mem + fn->start;
-        const bool endbr = fn->insn_count == 2 && blocks[fn->first_block].insn_count == 2 &&
-                           img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
-                           (code[3] == 0xFA || code[3] == 0xFB);
-        if (fn->insn_count != 1 && !endbr) continue;
-        const Insn& in = insns[first + (endbr ? 1 : 0)];
-        if (in.flow != FLOW_JMP_IND || in.target == RVA_NONE) continue;
-        const Symbol* imp = program_symbol_at(prog, in.target);
+        // One jump through an import slot: x86/x64 single jmp (optionally behind endbr64/32), or ARM64/ARM32/Thumb
+        // 1..5 instruction PLT / Mach-O / PE import stub (`[bti c;] adrp; ldr; [add;] br` / `movw; movt; ldr; bx` / `add; add; ldr pc`).
+        const Block& b0 = blocks[fn->first_block];
+        const u32 first = b0.first_insn;
+        const Insn* jmp_in = nullptr;
+        if (arch_is_arm(img->arch)) {
+            if (fn->block_count != 1 || fn->insn_count < 1 || fn->insn_count > 5 || b0.insn_count != fn->insn_count) continue;
+            bool has_call = false;
+            for (u32 k = 0; k + 1 < fn->insn_count; ++k) {
+                const u8 fl = insns[first + k].flow;
+                if (fl == FLOW_CALL || fl == FLOW_CALL_IND || fl == FLOW_CALL_NORET) { has_call = true; break; }
+            }
+            if (has_call) continue;
+            jmp_in = &insns[first + fn->insn_count - 1];
+        } else {
+            const u8* code = img->mem + fn->start;
+            const bool endbr = fn->insn_count == 2 && b0.insn_count == 2 &&
+                               img->mem_size - fn->start >= 4 && code[0] == 0xF3 && code[1] == 0x0F && code[2] == 0x1E &&
+                               (code[3] == 0xFA || code[3] == 0xFB);
+            if (fn->insn_count != 1 && !endbr) continue;
+            jmp_in = &insns[first + (endbr ? 1 : 0)];
+        }
+        if (jmp_in->flow != FLOW_JMP_IND || jmp_in->target == RVA_NONE) continue;
+        const Symbol* imp = program_symbol_at(prog, jmp_in->target);
         if (!imp || imp->kind != SYM_IMPORT) continue;
         fn->flags |= FN_THUNK;
         if (fn->name) continue;
@@ -1199,6 +1249,7 @@ bool build_cfg(Builder* b) {
     b->d.sw_refs_insns = 0;
     b->d.sw_tried_insns = NONE;
     resolve_pic(b);
+    if (arch_is_arm(b->img->arch)) resolve_arm_pcrel(b);
     SwitchCase* ctmp = (SwitchCase*)malloc((size_t)(b->cases.count ? b->cases.count : 1) * sizeof(SwitchCase));
     if (!ctmp) return false;
     radix_sort(b->cases.data, ctmp, b->cases.count, [](const SwitchCase& c) { return c.jmp; });   // stable: table order

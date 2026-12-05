@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.29)
-project(peregrine-decomp VERSION 0.4.0 LANGUAGES C CXX RC)
+project(peregrine-decomp VERSION 0.5.0 LANGUAGES C CXX RC)
 
 # Shared version header (used by C++ and .rc VERSIONINFO resources).
 set(PG_VERSION_H "${CMAKE_BINARY_DIR}/generated/core/version.h")

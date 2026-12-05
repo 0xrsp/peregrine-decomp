@@ -4,7 +4,8 @@
 // indent (Enter keeps / adds a level after `{` or a brace-less `if` / `for` / `while` / `else`, `}` dedents, Tab /
 // Shift+Tab indent the selected lines), auto-closed brackets and quotes, Ctrl+/ line comments, undo / redo.
 // The text is one UTF-8 buffer with byte offsets for cursor and selection; lines are re-indexed after each change
-// (function-sized sources, so a full pass is cheap).
+// (function-sized sources, so a full pass is cheap). Diagnostic marks (compiler errors / warnings) are drawn as
+// squiggles with a gutter dot and show their message on hover; edits above a mark move it with its line.
 #include "core/vec.h"
 
 struct CeUndo {
@@ -19,6 +20,15 @@ struct CeCand {
     u32 text;                   // offset into CodeEdit.comp_text
     u16 len;
     u8 kind;                    // CeCandKind
+};
+
+enum CeMarkSev : u8 { CE_MARK_ERROR, CE_MARK_WARNING };
+
+struct CeMark {
+    u32 line;                   // 0-based
+    u32 col;                    // 0-based byte column, NONE = the whole line
+    u32 msg, msg_len;           // in CodeEdit.mark_text
+    u8 sev;                     // CeMarkSev
 };
 
 constexpr u32 CE_MAX_CANDS = 64;
@@ -52,6 +62,8 @@ struct CodeEdit {
     CeCand comp[CE_MAX_CANDS];
     Vec<char> comp_text;
     Vec<u8> kinds;              // syntax kinds of the line being drawn
+    Vec<CeMark> marks;
+    Vec<char> mark_text;
 };
 
 // Program names for completion: writes up to `max` names matching prefix[0, n) (best first) to `out`. The pointers
@@ -66,6 +78,8 @@ struct CodeEditOpts {
 void code_edit_set_text(CodeEdit* e, const char* text);    // replaces the text, clears the undo history
 inline const char* code_edit_text(const CodeEdit* e) { return e->text.data ? e->text.data : ""; }
 void code_edit_free(CodeEdit* e);
+void code_edit_clear_marks(CodeEdit* e);
+void code_edit_add_mark(CodeEdit* e, u32 line, u32 col, u8 sev, const char* msg, u32 msg_len);
 // Draws the editor filling `size` (ImGui sizing: 0 = default, negative = right / bottom edge minus that much) and
 // handles its input. Returns true when the text changed this frame.
 bool code_edit_draw(CodeEdit* e, const char* id, f32 w, f32 h, const CodeEditOpts* opts);

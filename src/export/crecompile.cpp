@@ -1058,7 +1058,21 @@ void remap_diagnostics(const char* raw, const char* temp_src_utf8, u32 preamble_
             }
         }
 
-        if (!matched) put_n(p, llen);
+        if (!matched) {
+            // clang's source excerpt "  140 | code": the edited source's line number, same width.
+            u32 d = 0, num = 0;
+            while (d < llen && p[d] == ' ') ++d;
+            const u32 digits_at = d;
+            while (d < llen && p[d] >= '0' && p[d] <= '9' && num < 100000000u) num = num * 10 + (u32)(p[d++] - '0');
+            if (d > digits_at && d + 1 < llen && p[d] == ' ' && p[d + 1] == '|' && num > preamble_lines) {
+                char lnum[32];
+                const int n = snprintf(lnum, sizeof(lnum), "%*u", (int)d, num - preamble_lines);
+                if (n > 0) put_n(lnum, (u32)n);
+                put_n(p + d, llen - d);
+            } else {
+                put_n(p, llen);
+            }
+        }
         if (nl) {
             put_n("\n", 1);
             p = nl + 1;
@@ -1116,7 +1130,7 @@ bool read_all_file_w(const wchar_t* path, Vec<u8>* out) {
 
 bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt_level,
                       const char* full_src, u32 full_src_len, u32 preamble_lines,
-                      Vec<u8>* out_obj, char* err, u32 err_cap) {
+                      Vec<u8>* out_obj, char* err, u32 err_cap, char* warn, u32 warn_cap) {
     const u8 opt = opt_level > 2 ? 2 : opt_level;
     const bool is64 = arch == ARCH_X64;
     const bool is_pe = format == FMT_PE;
@@ -1284,6 +1298,7 @@ bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt
         snprintf(err, err_cap, "compiler (%s) succeeded but produced no object file", spec->label);
     } else {
         ok = true;
+        if (output.count > 0 && output.data) remap_diagnostics(output.data, src_utf8, preamble_lines, warn, warn_cap);
     }
 
     vec_free(&output);
@@ -2599,101 +2614,124 @@ bool recompile_prepare_source(const Analysis* a, Database* db, u32 func_idx, con
     return true;
 }
 
-bool recompile_function(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
-                        const char* edited_c, Rva grow_alloc_rva, const RecompileOpts* opts,
-                        RecompileResult* out) {
-    if (!out) return false;
+// Everything the compile step needs, copied out of the program so it can run on another thread.
+struct RecompileJob {
+    u32 func_idx;
+    Arch arch;
+    Format format;
+    RecompileOpts opts;         // custom_compiler is cleared: the path is resolved into `spec`
+    char orig_func_name[128];
+    ParsedSourceInfo src_info;
+    Vec<PreambleSym> pre_syms;
+    StrBuf full_src;
+    u32 preamble_lines;
+    CompilerSpec spec;
+    Vec<u8> obj_bytes;
+    bool compiled;
+};
+
+void recompile_job_free(RecompileJob* job) {
+    if (!job) return;
+    parsed_source_free(&job->src_info);
+    vec_free(&job->pre_syms);
+    sb_free(&job->full_src);
+    vec_free(&job->obj_bytes);
+    free(job);
+}
+
+RecompileJob* recompile_job_prepare(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
+                                    const char* edited_c, const RecompileOpts* opts, RecompileResult* out) {
+    if (!out) return nullptr;
     *out = {};
     if (!prog || !a || func_idx >= a->func_count) {
         snprintf(out->err, sizeof(out->err), "invalid program, analysis, or function index");
-        return false;
+        return nullptr;
     }
     if (!edited_c || !edited_c[0]) {
         snprintf(out->err, sizeof(out->err), "C source is empty");
-        return false;
+        return nullptr;
     }
-
     const Image* img = &prog->img;
     if ((img->format != FMT_PE && img->format != FMT_ELF) ||
         (img->arch != ARCH_X64 && img->arch != ARCH_X86)) {
         snprintf(out->err, sizeof(out->err), "C recompilation is only supported for PE and ELF x86/x64 binaries");
-        return false;
+        return nullptr;
     }
+    RecompileJob* job = (RecompileJob*)calloc(1, sizeof(RecompileJob));
+    if (!job) {
+        snprintf(out->err, sizeof(out->err), "out of memory");
+        return nullptr;
+    }
+    job->func_idx = func_idx;
+    job->arch = img->arch;
+    job->format = img->format;
+    if (opts) job->opts = *opts;
+    else job->opts = RecompileOpts{};
 
-    const RecompileOpts def_opts = {};
-    const RecompileOpts* o = opts ? opts : &def_opts;
-
-    // 1. Scan edited_c and synthesize full C translation unit with preamble
-    char orig_name_buf[128] = {};
-    const char* orig_func_name = db ? db_func_name(db, a, func_idx, orig_name_buf, sizeof(orig_name_buf))
-                                    : an_func_name(a, func_idx, orig_name_buf, sizeof(orig_name_buf));
-    ParsedSourceInfo src_info = {};
-    scan_edited_c(edited_c, orig_func_name, &src_info);
-
-    Vec<PreambleSym> pre_syms = {};
-    StrBuf full_src = {};
-    u32 preamble_lines = 0;
-    if (!build_full_source(prog, a, db, func_idx, edited_c, &src_info, &pre_syms, &full_src, &preamble_lines)) {
+    // 1. Scan edited_c and synthesize the full C translation unit with its preamble.
+    const char* nm = db ? db_func_name(db, a, func_idx, job->orig_func_name, sizeof(job->orig_func_name))
+                        : an_func_name(a, func_idx, job->orig_func_name, sizeof(job->orig_func_name));
+    if (nm != job->orig_func_name) strncpy_s(job->orig_func_name, nm ? nm : "", _TRUNCATE);
+    scan_edited_c(edited_c, job->orig_func_name, &job->src_info);
+    if (!build_full_source(prog, a, db, func_idx, edited_c, &job->src_info, &job->pre_syms, &job->full_src,
+                           &job->preamble_lines)) {
         snprintf(out->err, sizeof(out->err), "out of memory generating preamble");
-        sb_free(&full_src);
-        vec_free(&pre_syms);
-        parsed_source_free(&src_info);
-        return false;
+        recompile_job_free(job);
+        return nullptr;
     }
 
-    // 2. Select compiler backend
-    CompilerSpec spec = {};
-    if (!find_compiler(o->backend, o->custom_compiler, img->arch, img->format, &spec, out->err, sizeof(out->err))) {
-        sb_free(&full_src);
-        vec_free(&pre_syms);
-        parsed_source_free(&src_info);
-        return false;
+    // 2. Select the compiler backend.
+    if (!find_compiler(job->opts.backend, job->opts.custom_compiler, img->arch, img->format, &job->spec, out->err,
+                       sizeof(out->err))) {
+        recompile_job_free(job);
+        return nullptr;
     }
-    strncpy_s(out->backend_used, spec.label, _TRUNCATE);
+    job->opts.custom_compiler = nullptr;
+    strncpy_s(out->backend_used, job->spec.label, _TRUNCATE);
+    return job;
+}
 
-    // 3. Compile to relocatable object bytes
-    Vec<u8> obj_bytes = {};
-    bool compiled = false;
-    if (spec.kind == CK_TCC) {
+bool recompile_job_compile(RecompileJob* job, RecompileResult* out) {
+    if (!job || !out) return false;
+    out->err[0] = 0;
+    out->warn[0] = 0;
+    if (job->spec.kind == CK_TCC) {
         char raw_err[2048] = {};
-        compiled = tcc_compile_to_obj(img->arch, img->format, full_src.buf.data, &obj_bytes,
-                                      raw_err, sizeof(raw_err));
-        if (!compiled) {
-            remap_diagnostics(raw_err, "<string>", preamble_lines, out->err, sizeof(out->err));
+        job->compiled = tcc_compile_to_obj(job->arch, job->format, job->full_src.buf.data, &job->obj_bytes,
+                                           raw_err, sizeof(raw_err));
+        if (!job->compiled) {
+            remap_diagnostics(raw_err, "<string>", job->preamble_lines, out->err, sizeof(out->err));
             if (!out->err[0]) snprintf(out->err, sizeof(out->err), "TinyCC compilation failed");
         }
     } else {
-        compiled = compile_external(&spec, img->arch, img->format, o->opt_level,
-                                    full_src.buf.data, full_src.buf.count, preamble_lines,
-                                    &obj_bytes, out->err, sizeof(out->err));
+        job->compiled = compile_external(&job->spec, job->arch, job->format, job->opts.opt_level,
+                                         job->full_src.buf.data, job->full_src.buf.count, job->preamble_lines,
+                                         &job->obj_bytes, out->err, sizeof(out->err), out->warn, sizeof(out->warn));
     }
+    return job->compiled;
+}
 
-    sb_free(&full_src);
-    if (!compiled) {
-        vec_free(&obj_bytes);
-        vec_free(&pre_syms);
-        parsed_source_free(&src_info);
+bool recompile_job_link(RecompileJob* job, const Program* prog, const Analysis* a, Database* db, Rva grow_alloc_rva,
+                        RecompileResult* out) {
+    if (!job || !out || !job->compiled) return false;
+    if (!prog || !a || job->func_idx >= a->func_count || prog->img.arch != job->arch ||
+        prog->img.format != job->format) {
+        snprintf(out->err, sizeof(out->err), "the program changed while compiling");
         return false;
     }
-
-    // 4. Parse object file (detect ELF vs COFF by magic bytes: TinyCC emits ELF .o even for PE targets!)
+    // Parse the object (by magic: TinyCC emits ELF .o even for PE targets), then link it against the program.
     ParsedObj parsed = {};
-    const bool is_elf_obj = (obj_bytes.count >= 4 && memcmp(obj_bytes.data, "\x7F" "ELF", 4) == 0);
+    const Vec<u8>& ob = job->obj_bytes;
+    const bool is_elf_obj = ob.count >= 4 && memcmp(ob.data, "\x7F" "ELF", 4) == 0;
     const bool parsed_ok = is_elf_obj
-        ? parse_elf_obj(obj_bytes.data, obj_bytes.count, img->arch, &parsed, out->err, sizeof(out->err))
-        : parse_coff_obj(obj_bytes.data, obj_bytes.count, img->arch, &parsed, out->err, sizeof(out->err));
-
+        ? parse_elf_obj(ob.data, ob.count, job->arch, &parsed, out->err, sizeof(out->err))
+        : parse_coff_obj(ob.data, ob.count, job->arch, &parsed, out->err, sizeof(out->err));
     bool ok = false;
     if (parsed_ok) {
-        ok = link_and_place(prog, a, db, func_idx, src_info.target_func, orig_func_name,
-                            &pre_syms, &parsed, grow_alloc_rva, o, out);
+        ok = link_and_place(prog, a, db, job->func_idx, job->src_info.target_func, job->orig_func_name,
+                            &job->pre_syms, &parsed, grow_alloc_rva, &job->opts, out);
     }
-
     parsed_obj_free(&parsed);
-    vec_free(&obj_bytes);
-    vec_free(&pre_syms);
-    parsed_source_free(&src_info);
-
     if (!ok) {
         vec_free(&out->code_bytes);
         vec_free(&out->tramp_bytes);
@@ -2701,7 +2739,16 @@ bool recompile_function(const Program* prog, const Analysis* a, Database* db, u3
         out->ok = false;
         return false;
     }
-
     out->ok = true;
     return true;
+}
+
+bool recompile_function(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
+                        const char* edited_c, Rva grow_alloc_rva, const RecompileOpts* opts,
+                        RecompileResult* out) {
+    RecompileJob* job = recompile_job_prepare(prog, a, db, func_idx, edited_c, opts, out);
+    if (!job) return false;
+    const bool ok = recompile_job_compile(job, out) && recompile_job_link(job, prog, a, db, grow_alloc_rva, out);
+    recompile_job_free(job);
+    return ok;
 }

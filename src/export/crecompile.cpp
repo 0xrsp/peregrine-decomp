@@ -818,19 +818,76 @@ bool find_llvm_exe(const wchar_t* exe, wchar_t* out, u32 cap) {
         _snwprintf_s(out, cap, _TRUNCATE, L"%s\\%s", FIXED[i], exe);
         if (file_exists_w(out)) return true;
     }
-    // Check C:\software\clang*\bin\<exe>
-    WIN32_FIND_DATAW fd = {};
-    HANDLE h = FindFirstFileW(L"C:\\software\\clang*", &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        bool found = false;
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                _snwprintf_s(out, cap, _TRUNCATE, L"C:\\software\\%s\\bin\\%s", fd.cFileName, exe);
-                if (file_exists_w(out)) { found = true; break; }
-            }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-        if (found) return true;
+    out[0] = 0;
+    return false;
+}
+
+// Newest Visual Studio install with the C++ x86/x64 tools, from vswhere (run once per process; empty: none).
+wchar_t g_vs_dir[MAX_PATH];
+
+BOOL CALLBACK vs_dir_once(PINIT_ONCE, PVOID, PVOID*) {
+    wchar_t pf[MAX_PATH] = {}, vswhere[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"ProgramFiles(x86)", pf, ARRAY_COUNT(pf));
+    if (!n || n >= ARRAY_COUNT(pf)) wcscpy_s(pf, L"C:\\Program Files (x86)");
+    _snwprintf_s(vswhere, ARRAY_COUNT(vswhere), _TRUNCATE, L"%s\\Microsoft Visual Studio\\Installer\\vswhere.exe", pf);
+    if (!file_exists_w(vswhere)) return TRUE;
+
+    static const char* const ARGS[] = {"-latest", "-products", "*", "-requires",
+                                       "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                                       "-property", "installationPath", "-utf8", "-nologo"};
+    char* exe8 = utf8_dup(vswhere);
+    ProcOpts po = {};
+    po.exe = exe8;
+    po.args = ARGS;
+    po.arg_count = ARRAY_COUNT(ARGS);
+    po.flags = PROC_NO_JOB | PROC_KEEP_HEAD;
+    po.stdout_keep = 4096;
+    po.timeout_ms = 10000;
+    ProcResult pr = {};
+    if (exe8 && proc_run(&po, &pr) && pr.out.data) {
+        char* line = pr.out.data;                  // first line only (-latest prints one)
+        line[strcspn(line, "\r\n")] = 0;
+        wide_from_utf8(g_vs_dir, ARRAY_COUNT(g_vs_dir), line);
+        const DWORD attr = GetFileAttributesW(g_vs_dir);
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) g_vs_dir[0] = 0;
+    }
+    free(exe8);
+    proc_result_free(&pr);
+    return TRUE;
+}
+
+// cl.exe for `arch` from the Visual Studio install vswhere reports, for when no Developer Prompt put one on PATH.
+// It runs without the vcvars environment: the generated sources include no headers and are only compiled (/c).
+bool find_vs_cl(Arch arch, wchar_t* out, u32 cap) {
+    out[0] = 0;
+    if (arch != ARCH_X64 && arch != ARCH_X86) return false;
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    InitOnceExecuteOnce(&once, vs_dir_once, nullptr, nullptr);
+    if (!g_vs_dir[0]) return false;
+
+    wchar_t ver_path[MAX_PATH + 64] = {};
+    _snwprintf_s(ver_path, ARRAY_COUNT(ver_path), _TRUNCATE,
+                 L"%s\\VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt", g_vs_dir);
+    char ver8[64] = {};
+    HANDLE h = CreateFileW(ver_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD got = 0;
+    const BOOL read_ok = ReadFile(h, ver8, sizeof(ver8) - 1, &got, nullptr);
+    CloseHandle(h);
+    if (!read_ok) return false;
+    ver8[got] = 0;
+    ver8[strcspn(ver8, " \t\r\n")] = 0;
+    for (const char* p = ver8; *p; ++p)
+        if (!isdigit((u8)*p) && *p != '.') return false;   // a version only, never a path fragment
+    if (!ver8[0]) return false;
+    wchar_t ver[64] = {};
+    wide_from_utf8(ver, ARRAY_COUNT(ver), ver8);
+
+    const wchar_t* target = arch == ARCH_X64 ? L"x64" : L"x86";
+    static const wchar_t* const HOSTS[] = {L"Hostx64", L"Hostx86"};
+    for (u32 i = 0; i < ARRAY_COUNT(HOSTS); ++i) {
+        _snwprintf_s(out, cap, _TRUNCATE, L"%s\\VC\\Tools\\MSVC\\%s\\bin\\%s\\%s\\cl.exe", g_vs_dir, ver, HOSTS[i], target);
+        if (file_exists_w(out)) return true;
     }
     out[0] = 0;
     return false;
@@ -923,7 +980,8 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     };
     auto try_cl = [&]() -> bool {
         if (!is_pe) return false;
-        if (search_path_w(L"cl.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (search_path_w(L"cl.exe", out->path, ARRAY_COUNT(out->path)) ||
+            find_vs_cl(arch, out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_CL;
             strncpy_s(out->label, "msvc-cl", _TRUNCATE);
             return true;
@@ -950,7 +1008,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
                 return false;
             }
             if (try_clang_cl() || try_cl()) return true;
-            snprintf(err, err_cap, "MSVC / clang-cl compiler not found on PATH");
+            snprintf(err, err_cap, "MSVC / clang-cl compiler not found (PATH, LLVM folders, Visual Studio)");
             return false;
         case RECOMP_GCC:
             if (try_gcc()) return true;
@@ -2460,7 +2518,13 @@ void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap) {
         add_part("clang-cl (%s)", u);
     }
     if (search_path_w(L"gcc.exe", p, ARRAY_COUNT(p))) add_part("gcc");
-    if (search_path_w(L"cl.exe", p, ARRAY_COUNT(p))) add_part("msvc-cl");
+    if (search_path_w(L"cl.exe", p, ARRAY_COUNT(p))) {
+        add_part("msvc-cl");
+    } else if (find_vs_cl(ARCH_X64, p, ARRAY_COUNT(p))) {
+        char u[512] = {};
+        utf8_from_wide(u, sizeof(u), p);
+        add_part("msvc-cl (%s)", u);
+    }
 
     const bool tcc_pe64 = tcc_available(ARCH_X64, FMT_PE);
     const bool tcc_pe32 = tcc_available(ARCH_X86, FMT_PE);

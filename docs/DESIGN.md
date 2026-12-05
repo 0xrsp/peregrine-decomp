@@ -106,7 +106,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 
 ### Build approach
 
-- Build tool **simpbuild** (`simpbuild.sb` + `third_party/libzcomms/libzcomms_ui.sb` + `third_party/libextupdate/libextupdate.sb`), compiler **clang-cl** (MSVC ABI, static CRT `/MT`),
+- Build tool **simpbuild** (`simpbuild.sb`, requiring `third_party/libzcomms/libzcomms.sb` + `third_party/libextupdate/libextupdate.sb`), compiler **clang-cl** (MSVC ABI, static CRT `/MT`),
   linker **lld-link**, resources **llvm-rc**. Configs `debug` (default -> `build/sb-debug/`), `release`
   (`build/sb-release/`), `profile` (release + PDB -> `build/sb-profile/`, §6.20):
   `simpbuild build -c release` (or `simpbuild build` for debug).
@@ -3353,7 +3353,7 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
 - 2026-12-05 — **Self-update (`libextupdate`) & centralized version**: `src/core/version.h` (`PG_VERSION_STR` /
   `PG_VERSION_RC`, bumped to `0.5.0`) is the single source of truth shared by `VERSIONINFO` resources (`gui.rc`,
   `app.rc`), `mcp.cpp` (`SERVER_VERSION`), the About popup, and `ExtupConfig::current_version`. `third_party/libextupdate`
-  (git submodule, imported via `third_party/libextupdate/libextupdate.sb` and reusing `libzcomms`'s `zc_*` targets) links into `peregrine`
+  (git submodule, required via `require libextupdate third_party/libextupdate` and reusing `libzcomms`'s `zc_*` targets) links into `peregrine`
   (GUI) only — `peregrine_core` and `peregrine-cli` stay offline. `app/update_ui.*` runs `extup_init` in `wWinMain` after
   `settings_init` (for persisted `SkipUpdateTag`) and before window / session setup (exiting immediately on
   `EXTUP_INIT_EXIT`), starts a silent background check after `host_ui_start` when `CheckUpdates` is on and not in a

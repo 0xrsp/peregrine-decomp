@@ -96,11 +96,11 @@ lib vixl
     cflags /W0 -Wno-c++11-narrowing /FImap /clang:-march=x86-64-v2 /clang:-mtune=generic
 
 # libzcomms (git submodule): no /guard:cf (peregrine doesn't link with CFG and its sort/hash callbacks are hot).
-import third_party/libzcomms/libzcomms_ui.sb
+require libzcomms third_party/libzcomms
 set zc_cfg
 
 # libextupdate (git submodule): GUI self-updater; reuses libzcomms targets (zc_cfg stays empty).
-import third_party/libextupdate/libextupdate.sb
+require libextupdate third_party/libextupdate
 
 # TinyCC (libtcc): 4 standalone target DLLs placed next to executables and loaded on demand by src/export/tcc_driver.cpp.
 flags tcc_common

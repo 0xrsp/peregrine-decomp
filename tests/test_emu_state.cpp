@@ -479,16 +479,23 @@ TEST(test_emu_state_xsave_vs_host, "emu-state: xsave / xsaveopt / xsavec / xrsto
                 // Put a non-zero prior XSTATE_BV to verify xsave/xsaveopt merge vs xsavec overwrite.
                 const u64 prior_bv = 0x5555555555555555ull;
                 memcpy(init_area + target_off + 512, &prior_bv, 8);
-                memcpy(g_st.area, init_area, sizeof(init_area));
 
+                // Up to 3 attempts: a context switch between the host's state load and the save resets the init /
+                // modified tracking xsaveopt / xsavec skip components by (the OS reloads the state), so the host then
+                // writes components it otherwise leaves out. An emulator difference repeats.
                 StHostResult hr;
                 StEmuResult er;
-                CHECK(st_run_host(save_forms[fi], &c, target_va, rfbms[ri], 0, &hr));
-                CHECK(st_run_emu(save_forms[fi], &c, target_va, rfbms[ri], 0, init_area, emu_area, &er));
+                u32 diff_at = 0;
+                bool same = false;
+                for (u32 attempt = 0; attempt < 3 && !same; ++attempt) {
+                    memcpy(g_st.area, init_area, sizeof(init_area));
+                    CHECK(st_run_host(save_forms[fi], &c, target_va, rfbms[ri], 0, &hr));
+                    CHECK(st_run_emu(save_forms[fi], &c, target_va, rfbms[ri], 0, init_area, emu_area, &er));
+                    same = st_area_eq(g_st.area, emu_area, target_off, &diff_at);
+                }
                 CHECKF(!hr.exc && er.why == EMU_STOP_INSN_LIMIT, "%s state %u rfbm 0x%llX: host exc %X emu why %u",
                        save_forms[fi], si, (unsigned long long)rfbms[ri], hr.exc, er.why);
-                u32 diff_at = 0;
-                CHECKF(st_area_eq(g_st.area, emu_area, target_off, &diff_at),
+                CHECKF(same,
                        "%s state %u rfbm 0x%llX: byte 0x%X (area+%u) host %02X vs emu %02X",
                        save_forms[fi], si, (unsigned long long)rfbms[ri], diff_at,
                        diff_at >= target_off ? diff_at - target_off : 0, g_st.area[diff_at], emu_area[diff_at]);
@@ -539,8 +546,13 @@ TEST(test_emu_state_xsave_vs_host, "emu-state: xsave / xsaveopt / xsavec / xrsto
         for (u32 ecx = 0; ecx <= 2; ++ecx) {
             StHostResult hr;
             StEmuResult er;
-            CHECK(st_run_host("xgetbv", &c, target_va, 0, ecx, &hr));
-            CHECK(st_run_emu("xgetbv", &c, target_va, 0, ecx, init_area, emu_area, &er));
+            // ecx = 1 (XINUSE): a context switch between the state load and xgetbv can change which components the
+            // host reports in use (the OS reloads them); up to 3 attempts, an emulator difference repeats.
+            for (u32 attempt = 0; attempt < 3; ++attempt) {
+                CHECK(st_run_host("xgetbv", &c, target_va, 0, ecx, &hr));
+                CHECK(st_run_emu("xgetbv", &c, target_va, 0, ecx, init_area, emu_area, &er));
+                if (ecx != 1 || (hr.rax == er.cpu.gpr[EMU_RAX] && hr.rdx == er.cpu.gpr[EMU_RDX])) break;
+            }
             if (ecx == 2) {
                 CHECKF(hr.exc == EXCEPTION_ACCESS_VIOLATION && hr.info1 == ~0ull, "host xgetbv 2: exc %X", hr.exc);
                 CHECKF(er.why == EMU_STOP_EXCEPTION && er.exc.vector == EMU_EXC_GP, "emu xgetbv 2: why %u vec %u",

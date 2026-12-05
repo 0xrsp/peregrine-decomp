@@ -465,12 +465,12 @@ TEST(test_sec_native_fmt, "security: native formats & macho cache") {
                 pos += 60;
             }
             Archive ar = {};
-            const f64 t0 = timer_now();
+            const f64 t0 = thread_cpu_ms();
             const bool ok = archive_list(ar_buf, total, &a, &ar, err, sizeof(err));
-            const f64 ms = (timer_now() - t0) * 1000.0;
+            const f64 ms = thread_cpu_ms() - t0;
             CHECK(ok);
             CHECK(ar.count == nmembers + 1);
-            CHECKF(ms < 100.0, "ar_list took %.1f ms (>= 100 ms)", ms);
+            CHECKF(ms < 100.0, "ar_list took %.1f ms of CPU (>= 100 ms)", ms);
             free(ar_buf);
         }
     }
@@ -1007,10 +1007,10 @@ TEST(test_sec_dbg_demangle_types, "security: dbg, demangle & types") {
             po.flags = PARSE_NO_INCLUDES | PARSE_NO_PREDEFINES;
             ParseResult res = {};
             const char* src = "struct __declspec(align(8)) A { struct A a; struct A b; }; struct B { struct A x; };\n";
-            const f64 t0 = timer_now();
+            const f64 t0 = thread_cpu_ms();
             types_parse(&t, src, (u32)strlen(src), &po, &res);
-            const f64 ms = (timer_now() - t0) * 1000.0;
-            CHECKF(ms < 50.0, "cyclic aligned struct took %.1f ms (>= 50 ms)", ms);
+            const f64 ms = thread_cpu_ms() - t0;
+            CHECKF(ms < 50.0, "cyclic aligned struct took %.1f ms of CPU (>= 50 ms)", ms);
             types_free(&t);
         }
 
@@ -1027,11 +1027,13 @@ TEST(test_sec_dbg_demangle_types, "security: dbg, demangle & types") {
             ParseOptions po = {};
             po.flags = PARSE_NO_INCLUDES | PARSE_NO_PREDEFINES;
             ParseResult res = {};
-            const f64 t0 = timer_now();
+            const f64 t0 = thread_cpu_ms();
             types_parse(&t, src.data, src.count, &po, &res);
-            const f64 ms = (timer_now() - t0) * 1000.0;
+            const f64 ms = thread_cpu_ms() - t0;
             CHECK(res.errors > 0 || res.warnings > 0);
-            CHECKF(ms < 500.0, "macro bomb took %.1f ms", ms);
+            // the expansion cap stops it (8M tokens: 0.35-0.55 s of CPU here); without the cap it is 2^26 tokens
+            CHECKF(strstr(res.messages, "macro expansion limit reached"), "macro bomb: %s", res.messages);
+            CHECKF(ms < 2000.0, "macro bomb took %.1f ms of CPU", ms);
             types_free(&t);
             vec_free(&src);
         }
@@ -1050,17 +1052,17 @@ TEST(test_sec_search_db_mcp, "security: search, db & mcp") {
         for (u32 i = 0; i < 5000; ++i) buf_append(&pat, "{1}", 3);
         vec_push(&pat, '\0');
         Regex re = {};
-        f64 t0 = timer_now();
+        f64 t0 = thread_cpu_ms();
         CHECK(!regex_compile(&re, pat.data, 0, err, sizeof(err)));
-        f64 ms = (timer_now() - t0) * 1000.0;
-        CHECKF(ms < 50.0, "SRCH-01 regex_compile took %.1f ms", ms);
+        f64 ms = thread_cpu_ms() - t0;
+        CHECKF(ms < 50.0, "SRCH-01 regex_compile took %.1f ms of CPU", ms);
         regex_free(&re);
         vec_free(&pat);
 
-        t0 = timer_now();
+        t0 = thread_cpu_ms();
         CHECK(!regex_compile(&re, "(){1000}{1000}{1000}{1000}", 0, err, sizeof(err)));
-        ms = (timer_now() - t0) * 1000.0;
-        CHECKF(ms < 50.0, "SRCH-02 regex_compile took %.1f ms", ms);
+        ms = thread_cpu_ms() - t0;
+        CHECKF(ms < 50.0, "SRCH-02 regex_compile took %.1f ms of CPU", ms);
         regex_free(&re);
     }
 
@@ -1069,11 +1071,11 @@ TEST(test_sec_search_db_mcp, "security: search, db & mcp") {
         InsnPattern ip = {};
         const char* pat = "* * * * * * * * * * * * * * * * zzz";
         const char* subj = "mov rax, qword ptr [rbx + rcx*8 + 0x10]";
-        const f64 t0 = timer_now();
+        const f64 t0 = thread_cpu_ms();
         CHECK(insn_pattern_compile(&ip, pat, err, sizeof(err)));
         CHECK(!insn_pattern_match(&ip, 0, subj));
-        const f64 ms = (timer_now() - t0) * 1000.0;
-        CHECKF(ms < 50.0, "SRCH-03 insn_pattern took %.1f ms", ms);
+        const f64 ms = thread_cpu_ms() - t0;
+        CHECKF(ms < 50.0, "SRCH-03 insn_pattern took %.1f ms of CPU", ms);
     }
 
     // DB-01: db_member_path with 1,600-byte input + "member/a:b" does not overflow stack.

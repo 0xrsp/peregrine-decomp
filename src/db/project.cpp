@@ -435,8 +435,9 @@ bool project_save(const Project* pr, char* err, u32 err_cap) {
     jw_obj_end(&w);
     buf_append(&out, "\n", 1);
 
-    const bool ok = out.data && file_write_atomic_ex(pr->path, out.data, out.count, ATOMIC_WRITE_THROUGH, nullptr, 0);
+    char why[640] = "";
+    const bool ok = out.data && file_write_atomic_ex(pr->path, out.data, out.count, ATOMIC_WRITE_THROUGH, why, sizeof(why));
     vec_free(&out);
-    if (!ok) snprintf(err, err_cap, "can't write %s", pr->path);
+    if (!ok) snprintf(err, err_cap, "can't write %s", why[0] ? why : pr->path);
     return ok;
 }

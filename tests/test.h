@@ -46,6 +46,9 @@ const char* fixture_path(const char* file, char* buf, u32 cap);
 // Large generated fixtures live in the uncommitted corpus (%PEREGRINE_CORPUS%, e.g. K:\...\.corpus): the path of
 // `rel` inside it, or null when the variable isn't set or the file is missing (tests then skip with a printed note).
 const char* corpus_path(const char* rel, char* buf, u32 cap);
+// CPU time of the calling thread (user + kernel, ms; clock-tick resolution, ~16 ms). For time budgets on bounded
+// work: unlike timer_now() it doesn't grow while the tests running beside it take the processor.
+f64 thread_cpu_ms();
 
 // Mutation-fuzz targets (one per parser, docs/MANAGED.md §5): `seed` returns a malloc'd valid input; `run` parses a
 // mutated copy (null = the default: program_open_buffer + analysis + formatting every instruction + manifest /

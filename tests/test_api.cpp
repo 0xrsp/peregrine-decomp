@@ -380,13 +380,14 @@ TEST(test_cmd_save_reopen, "commands: save + reopen") {
     char line[1200];
     ctx_init(&ctx, SRC_CLI);
     snprintf(line, sizeof(line), "project-new \"%s\"", proj);
-    CHECK(run(&ctx, line, &o));
+    CHECKF(run(&ctx, line, &o), "project-new: %s", o.err);
     out_free(&o);
     snprintf(line, sizeof(line), "project-add \"%s\" \"%s\"", proj, bin);
-    CHECK(run(&ctx, line, &o) && contains(o, "added program 0"));
+    CHECKF(run(&ctx, line, &o) && contains(o, "added program 0"), "project-add: %s%s", o.err,
+           o.buf.data ? o.buf.data : "");
     out_free(&o);
     snprintf(line, sizeof(line), "project-list \"%s\"", proj);
-    CHECK(run(&ctx, line, &o) && contains(o, "1 programs"));
+    CHECKF(run(&ctx, line, &o) && contains(o, "1 programs"), "project-list: %s%s", o.err, o.buf.data ? o.buf.data : "");
     out_free(&o);
     snprintf(line, sizeof(line), "open \"%s\" --program 0", proj);
     CHECK(run(&ctx, line, &o) && ctx.db && !strcmp(db_user_name(ctx.db, 0x1010), "times"));

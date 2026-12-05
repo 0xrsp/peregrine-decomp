@@ -783,9 +783,10 @@ LkNative* lk_native_start(const LkNativeOpts* o, char* err, u32 cap) {
         n->pid = n->pi.dwProcessId;
         n->tid = n->pi.dwThreadId;
         // Debugger and debuggee on one logical processor: each step hands the CPU over directly instead of waking
-        // another core (about 2.5x more steps per second).
+        // another core (about 2.5x more steps per second). Only when asked (--emu-lockstep): beside the test runner's
+        // 8 parallel tests the pinned pair stalled past LK_WAIT_MS (whatever its priority), unpinned it never did.
         const DWORD cpu = GetCurrentProcessorNumber();
-        if (cpu < 64) {
+        if (o->pin && cpu < 64) {
             const DWORD_PTR mask = (DWORD_PTR)1 << cpu;
             n->old_affinity = SetThreadAffinityMask(GetCurrentThread(), mask);
             if (n->old_affinity) SetProcessAffinityMask(n->pi.hProcess, mask);

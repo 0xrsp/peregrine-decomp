@@ -2,6 +2,7 @@
 // typed data, equates, exporting a type table as a C header.
 #include "api/api.h"
 #include "db/db_types.h"
+#include "zc/fileio.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -441,12 +442,7 @@ static bool cmd_export(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     types_export_header(t, &text);
     const char* out = arg_str(args, "out");
     if (out && out[0]) {
-        wchar_t w[1024];
-        wide_from_utf8(w, 1024, out);
-        HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        DWORD written = 0;
-        const bool ok = h != INVALID_HANDLE_VALUE && WriteFile(h, text.data, text.count, &written, nullptr) && written == text.count;
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        const bool ok = file_write_atomic_ex(out, text.data, text.count, 0, nullptr, 0);
         vec_free(&text);
         if (!ok) return out_error(o, "can't write %s", out);
         char msg[1100];

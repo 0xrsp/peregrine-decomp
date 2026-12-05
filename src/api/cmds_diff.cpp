@@ -3,6 +3,7 @@
 // The other program is opened (with its .pgdb) into a cached context that is reused while its files are unchanged.
 #include "api/api.h"
 #include "zc/file.h"
+#include "zc/fileio.h"
 #include "db/store.h"
 #include "diff/corpus.h"
 #include "diff/oplog.h"
@@ -75,15 +76,10 @@ static void json_hex(CmdOut* o, const char* key, u64 va) {
 
 static const char* fname(const CmdCtx* c, u32 f, char* buf, u32 cap) { return db_func_name(c->db, c->an, f, buf, cap); }
 
+// Replaces the file atomically (random CREATE_NEW temp file + rename): a link planted at the path is replaced, not
+// written through, and a failed write leaves the old file.
 static bool write_file(const char* path, const Vec<char>& text) {
-    wchar_t w[1024];
-    if (!wide_from_utf8(w, 1024, path)) return false;
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD n = 0;
-    const bool ok = WriteFile(h, text.data, text.count, &n, nullptr) && n == text.count;
-    CloseHandle(h);
-    return ok;
+    return file_write_atomic_ex(path, text.data, text.count, 0, nullptr, 0);
 }
 
 // ---- diff ----

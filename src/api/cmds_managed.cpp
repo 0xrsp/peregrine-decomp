@@ -6,6 +6,7 @@
 #include "fmt/mf.h"
 #include "fmt/vm/module.h"
 #include "core/decompress.h"
+#include "zc/fileio.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,36 +20,10 @@ static bool is_dir(const char* path8) {
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// Creates the parent directories of a path (UTF-8, '/' or '\').
-static void make_parents(const char* path8) {
-    char tmp[1100];
-    strncpy_s(tmp, path8, _TRUNCATE);
-    for (char* p = tmp; *p; ++p) {
-        if ((*p != '/' && *p != '\\') || p == tmp || p[-1] == ':') continue;
-        const char c = *p;
-        *p = 0;
-        wchar_t w[1100];
-        if (wide_from_utf8(w, ARRAY_COUNT(w), tmp)) CreateDirectoryW(w, nullptr);
-        *p = c;
-    }
-}
-
+// Creates the missing parent folders ('/' or '\'), then replaces the file atomically (zc/fileio.h): a link already
+// at the path (e.g. in a reused --out folder) is replaced, not written through; a failed write keeps the old file.
 static bool write_file(const char* path8, const u8* d, u64 n, char* err, u32 err_cap) {
-    make_parents(path8);
-    wchar_t w[1100];
-    if (!wide_from_utf8(w, ARRAY_COUNT(w), path8)) { snprintf(err, err_cap, "bad path"); return false; }
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { snprintf(err, err_cap, "%s: can't create (error %lu)", path8, GetLastError()); return false; }
-    bool ok = true;
-    for (u64 off = 0; off < n && ok;) {
-        const DWORD chunk = n - off > (1u << 30) ? (1u << 30) : (DWORD)(n - off);
-        DWORD wrote = 0;
-        ok = WriteFile(h, d + off, chunk, &wrote, nullptr) && wrote == chunk;
-        off += chunk;
-    }
-    CloseHandle(h);
-    if (!ok) snprintf(err, err_cap, "%s: write failed", path8);
-    return ok;
+    return file_write_atomic_ex(path8, d, n, ATOMIC_CREATE_DIRS, err, err_cap);
 }
 
 static void join(char* out, u32 cap, const char* dir, const char* rel) {

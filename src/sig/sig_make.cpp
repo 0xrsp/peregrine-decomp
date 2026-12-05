@@ -5,6 +5,7 @@
 #include "analysis/analysis.h"
 #include "arch/arch.h"
 #include "zc/arena.h"
+#include "zc/fileio.h"
 #include "core/decompress.h"
 #include "zc/sort.h"
 #include "zc/strpool.h"
@@ -578,13 +579,7 @@ bool sigb_write(SigBuilder* b, const char* out_path, SigBuildStats* stats, char*
     u8* blob;
     u64 size;
     if (!sigb_finish(b, &blob, &size, stats, err, err_cap)) return false;
-    wchar_t w[1100];
-    wide_from_utf8(w, 1100, out_path);
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    bool ok = h != INVALID_HANDLE_VALUE;
-    DWORD wrote = 0;
-    ok = ok && WriteFile(h, blob, (DWORD)size, &wrote, nullptr) && wrote == size;
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    const bool ok = file_write_atomic_ex(out_path, blob, size, 0, nullptr, 0);
     free(blob);
     if (!ok) snprintf(err, err_cap, "%s: can't write", out_path);
     return ok;

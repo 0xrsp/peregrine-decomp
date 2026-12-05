@@ -32,6 +32,8 @@ static void reset_prefs() {
     g_settings.compiler_backend = RECOMP_AUTO;
     g_settings.compiler_path[0] = 0;
     g_settings.compiler_dirs[0] = 0;
+    g_settings.check_updates = true;
+    g_settings.skip_tag[0] = 0;
 }
 
 static void defaults() {
@@ -115,6 +117,8 @@ static void read_line(ImGuiContext*, ImGuiSettingsHandler*, void* entry, const c
         g_settings.compiler_backend = cb >= 0 && cb < (int)RECOMP_BACKEND_COUNT ? (u8)cb : (u8)RECOMP_AUTO;
     } else if (key("CompilerPath")) strncpy_s(g_settings.compiler_path, v, _TRUNCATE);
     else if (key("CompilerSearchPaths")) strncpy_s(g_settings.compiler_dirs, v, _TRUNCATE);
+    else if (key("CheckUpdates")) g_settings.check_updates = atoi(v) != 0;
+    else if (key("SkipUpdateTag")) strncpy_s(g_settings.skip_tag, v, _TRUNCATE);
 }
 
 static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* out) {
@@ -136,6 +140,7 @@ static void write_all(ImGuiContext*, ImGuiSettingsHandler* h, ImGuiTextBuffer* o
     out->appendf("RamLimitGB=%u\nUnloadDistant=%d\n", g_settings.ram_limit_gb, g_settings.unload_distant ? 1 : 0);
     out->appendf("CompilerBackend=%u\nCompilerPath=%s\nCompilerSearchPaths=%s\n", g_settings.compiler_backend,
                  g_settings.compiler_path, g_settings.compiler_dirs);
+    out->appendf("CheckUpdates=%d\nSkipUpdateTag=%s\n", g_settings.check_updates ? 1 : 0, g_settings.skip_tag);
     out->append("\n");
     out->appendf("[%s][Recent]\n", h->TypeName);
     for (u32 i = 0; i < g_settings.recent_count; ++i) out->appendf("File=%s\n", g_settings.recent[i]);

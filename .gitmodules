@@ -1,3 +1,6 @@
 [submodule "third_party/libzcomms"]
 	path = third_party/libzcomms
 	url = https://github.com/0xrsp/libzcomms
+[submodule "third_party/libextupdate"]
+	path = third_party/libextupdate
+	url = https://github.com/0xrsp/libextupdate

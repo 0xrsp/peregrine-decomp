@@ -43,14 +43,19 @@ signatures and type libraries are built into them.
 Get `peregrine.exe` (GUI) and `peregrine-cli.exe` (CLI and MCP server) from
 [Releases](https://github.com/0xrsp/peregrine-decomp/releases). There is no installer.
 
+On startup, the GUI checks GitHub (`api.github.com` / `github.com`) for newer `0xrsp/peregrine-decomp` releases and
+prompts before downloading or restarting. No telemetry or usage data is sent; uncheck **Settings → Updates → Check for
+updates on startup** to keep the GUI completely offline. `peregrine-cli.exe` never makes network requests.
+
 ## Build
 
 You need [simpbuild](https://github.com/0xrsp/simpbuildcpp/releases) (`simpbuild.exe` on `PATH`),
 [LLVM](https://github.com/llvm/llvm-project/releases) 23.1 (`clang-cl`, `lld-link`, `llvm-rc`, `llvm-pdbutil` on
 `PATH`), Visual Studio 2026 or its Build Tools (only for the MSVC headers and libraries) and the Windows SDK. No
 developer prompt (`vcvars`) is needed. All other dependencies are vendored in `third_party/`; our shared Win32 / ImGui
-library [libzcomms](https://github.com/0xrsp/libzcomms) is a git submodule (clone with `--recurse-submodules`, or run
-`git submodule update --init` once).
+library [libzcomms](https://github.com/0xrsp/libzcomms) and self-updater
+[libextupdate](https://github.com/0xrsp/libextupdate) are git submodules (run `git submodule update --init` once after
+cloning).
 
 ```
 simpbuild build -c release

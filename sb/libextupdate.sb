@@ -1,0 +1,7 @@
+lib extupdate
+    src src/*.cpp
+    public include include
+    include src
+    public use zc_core zc_text zc_fs zc_os zc_net
+    public syslibs version
+    use zc_flags zc_warnings

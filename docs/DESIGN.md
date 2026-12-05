@@ -106,7 +106,7 @@ laptop). When in doubt, do what ez-pc-bench does; its PLAN.md §3 has the measur
 
 ### Build approach
 
-- Build tool **simpbuild** (`simpbuild.sb` + `sb/libzcomms.sb`), compiler **clang-cl** (MSVC ABI, static CRT `/MT`),
+- Build tool **simpbuild** (`simpbuild.sb` + `sb/libzcomms.sb` + `sb/libextupdate.sb`), compiler **clang-cl** (MSVC ABI, static CRT `/MT`),
   linker **lld-link**, resources **llvm-rc**. Configs `debug` (default -> `build/sb-debug/`), `release`
   (`build/sb-release/`), `profile` (release + PDB -> `build/sb-profile/`, §6.20):
   `simpbuild build -c release` (or `simpbuild build` for debug).
@@ -3350,6 +3350,16 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   history, C recompile, Ctrl+F over the C, segment entropy, the user's cursor / tabs) are command rows, so MCP agents
   have them. The shared cores moved out of `app/` (`export/patch_history.*`, `fmt/entropy.*`); GUI-attach commands go
   through `CmdCtx.ui` hooks instead of `app/` calls, keeping `peregrine_core` free of UI code.
+- 2026-12-05 — **Self-update (`libextupdate`) & centralized version**: `src/core/version.h` (`PG_VERSION_STR` /
+  `PG_VERSION_RC`, bumped to `0.5.0`) is the single source of truth shared by `VERSIONINFO` resources (`gui.rc`,
+  `app.rc`), `mcp.cpp` (`SERVER_VERSION`), the About popup, and `ExtupConfig::current_version`. `third_party/libextupdate`
+  (git submodule, imported via `sb/libextupdate.sb` and reusing `libzcomms`'s `zc_*` targets) links into `peregrine`
+  (GUI) only — `peregrine_core` and `peregrine-cli` stay offline. `app/update_ui.*` runs `extup_init` in `wWinMain` after
+  `settings_init` (for persisted `SkipUpdateTag`) and before window / session setup (exiting immediately on
+  `EXTUP_INIT_EXIT`), starts a silent background check after `host_ui_start` when `CheckUpdates` is on and not in a
+  scripted run (`--keys` / `--state-out` / `--exit`), wakes the loop via `session_notify()`, prompts with a `"Software
+  Update"` `BeginPopupModal` (silent checks never pop up errors / up-to-date / disabled dialogs), adds Help → Check for
+  updates and Settings → Updates (opt-out), and calls `extup_shutdown` right before `TerminateProcess` / exit.
 
 ## 13. Open questions
 

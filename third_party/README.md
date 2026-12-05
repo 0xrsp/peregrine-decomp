@@ -9,6 +9,7 @@
 | LZMA SDK decoder (public domain) | 26.06 (tag `26.06`, `d3296e3`) | https://github.com/ip7z/7zip (official 7-Zip mirror), `C/` | `lzma/`: `LzmaDec.c/.h`, `Lzma2Dec.c/.h`, `7zTypes.h`, `Precomp.h`, `Compiler.h`; `lzma.txt` (SDK doc with the license statement) — built by `simpbuild.sb` |
 | zstd (BSD) | 1.5.7 | https://github.com/facebook/zstd/releases/tag/v1.5.7 (`zstd-1.5.7.tar.gz`, sha256 `eb33e51f…6fa3`) | `zstd/`: `zstd.c` (generated), `zstd.h`, `zstd_errors.h`, LICENSE — built by `simpbuild.sb` |
 | libzcomms (ours) | submodule commit | https://github.com/0xrsp/libzcomms | git submodule `libzcomms/` (whole repo): the shared core / text / fs / os / net / ui code of our Win32 apps; imported via `sb/libzcomms.sb` in `simpbuild.sb` |
+| libextupdate (ours) | submodule commit | https://github.com/0xrsp/libextupdate | git submodule `libextupdate/` (do not init its nested `third_party/libzcomms`): GUI self-updater from GitHub releases; imported via `sb/libextupdate.sb` in `simpbuild.sb` and linked to `peregrine` only |
 | TinyCC / libtcc (LGPL-2.1) | 0.9.28rc (`mob`, `79ba9908`) | https://github.com/TinyCC/tinycc (mirror of https://repo.or.cz/tinycc.git) | `tcc/`: `libtcc.{c,h}`, `tcc.h`, `tcc{pp,gen,dbg,asm,elf,run,pe}.c`, `i386-{gen,link,asm}.c`, `i386-{asm,tok}.h`, `x86_64-{gen,link}.c`, `x86_64-asm.h`, `elf.h`, `stab.{h,def}`, `dwarf.h`, `tcctok.h`, `COPYING`, plus generated `config.h` and `tccdefs_.h` — built as 4 target DLLs by `simpbuild.sb` |
 
 Not vendored, but generated from upstream data: `src/fmt/uefi_guids.inc` (UEFI GUID names) from the `.dec` files of
@@ -36,4 +37,6 @@ Update:
   `python -I tools/gen_uefi_guids.py src/fmt/uefi_guids.inc MdePkg.dec MdeModulePkg.dec UefiCpuPkg.dec SecurityPkg.dec NetworkPkg.dec`.
 - libzcomms: fix things upstream, then `git -C third_party/libzcomms pull` (or check out a commit) and commit the
   submodule bump; `git submodule update --init` after cloning peregrine.
+- libextupdate: fix things upstream, then `git -C third_party/libextupdate pull` (or check out a commit) and commit the
+  submodule bump; `git submodule update --init` (non-recursive: its nested `libzcomms` is not used).
 - Bump the table, rebuild debug and release warning-free.

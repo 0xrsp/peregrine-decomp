@@ -1,3 +1,33 @@
+#include "core/version.h"
+
 // 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, 24 = RT_MANIFEST
 1 24 "app.manifest"
 1 ICON "peregrine.ico"
+
+1 VERSIONINFO
+    FILEVERSION     PG_VERSION_RC
+    PRODUCTVERSION  PG_VERSION_RC
+    FILEFLAGSMASK   0x3fL
+    FILEFLAGS       0x0L
+    FILEOS          0x40004L
+    FILETYPE        0x1L
+    FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "0xrsp"
+            VALUE "FileDescription",  "Peregrine CLI"
+            VALUE "FileVersion",      PG_VERSION_STR
+            VALUE "InternalName",     "peregrine-cli"
+            VALUE "OriginalFilename", "peregrine-cli.exe"
+            VALUE "ProductName",      "Peregrine"
+            VALUE "ProductVersion",   PG_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

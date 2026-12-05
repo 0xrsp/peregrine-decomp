@@ -14,6 +14,8 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "app/update_ui.h"
+#include "core/version.h"
 #include "zc/appdirs.h"
 #include "zc/file.h"
 #include "zc/str.h"
@@ -1207,6 +1209,8 @@ static void draw_menu(bool* quit) {
     emu_ui_menu();
     if (ImGui::BeginMenu("Help")) {
         menu_item("Keyboard shortcuts", CMD_HELP);
+        if (ImGui::MenuItem("Check for updates...")) update_ui_check_manual();
+        ImGui::Separator();
         if (ImGui::MenuItem("About")) s_show_about = true;
         ImGui::EndMenu();
     }
@@ -1396,6 +1400,7 @@ static void draw_status_bar() {
                 ImGui::SetCursorPosY(base_y);
                 ImGui::TextColored(g_pal.primary, "%s", msg);
             }
+            update_ui_draw_status(base_y);
             if (mcp_host_clients()) {
                 ImGui::SameLine(0.0f, fs * 2.0f);
                 ImGui::SetCursorPosY(base_y);
@@ -1556,7 +1561,7 @@ static void draw_about() {
         s_show_about = false;
     }
     if (!ImGui::BeginPopupModal("About Peregrine", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("Peregrine - native reverse-engineering tool (x86 / x86-64)");
+    ImGui::Text("Peregrine %s - native reverse-engineering tool (x86 / x86-64)", PG_VERSION_STR);
     ImGui::TextDisabled("Zydis 4.1.1, Dear ImGui " IMGUI_VERSION " (docking), Inter 4.1");
     char keys[64];
     ImGui::TextDisabled("%s: keyboard shortcuts", cmd_keys(CMD_HELP, keys, sizeof(keys)));
@@ -1972,6 +1977,7 @@ void views_draw(bool* quit) {
     diff_ui_draw();
     draw_help();
     draw_about();
+    update_ui_draw(quit);
     settings_ui_draw();
     g_ui.focus = g_ui.focus_next;
     // A closed listing instance: the others follow the main one again.

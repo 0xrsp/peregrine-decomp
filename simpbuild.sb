@@ -99,6 +99,9 @@ lib vixl
 import sb/libzcomms.sb base third_party/libzcomms
 set zc_cfg
 
+# libextupdate (git submodule): GUI self-updater; reuses libzcomms targets (zc_cfg stays empty).
+import sb/libextupdate.sb base third_party/libextupdate
+
 flags zcomms
     use zc_core zc_text zc_fs zc_os zc_net
 
@@ -215,8 +218,8 @@ exe peregrine windows
         src/app/gui.rc
         $(build)/generated/embedded_data.rc
         $(build)/generated/embedded_gui_data.rc
-    rcdeps src/app/peregrine.ico src/app/app.manifest $(pg_embed_zst) $(pg_embed_gui_zst)
-    use peregrine_core zc_ui imgui pg_flags pg_warnings
+    rcdeps src/app/peregrine.ico src/app/app.manifest src/core/version.h $(pg_embed_zst) $(pg_embed_gui_zst)
+    use peregrine_core extupdate zc_ui imgui pg_flags pg_warnings
     syslibs d3d11 dxgi dwmapi comdlg32 shell32
     ldflags /MANIFEST:NO /DEPENDENTLOADFLAG:0x800
     after pg_embedded_data
@@ -225,7 +228,7 @@ exe peregrine-cli
     src src/app/main_cli.cpp
         src/app/app.rc
         $(build)/generated/embedded_data.rc
-    rcdeps src/app/peregrine.ico src/app/app.manifest $(pg_embed_zst)
+    rcdeps src/app/peregrine.ico src/app/app.manifest src/core/version.h $(pg_embed_zst)
     use peregrine_core pg_flags pg_warnings
     ldflags /MANIFEST:NO /DEPENDENTLOADFLAG:0x800
     after pg_embedded_data

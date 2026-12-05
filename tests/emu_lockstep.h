@@ -67,6 +67,7 @@ struct LkNativeOpts {
     const wchar_t* exe;     // full path
     const wchar_t* args;    // command-line tail (may be null)
     const wchar_t* cwd;     // null: a fresh unique temp directory, deleted by lk_native_close
+    bool pin;               // debugger thread and debuggee on one logical processor (faster; only on an idle machine)
 };
 
 struct LkRegion {           // MEMORY_BASIC_INFORMATION of the debuggee
@@ -163,6 +164,7 @@ struct LkOpts {
     bool host_cpuid;            // keep the host's cpuid / xgetbv (default: rewritten to the emulator's model)
     u32 max_reports;            // mismatches kept with details (capped at LK_MAX_REPORTS)
     bool verbose;               // print every mismatch / unimplemented stop as it happens
+    bool pin;                   // LkNativeOpts::pin
     // Test hook: called after the emulator ran a compared step, before the comparison (planted differences).
     void (*tamper)(Emu* e, u64 step, const u8* code, void* user);
     void* tamper_user;

@@ -375,6 +375,8 @@ struct EdRun {
     u32 failures;
     u32 reported;
     u32 native_ud;          // iterations the host raised #UD (the host lacks the instruction: not compared)
+    bool trial;             // an attempt that may be repeated: report() only notes the mismatch
+    bool mismatch;          // the current attempt differed
 };
 
 bool form_refused(EdRun* r, char* why, u32 cap) {
@@ -442,6 +444,8 @@ void aim(EdState* st, const EmuMemOpInfo& m, u64 target, EdRng* rng) {
 }
 
 void report(EdRun* r, u32 iter, const EdState& in, const char* fmt, ...) {
+    r->mismatch = true;
+    if (r->trial) return;
     ++r->failures;
     if (r->reported >= 3) return;
     ++r->reported;
@@ -748,11 +752,27 @@ u32 run_form(const char* text, u32 iterations, u32 flags, u64 undef, u64 seed, b
     }
     EdRng rng = { seed ? seed : hash64_str(text) };
     if (!rng.s) rng.s = 1;
+    // A mismatch counts only when the same input mismatches on every attempt: the host's result can change with a
+    // context switch inside the stub (AMD: XSAVE keeps the x87 FIP / FDP / FOP only with an exception pending, so a
+    // snippet preempted between an x87 operation and fnstenv / fnsave stores zero pointers). An emulator bug repeats.
+    constexpr u32 ATTEMPTS = 3;
     u32 done = 0;
     for (u32 i = 0; i < iterations; ++i) {
         g_checks += 1;
         ++done;
-        if (!iterate(&r, &rng, i)) break;
+        const EdRng start = rng;
+        const u32 ud = r.native_ud;
+        bool go = true;
+        for (u32 a = 0; a < ATTEMPTS; ++a) {
+            rng = start;
+            r.native_ud = ud;
+            r.trial = a + 1 < ATTEMPTS;
+            r.mismatch = false;
+            go = iterate(&r, &rng, i);
+            if (!r.mismatch) break;
+        }
+        r.trial = false;
+        if (!go) break;
     }
     if (done && r.native_ud == done && !r.failures)
         printf("  note: emu-diff '%s' is #UD on this host and in the emulator's host model (not compared)\n", text);

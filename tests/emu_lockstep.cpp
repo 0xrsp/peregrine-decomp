@@ -511,6 +511,7 @@ LkReport* lk_run(const LkOpts* o) {
     LkNativeOpts no = {};
     no.exe = wexe;
     no.args = o->args && o->args[0] ? wargs : nullptr;
+    no.pin = o->pin;
     if (k->emu_ok) k->n = lk_native_start(&no, r->error_msg, sizeof(r->error_msg));
     else snprintf(r->error_msg, sizeof(r->error_msg), "emu_init failed");
     if (!k->n) {
@@ -856,6 +857,7 @@ void lk_report_print(const LkReport* r, u32 top) {
 int run_emu_lockstep(int argc, char** argv) {
     LkOpts o = {};
     o.max_reports = 10;
+    o.pin = true;
     static char args[4096];
     u32 alen = 0;
     args[0] = 0;

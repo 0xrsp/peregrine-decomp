@@ -1884,7 +1884,10 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   registers, vector/opmask state (including on fault paths via `OFF_FSTORE` for restartable gathers/scatters), flags
   (minus the form's undefined mask), memory and fault kind / address are compared. Flags: `ED_SMALL_RCX`, `ED_DF`,
   `ED_FLOAT`, `ED_MXCSR(_EXC)`, `ED_ALIGN` / `ED_ALIGN16`, `ED_X87`, `ED_OWN_UNDEF`, `ED_CROSS`, `ED_RWX`,
-  `ED_NO_FAULTS`. `emu_diff_snippet` compares multi-instruction snippets with labels and branches. Every run does 64
+  `ED_NO_FAULTS`. `emu_diff_snippet` compares multi-instruction snippets with labels and branches. A state that
+  mismatches is replayed, and is reported only if all 3 attempts mismatch: a context switch inside the stub can change
+  the host's result (AMD keeps the x87 FIP / FDP / FOP across XSAVE only with an exception pending, so a preempted
+  snippet's fnstenv / fnsave stores zero pointers, ~15 % of x87 snippet runs failed). Every run does 64
   states per form; long modes `--emu-diff N [seed] [filter]` (registered forms), `--emu-fuzz N [seed]` (~190 generated
   templates with random registers, addressing forms, immediates and prefix mutations, filtered so the host never
   touches its own memory) and `--emu-coverage [dir]` (unhandled mnemonics in the analysed System32 DLLs).
@@ -3772,7 +3775,9 @@ Verification:
 ### Emulator lockstep (2026-12-02, release, AMD Zen host, Windows 11 26300 with 10.0.26100 DLLs)
 
 `peregrine-tests --emu-lockstep <exe>` per instruction from the initial breakpoint (§11): every run 0 mismatches.
-~40–60 k steps/s (debugger and debuggee pinned to one logical processor). Synced: syscalls, cpuid, clock reads,
+~40–60 k steps/s (debugger and debuggee pinned to one logical processor; the test suite doesn't pin: beside the runner's
+8 parallel tests a pinned pair stalled past the 10 s event timeout in most runs, at any priority, so there it runs
+unpinned at ~10–18 k steps/s). Synced: syscalls, cpuid, clock reads,
 TEB lock-slot accesses (~0.3 %); unimplemented (~0.4 %): only the VEX code ntdll takes because KUSER_SHARED_DATA
 reports AVX (vmovaps, vmovups, vpcmpeqw, vpmovmskb, vzeroupper, vinsertf128, vpxor), which the cpuid rewrite can't hide.
 

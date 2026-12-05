@@ -47,12 +47,31 @@ bool run_line(CmdCtx* ctx, const char* line, CmdOut* o) {
     return cmd_run_line(ctx, line, o);
 }
 
+// Deletes the files of a flat directory and the directory.
+void remove_flat_dir(const char* dir) {
+    char pat[MAX_PATH + 8], path[MAX_PATH * 2];
+    snprintf(pat, sizeof(pat), "%s\\*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            snprintf(path, sizeof(path), "%s\\%s", dir, fd.cFileName);
+            DeleteFileA(path);
+        } while (FindNextFileA(f, &fd));
+        FindClose(f);
+    }
+    RemoveDirectoryA(dir);
+}
+
+// An empty directory named after the process: a reused process id would find an earlier run's files.
 void temp_dir(const char* name, char* out, u32 cap) {
     wchar_t w[MAX_PATH];
     GetTempPathW(MAX_PATH, w);
     char dir[MAX_PATH];
     utf8_from_wide(dir, sizeof(dir), w);
     snprintf(out, cap, "%speregrine-dyn-%lu-%s", dir, GetCurrentProcessId(), name);
+    remove_flat_dir(out);
     CreateDirectoryA(out, nullptr);
 }
 
@@ -479,6 +498,7 @@ TEST(test_dynimport_projects, "dynimports: projects of unrelated binaries") {
         out_free(&o);
     }
     ctx_free(&ctx);
+    remove_flat_dir(dir);
 }
 
 // Synthetic x64 Win64 tests for libc++ stack SSO paths (std::optional<std::wstring>, uninitialized std::wstring,

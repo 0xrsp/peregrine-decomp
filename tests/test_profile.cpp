@@ -57,9 +57,10 @@ TEST(test_toon, "toon round trip") {
 }
 
 static volatile u64 s_sink;
+// CPU seconds of this thread: on a loaded machine (parallel tests) the wall time stretches, the CPU charged doesn't.
 static void burn(f64 seconds) {
-    const f64 end = timer_now() + seconds;
-    while (timer_now() < end)
+    const f64 end = thread_cpu_ms() + seconds * 1000.0;
+    while (thread_cpu_ms() < end)
         for (u32 i = 0; i < 1000; ++i) s_sink = s_sink * 31 + i;
 }
 

@@ -114,6 +114,14 @@ const char* corpus_path(const char* rel, char* buf, u32 cap) {
     return GetFileAttributesA(buf) != INVALID_FILE_ATTRIBUTES ? buf : nullptr;
 }
 
+f64 thread_cpu_ms() {
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;
+    const u64 k = ((u64)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+    const u64 u = ((u64)user.dwHighDateTime << 32) | user.dwLowDateTime;
+    return (f64)(k + u) / 10000.0;
+}
+
 static const TestDesc s_tests[] = {
     { "radix sort", test_radix_sort },
     { "arena + vec", test_arena_vec },

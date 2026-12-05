@@ -212,6 +212,9 @@ bool macho_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
 bool coff_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
 bool raw_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap);
 void image_free(Image* img);       // releases `mem` (the rest lives in the arena)
+// Copies import / export / symbol / segment names that point into `mem` into the arena: `mem` is reallocated when
+// segments are appended (patch growth, memory map edits, VM modules). image_load does it before returning.
+bool image_detach_mem_strings(Image* img, Arena* arena);
 
 const char* arch_name(Arch a);
 const char* format_name(Format f);

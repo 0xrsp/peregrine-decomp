@@ -75,10 +75,7 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 h
 
 Leftovers of M13–M18 + T4 ([MANAGED.md](MANAGED.md) §3 per format; units' notes folded 2026-12-02).
 
-- **Foundations**: bundle layout migration by `(member, offset)` (only a warning today); `vm_add_segment` /
-  `vm_module_finish` reallocate `Image.mem` and leave PE import / export name pointers dangling — the .NET hook copies
-  them (`detach_mem_strings`), pyc re-reads through `py_file_marshal`: move the copy into `vm_run_image_hooks` /
-  `vm_module_finish`; user analysis edits (create / delete function, define data) are ignored for bytecode
+- **Foundations**: bundle layout migration by `(member, offset)` (only a warning today); user analysis edits (create / delete function, define data) are ignored for bytecode
   functions; `resources --out`; `extract --prefix` (one folder of a container, also for the GUI); `extract --member
   "#5"` writes a file named `#5`; MSI names starting with `#` clash with the `#index` member syntax; literal strings
   ending exactly at the image end fail the analysis-cache bounds check (cache rebuilt); config split apks (no

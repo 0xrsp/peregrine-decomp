@@ -3286,7 +3286,9 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   without `/guard:cf` (`ZCOMMS_CFG=OFF`: no CFG at link, sort / hash callbacks are hot). Behaviour changes, all on
   failure / hostile paths (libzcomms `docs/migration/*.md`): atomic writes use a random `<path>.<16 hex>.tmp` created
   with `CREATE_NEW` and no reparse-point following (was a fixed `<path>.tmp`); stricter JSON-RPC id / arguments
-  validation; `mcp --attach` only accepts `\\.\pipe\` names and relays bytes exactly.
+  validation; `mcp --attach` only accepts `\\.\pipe\` names and relays bytes exactly; the GUI's MCP pipe carries
+  an integrity label at the GUI's own level, so an elevated GUI no longer takes requests from non-elevated
+  processes (`PIPE_SERVER_NO_INTEGRITY_LABEL` would restore that; kept off on purpose).
 
 ## 13. Open questions
 

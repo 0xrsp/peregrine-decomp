@@ -1,7 +1,8 @@
 // Console front end over the command table (src/api/, DESIGN.md §9): every registered row is a subcommand,
 // plus `mcp` (MCP server on stdio, or --attach to a running GUI) and `help`.
 #include "api/api.h"
-#include "core/crash.h"
+#include "core/pg_runtime.h"
+#include "zc/crash.h"
 #include "core/profile.h"
 #include "db/store.h"
 #include "mcp/host.h"
@@ -137,14 +138,7 @@ static int run_mcp(int argc, char** argv, const Globals& g) {
 
 int wmain(int argc, wchar_t** wargv) {
 #ifdef PG_CRASH_REPORT
-    {
-        CrashConfig ccfg = {};
-        ccfg.app_name = "peregrine-cli";
-        ccfg.show_dialog = false;
-        ccfg.write_minidump = true;
-        crash_init(&ccfg);
-        crash_thread_init(L"cli-main");
-    }
+    pg_crash_init("peregrine-cli", false, nullptr, L"cli-main");
 #endif
     SetConsoleOutputCP(CP_UTF8);
     x86_init();

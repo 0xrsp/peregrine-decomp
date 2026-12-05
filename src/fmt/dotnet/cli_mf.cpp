@@ -9,7 +9,7 @@
 #include "fmt/dotnet/cli_sig.h"
 #include "fmt/mf.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "zc/file.h"
 #include "zc/vec.h"
 #include <stdio.h>

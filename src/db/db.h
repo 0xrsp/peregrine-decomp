@@ -4,6 +4,7 @@
 // Every edit is an Op in an undo log with its source (GUI / CLI / agent), so agent edits are reviewable and
 // undoable. Not thread-safe: the owner serializes access (the GUI runs MCP commands on its UI thread).
 #include "analysis/analysis.h"
+#include "zc/crypto.h"
 #include "zc/strpool.h"
 #include "zc/vec.h"
 #include "db/patch_vcs.h"
@@ -216,4 +217,4 @@ void db_default_path(const char* input, char* out, u32 cap);
 // Database path of a container member: "<input>#<member>.pgdb" (path characters in the member replaced by '_'),
 // or db_default_path when `member` is null / empty. Used by the CLI, projects and the GUI alike.
 void db_member_path(const char* input, const char* member, char* out, u32 cap);
-bool sha256(const u8* data, u64 size, u8 out[32]);
+inline bool sha256(const u8* data, u64 size, u8 out[32]) { return bcr_sha256(data, size, out); }

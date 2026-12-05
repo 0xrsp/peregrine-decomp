@@ -5,7 +5,7 @@
 #include "analysis/analysis.h"
 #include "zc/arena.h"
 #include "zc/file.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 #include "zc/vec.h"
 #include "fmt/image.h"

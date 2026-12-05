@@ -11,7 +11,7 @@
 #include "arch/arm32.h"
 #include "arch/arm64.h"
 #include "arch/x86_ops.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 #include "fmt/macho.h"
 

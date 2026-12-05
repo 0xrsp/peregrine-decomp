@@ -5,6 +5,7 @@
 // (asar, pkg, Bun ...) nests the same way ("app.asar!dist/app.js!wasm_0.wasm").
 #include "fmt/vm/wasm.h"
 #include "zc/arena.h"
+#include "zc/base64.h"
 #include "fmt/ct.h"
 #include <stdio.h>
 #include <string.h>
@@ -199,21 +200,13 @@ u64 wasm_js_decode(const u8* d, u64 n, const WasmJsHit* h, u8* out, u64 cap) {
     if (h->off > n || h->len > n - h->off) return 0;
     const u8* s = d + h->off;
     u64 o = 0;
-    if (h->kind == 0) {
-        u32 acc = 0, bits = 0;
-        for (u64 i = 0; i < h->len && s[i] != '='; ++i) {
-            if (is_space(s[i])) continue;
-            const int v = b64_value(s[i]);
-            if (v < 0) break;
-            acc = acc << 6 | (u32)v;
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                if (o >= cap) return o;
-                out[o++] = (u8)(acc >> bits);
-            }
-        }
-        return o;
+    if (h->kind == 0) {     // both alphabets; stops at '=' or the first other character; what fits in `out`
+        const u32 len = h->len < 0xFFFFFFF0ull ? (u32)h->len : 0xFFFFFFF0u;
+        const u32 room = cap < 0xFFFFFFF0ull ? (u32)cap : 0xFFFFFFF0u;
+        const u32 got = base64_decode_buf(out, room, (const char*)s, len,
+                                          B64_ANY_ALPHABET | B64_SKIP_SPACE | B64_STOP_AT_PAD | B64_STOP_AT_INVALID |
+                                              B64_IGNORE_DANGLING | B64_TRUNCATE);
+        return got == B64_ERROR ? 0 : got;
     }
     if (h->kind == 3) {
         for (u64 i = 0; i + 1 < h->len && o < cap; i += 2) {

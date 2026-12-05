@@ -7,7 +7,7 @@
 #include "analysis/objc.h"
 #include "arch/arch.h"
 #include "zc/sort.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "core/profile.h"
 #include "zc/timer.h"
 #include "fmt/vm/isa.h"

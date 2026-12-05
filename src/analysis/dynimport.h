@@ -20,6 +20,7 @@
 // The resolved pointer is followed forward from the resolving call: the global it is stored in (`slot`, named
 // dyn_<name>) and / or the first indirect call / jump through it (`use`).
 #include "analysis/analysis.h"
+#include "zc/fnv.h"
 
 enum DynImportKind : u8 { DI_MODULE, DI_PROC, DI_HASH, DI_TABLE };
 
@@ -84,11 +85,9 @@ inline const char* dynimport_lib(const DynImport& d) {
 // "user32.dll!MessageBoxA", "(process)!IsSandboxedProcess", "user32!#7", "hash 0x1234ABCD", "kernel32.dll" into buf.
 const char* dynimport_text(const DynImport* d, char* buf, u32 cap);
 
-// FNV-1a 32 over a NUL-terminated name with the given basis; `nocase` folds A-Z to a-z (lazy_importer's
-// LAZY_IMPORTER_CASE_INSENSITIVE). Wide names hash their low bytes (what lazy_importer does with BaseDllName).
-u32 dyn_fnv1a(const char* s, u32 basis, bool nocase);
-constexpr u32 FNV1A_BASIS = 0x811C9DC5u;
-constexpr u32 FNV1A_PRIME = 0x01000193u;
+// Name hashes: fnv1a32_str(name, basis, nocase) from zc/fnv.h (nocase = lazy_importer's
+// LAZY_IMPORTER_CASE_INSENSITIVE; wide names hash their low bytes, what lazy_importer does with BaseDllName).
+
 // Seed / key candidates of the function `func` (its 32 / 64-bit `mov` / `xor` / `push` immediates). Returns how many
 // were stored.
 u32 dyn_hash_seeds(const Analysis* a, u32 func, u64* out, u32 max);

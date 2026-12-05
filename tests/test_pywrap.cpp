@@ -7,7 +7,7 @@
 #include "fmt/python/wrap.h"
 #include "fmt/mf.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "core/decompress.h"
 #include "zc/file.h"
 #include <initializer_list>

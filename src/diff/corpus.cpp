@@ -3,6 +3,7 @@
 #include "diff/corpus.h"
 #include "diff/internal.h"
 #include "zc/file.h"
+#include "zc/fileio.h"
 #include "zc/sort.h"
 #include <windows.h>
 #include <stdio.h>
@@ -83,24 +84,9 @@ bool corpus_add(Corpus* c, const FeatSet* fs, const char* label, u32 min_insns) 
     return vec_push(&c->progs, p);
 }
 
-static bool write_all(HANDLE h, const void* data, u64 size) {
-    const u8* p = (const u8*)data;
-    while (size) {
-        const DWORD chunk = size > (1u << 30) ? (1u << 30) : (DWORD)size;
-        DWORD done = 0;
-        if (!WriteFile(h, p, chunk, &done, nullptr) || done != chunk) return false;
-        p += chunk;
-        size -= chunk;
-    }
-    return true;
-}
-
 bool corpus_save(const Corpus* c, const wchar_t* path) {
-    wchar_t tmp[1100];
-    if (wcslen(path) > 1000) return false;
-    swprintf(tmp, 1100, L"%s.tmp", path);
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    char path8[4096];
+    if (wcslen(path) > 1000 || !utf8_from_wide(path8, sizeof(path8), path)) return false;
     CorpusHeader hdr = {};
     memcpy(hdr.magic, CORPUS_MAGIC, 8);
     hdr.version = CORPUS_VERSION;
@@ -109,12 +95,19 @@ bool corpus_save(const Corpus* c, const wchar_t* path) {
     hdr.entry_count = c->entries.count;
     hdr.names_size = c->names.count;
     hdr.minhash = DIFF_MINHASH;
-    bool ok = write_all(h, &hdr, sizeof(hdr)) && write_all(h, c->progs.data, (u64)c->progs.count * sizeof(CorpusProg)) &&
-              write_all(h, c->entries.data, (u64)c->entries.count * sizeof(CorpusEntry)) &&
-              write_all(h, c->names.data, c->names.count);
-    CloseHandle(h);
-    if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
-    if (!ok) DeleteFileW(tmp);
+    const u64 sizes[4] = { sizeof(hdr), (u64)c->progs.count * sizeof(CorpusProg),
+                           (u64)c->entries.count * sizeof(CorpusEntry), c->names.count };
+    const void* parts[4] = { &hdr, c->progs.data, c->entries.data, c->names.data };
+    const u64 total = sizes[0] + sizes[1] + sizes[2] + sizes[3];
+    u8* buf = (u8*)malloc((size_t)total);
+    if (!buf) return false;
+    u64 at = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        if (sizes[i]) memcpy(buf + at, parts[i], (size_t)sizes[i]);
+        at += sizes[i];
+    }
+    const bool ok = file_write_atomic_ex(path8, buf, total, 0, nullptr, 0);
+    free(buf);
     return ok;
 }
 
@@ -163,7 +156,7 @@ bool corpus_load(Corpus* c, const wchar_t* path, char* err, u32 err_cap) {
 
 static u64 band_key(const u32* minhash, u32 band) {
     u64 h = band + 1;
-    for (u32 q = 0; q < LSH_ROWS; ++q) h = hash_combine(h, minhash[band * LSH_ROWS + q]);
+    for (u32 q = 0; q < LSH_ROWS; ++q) h = hash_combine64(h, minhash[band * LSH_ROWS + q]);
     return h;
 }
 

@@ -21,7 +21,7 @@
 #include "emu_diff.h"
 #include "emu_lockstep.h"
 #include "zc/arena.h"
-#include "core/crash.h"
+#include "core/pg_runtime.h"
 #include "zc/sort.h"
 #include "zc/vec.h"
 #include <windows.h>
@@ -129,14 +129,7 @@ int main(int argc, char** argv) {
             return run_crash_self_test(argv[i + 1], argv[i + 2]);
     }
 #ifdef PG_CRASH_REPORT
-    {
-        CrashConfig ccfg = {};
-        ccfg.app_name = "peregrine-tests";
-        ccfg.show_dialog = false;
-        ccfg.write_minidump = true;
-        crash_init(&ccfg);
-        crash_thread_init(L"test-main");
-    }
+    pg_crash_init("peregrine-tests", false, nullptr, L"test-main");
 #endif
     x86_init();
     for (int i = 1; i < argc; ++i) {

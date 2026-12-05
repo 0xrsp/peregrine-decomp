@@ -2,7 +2,7 @@
 // of MiB for a large program: rows are written straight into the buffer (no printf for the common rows) and, when the
 // callbacks allow it, pieces of the address range are formatted on jobs and joined in order.
 #include "export/export.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include <atomic>
 #include <string.h>
 

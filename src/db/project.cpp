@@ -5,6 +5,7 @@
 #include "db/an_cache.h"
 #include "db/db.h"
 #include "db/store.h"
+#include "zc/fileio.h"
 #include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
@@ -434,18 +435,7 @@ bool project_save(const Project* pr, char* err, u32 err_cap) {
     jw_obj_end(&w);
     buf_append(&out, "\n", 1);
 
-    wchar_t wpath[1024], wtmp[1040];
-    wide_from_utf8(wpath, ARRAY_COUNT(wpath), pr->path);
-    _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", wpath);
-    bool ok = out.data != nullptr;
-    if (ok) {
-        HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        DWORD written = 0;
-        ok = h != INVALID_HANDLE_VALUE && WriteFile(h, out.data, out.count, &written, nullptr) && written == out.count;
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-        ok = ok && MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        if (!ok) DeleteFileW(wtmp);
-    }
+    const bool ok = out.data && file_write_atomic_ex(pr->path, out.data, out.count, ATOMIC_WRITE_THROUGH, nullptr, 0);
     vec_free(&out);
     if (!ok) snprintf(err, err_cap, "can't write %s", pr->path);
     return ok;

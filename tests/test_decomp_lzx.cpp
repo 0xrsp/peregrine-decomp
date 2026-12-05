@@ -3,7 +3,7 @@
 // checked. Also per-frame streaming, output caps, truncation and mutation fuzzing.
 #include "test.h"
 #include "core/lzx.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

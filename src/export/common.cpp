@@ -1,5 +1,7 @@
 // OutBuf, call edges and the C header / pseudo-C hooks.
 #include "export/export.h"
+#include "zc/fileio.h"
+#include "zc/str.h"
 #include "zc/sort.h"
 #include <windows.h>
 #include <stdarg.h>
@@ -41,18 +43,13 @@ void out_free(OutBuf* o) {
 
 bool out_save(const OutBuf* o, const wchar_t* path, char* err, u32 err_cap) {
     if (o->failed) { snprintf(err, err_cap, "output incomplete (out of memory)"); return false; }
-    wchar_t tmp[1100];
-    if (wcslen(path) > 1024) { snprintf(err, err_cap, "path too long"); return false; }
-    swprintf(tmp, ARRAY_COUNT(tmp), L"%s.tmp", path);
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    DWORD written = 0;
-    bool ok = h != INVALID_HANDLE_VALUE && WriteFile(h, o->v.data, o->v.count, &written, nullptr) && written == o->v.count;
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
-    if (!ok) {
-        snprintf(err, err_cap, "can't write the file (error %lu)", GetLastError());
-        DeleteFileW(tmp);
+    char path8[4096];
+    if (wcslen(path) > 1024 || !utf8_from_wide(path8, sizeof(path8), path)) {
+        snprintf(err, err_cap, "path too long");
+        return false;
     }
+    const bool ok = file_write_atomic_ex(path8, o->v.data, o->v.count, 0, nullptr, 0);
+    if (!ok) snprintf(err, err_cap, "can't write the file (error %lu)", GetLastError());
     return ok;
 }
 

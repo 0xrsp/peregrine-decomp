@@ -4,7 +4,7 @@
 #include "app/diff_view.h"
 #include "diff/port_db.h"
 #include "app/ui.h"
-#include "core/crash.h"
+#include "zc/crash.h"
 #include "zc/file.h"
 #include "db/store.h"
 #include "imgui.h"

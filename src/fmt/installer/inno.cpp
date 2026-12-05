@@ -4,7 +4,7 @@
 #include "fmt/installer/inno.h"
 #include "fmt/ct.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "core/bzip2.h"
 #include "core/decompress.h"
 #include <stdio.h>

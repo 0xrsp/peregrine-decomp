@@ -8,7 +8,7 @@
 #include "fmt/ct.h"
 #include "fmt/mf.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <stdlib.h>

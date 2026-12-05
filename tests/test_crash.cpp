@@ -2,7 +2,8 @@
 // real segfaults, null function-pointer calls, stack overflows, and aborts, then verifies the generated .txt
 // report, latest.txt copy, and .dmp minidump.
 #include "test.h"
-#include "core/crash.h"
+#include "zc/crash.h"
+#include "core/pg_runtime.h"
 #include "zc/file.h"
 #include <windows.h>
 #ifdef _DEBUG
@@ -132,7 +133,8 @@ static bool dir_has_ext(const wchar_t* dir, const wchar_t* ext, u64* out_size) {
 int run_crash_self_test(const char* kind, const char* dir8) {
     wchar_t dir[1024] = {};
     wide_from_utf8(dir, ARRAY_COUNT(dir), dir8);
-    CrashConfig cfg = {};
+    CrashConfig cfg;
+    pg_crash_config(&cfg);
     cfg.dir = dir;
     cfg.app_name = "crash-selftest";
     cfg.show_dialog = false;

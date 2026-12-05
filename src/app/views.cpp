@@ -14,7 +14,9 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "zc/appdirs.h"
 #include "zc/file.h"
+#include "zc/str.h"
 #include "zc/timer.h"
 #include "db/an_cache.h"
 #include "db/store.h"
@@ -24,7 +26,6 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <windows.h>
-#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -682,14 +683,12 @@ void views_file_dialog_initial(u8 kind, wchar_t* path, u32 cap) {
             snprintf(def8, sizeof(def8), "%s.patched.exe", base);
         wchar_t defw[512];
         wide_from_utf8(defw, ARRAY_COUNT(defw), def8);
-        PWSTR desk = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desk)) && desk && desk[0]) {
+        char desk8[1024];
+        wchar_t desk[1024];
+        if (known_folder(KNOWN_DESKTOP, desk8, sizeof(desk8)) && wide_from_utf8(desk, ARRAY_COUNT(desk), desk8))
             swprintf(path, cap, L"%s\\%s", desk, defw);
-            CoTaskMemFree(desk);
-        } else {
-            if (desk) CoTaskMemFree(desk);
+        else
             wcsncpy_s(path, cap, defw, _TRUNCATE);
-        }
     }
 }
 

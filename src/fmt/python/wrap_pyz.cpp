@@ -5,7 +5,7 @@
 // a decrypted copy of the archive (pyz_repack_decrypted) so members open like any other PYZ.
 #include "fmt/python/wrap.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <string.h>

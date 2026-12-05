@@ -7,7 +7,7 @@
 #include "arch/arm32.h"
 #include "arch/arm64.h"
 #include "arch/zyd.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 #include <xmmintrin.h>
 

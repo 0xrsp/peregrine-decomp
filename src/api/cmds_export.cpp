@@ -2,7 +2,7 @@
 // (types/), pseudo-C (decomp/), and symbol-map import as user names (one undo step).
 #include "api/m11.h"
 #include "zc/file.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "decomp/decomp.h"
 #include "export/export.h"
 #include "export/symmap.h"

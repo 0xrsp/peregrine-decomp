@@ -3,7 +3,7 @@
 #include "arch/arm32.h"
 #include "arch/arm64.h"
 #include "arch/zyd.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "core/ram_budget.h"
 #include "search/internal.h"
 #include <atomic>

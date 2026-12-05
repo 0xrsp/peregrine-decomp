@@ -2,14 +2,8 @@
 // Shared helpers of the diff area: hashing, per-instruction masking / classification (Zydis inside insn.cpp),
 // one-permutation MinHash.
 #include "diff/diff.h"
+#include "zc/fnv.h"     // hash_mix64, hash_combine64
 
-inline u64 mix64(u64 x) {                 // splitmix64 finalizer
-    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ull;
-    x ^= x >> 27; x *= 0x94D049BB133111EBull;
-    x ^= x >> 31;
-    return x;
-}
-inline u64 hash_combine(u64 h, u64 v) { return mix64(h ^ (v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2))); }
 u64 hash_bytes(const void* p, u64 n, u64 seed);
 
 // One decoded instruction, normalized for comparison across versions.

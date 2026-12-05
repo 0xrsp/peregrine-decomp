@@ -10,7 +10,7 @@
 #include "fmt/dotnet/cli_res.h"
 #include "fmt/dotnet/cli_sig.h"
 #include "zc/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include "types/convert.h"
 #include "types/types.h"
 #include <stdio.h>

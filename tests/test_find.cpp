@@ -5,7 +5,7 @@
 #include "app/find_text.h"
 #include "app/listing.h"
 #include "zc/file.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 #include "zc/timer.h"
 #include "zc/vec.h"

@@ -1,18 +1,17 @@
 // .pgdb files (DESIGN.md §6.3): header + table directory + raw little-endian POD blobs, 64-byte aligned.
 // Loading maps the file and copies the user tables out (they are edited afterwards); every offset and size from
-// the file is checked. Saving writes <path>.tmp and renames it over the old file.
+// the file is checked. Saving is an atomic replace (zc/fileio.h: random temp name, flush, rename).
 #include "db/db.h"
 #include "db/an_cache.h"
 #include "db/db_types.h"
 #include "db/store.h"
+#include "zc/fileio.h"
 #include "zc/file.h"
 #include <windows.h>
-#include <bcrypt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#pragma comment(lib, "bcrypt.lib")
 
 static const char PGDB_MAGIC[8] = { 'P', 'G', 'D', 'B', '\r', '\n', 0x1A, 0 };
 static constexpr u32 PGDB_VERSION = 1;
@@ -69,22 +68,6 @@ struct PgdbMeta {
 };
 }  // namespace
 
-bool sha256(const u8* data, u64 size, u8 out[32]) {
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    BCRYPT_HASH_HANDLE h = nullptr;
-    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
-              BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
-    for (u64 done = 0; ok && done < size;) {
-        const u64 chunk = size - done > (1u << 30) ? (1u << 30) : size - done;
-        ok = BCryptHashData(h, (PUCHAR)(data + done), (ULONG)chunk, 0) == 0;
-        done += chunk;
-    }
-    ok = ok && BCryptFinishHash(h, out, 32, 0) == 0;
-    if (h) BCryptDestroyHash(h);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    return ok;
-}
-
 void db_default_path(const char* input, char* out, u32 cap) {
     snprintf(out, cap, "%s.pgdb", input);
 }
@@ -135,16 +118,6 @@ static void put_table(Writer* w, u32 id, const void* data, u32 elem_size, u64 co
     }
     memcpy(w->buf.data + w->buf.count, data, (size_t)bytes);
     w->buf.count += (u32)bytes;
-}
-
-static bool write_file(const wchar_t* path, const u8* data, u32 size) {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    DWORD written = 0;
-    const bool ok = WriteFile(h, data, size, &written, nullptr) && written == size && FlushFileBuffers(h);
-    CloseHandle(h);
-    if (!ok) DeleteFileW(path);
-    return ok;
 }
 
 bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
@@ -228,15 +201,10 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
     w.buf.count += dir_bytes;
     memcpy(w.buf.data, &hdr, sizeof(hdr));
 
-    wchar_t wpath[1024], wtmp[1040];
+    wchar_t wpath[1024];
     wide_from_utf8(wpath, ARRAY_COUNT(wpath), path);
-    _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", wpath);
     store_make_dir(wpath);
-    bool ok = write_file(wtmp, w.buf.data, w.buf.count);
-    if (ok && !MoveFileExW(wtmp, wpath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(wtmp);
-        ok = false;
-    }
+    const bool ok = file_write_atomic_ex(path, w.buf.data, w.buf.count, ATOMIC_FLUSH | ATOMIC_WRITE_THROUGH, nullptr, 0);
     vec_free(&w.buf);
     if (!ok) {
         snprintf(err, err_cap, "can't write %s (error %lu)", path, GetLastError());

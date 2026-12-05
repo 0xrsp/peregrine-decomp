@@ -32,7 +32,7 @@ static bool side_build(Side* s, const Analysis* an, u32 func) {
             InsnInfo info;
             insn_info(img, in.rva, &info);
             ok &= vec_push(&s->ih, info.h_masked) && vec_push(&s->im, info.mnemonic) && vec_push(&s->irva, in.rva);
-            h = hash_combine(h, info.h_masked);
+            h = hash_combine64(h, info.h_masked);
         }
         ok &= vec_push(&s->bh, h) && vec_push(&s->match, NONE);
     }

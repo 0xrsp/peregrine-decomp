@@ -2,6 +2,8 @@
 // `.pgdata` sections / PT_LOAD segments so patched or recompiled code and its data can live in the binary.
 #include "export/grow.h"
 #include "zc/arena.h"
+#include "zc/fileio.h"
+#include "zc/str.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -935,28 +937,9 @@ bool grow_write_file(const PatchSet* ps, const Image* img, const u8* file, u64 f
     bool ok = grow_apply_file(ps, img, file, file_size, sec_rva, sec_data, sec_size, rw, rw_count, relocs, reloc_count,
                               &out, err, err_cap, warn, warn_cap);
     if (ok) {
-        wchar_t tmp[1100];
-        swprintf(tmp, ARRAY_COUNT(tmp), L"%s.tmp", path);
-        HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE) {
-            ok = false;
-        } else {
-            u32 total = 0;
-            while (total < out.count) {
-                DWORD written = 0;
-                if (!WriteFile(h, out.data + total, out.count - total, &written, nullptr) || !written) {
-                    ok = false;
-                    break;
-                }
-                total += written;
-            }
-            CloseHandle(h);
-        }
-        if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
-        if (!ok) {
-            set_err(err, err_cap, "can't write the file (error %lu)", (unsigned long)GetLastError());
-            DeleteFileW(tmp);
-        }
+        char path8[4096];
+        ok = utf8_from_wide(path8, sizeof(path8), path) && file_write_atomic_ex(path8, out.data, out.count, 0, nullptr, 0);
+        if (!ok) set_err(err, err_cap, "can't write the file (error %lu)", (unsigned long)GetLastError());
     }
     vec_free(&out);
     return ok;

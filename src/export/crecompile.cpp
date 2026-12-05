@@ -6,6 +6,8 @@
 #include "arch/abi.h"
 #include "arch/x86.h"
 #include "zc/file.h"
+#include "zc/proc.h"
+#include "zc/str.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "fmt/ldutil.h"
@@ -1202,88 +1204,28 @@ bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt
             spec->path, (unsigned)opt, mflag, pic_flags, src_path, obj_path);
     }
 
-    SECURITY_ATTRIBUTES sa = {};
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = TRUE;
-    HANDLE hRead = nullptr, hWrite = nullptr;
-    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+    // stdout + stderr merged, first 64 KiB kept (the rest read and dropped), killed after 15 s.
+    char* exe8 = utf8_dup(spec->path);
+    char* cmd8 = utf8_dup(cmd);
+    ProcOpts po = {};
+    po.exe = exe8;
+    po.cmdline = cmd8;
+    po.flags = PROC_STDERR_MERGED | PROC_KEEP_HEAD | PROC_NO_JOB;
+    po.stdout_keep = 65536;
+    po.timeout_ms = 15000;
+    ProcResult pr = {};
+    if (exe8 && cmd8) proc_run(&po, &pr);
+    free(exe8);
+    free(cmd8);
+    if (!pr.started) {
         DeleteFileW(src_path);
-        snprintf(err, err_cap, "failed to create compiler output pipe");
+        snprintf(err, err_cap, "failed to launch compiler (%s: %s)", spec->label, pr.error[0] ? pr.error : "out of memory");
+        proc_result_free(&pr);
         return false;
     }
-    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
-
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = hWrite;
-    si.hStdError = hWrite;
-    si.hStdInput = INVALID_HANDLE_VALUE;
-
-    PROCESS_INFORMATION pi = {};
-    const BOOL created = CreateProcessW(spec->path, cmd, nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    CloseHandle(hWrite);
-    if (!created) {
-        const DWORD gle = GetLastError();
-        CloseHandle(hRead);
-        DeleteFileW(src_path);
-        snprintf(err, err_cap, "failed to launch compiler (%s, Win32 error %lu)", spec->label, (unsigned long)gle);
-        return false;
-    }
-
-    Vec<char> output = {};
-    const ULONGLONG deadline = GetTickCount64() + 15000ull;
-    bool timed_out = false;
-    for (;;) {
-        DWORD avail = 0;
-        if (PeekNamedPipe(hRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-            char chunk[1024];
-            const DWORD want = avail < sizeof(chunk) ? avail : (DWORD)sizeof(chunk);
-            DWORD got = 0;
-            if (ReadFile(hRead, chunk, want, &got, nullptr) && got > 0) {
-                if (output.count < 65536) {
-                    const u32 take = got < 65536 - output.count ? got : 65536 - output.count;
-                    if (vec_reserve(&output, output.count + take + 1)) {
-                        memcpy(output.data + output.count, chunk, take);
-                        output.count += take;
-                        output.data[output.count] = 0;
-                    }
-                }
-            }
-            continue;
-        }
-        const DWORD w = WaitForSingleObject(pi.hProcess, 10);
-        if (w == WAIT_OBJECT_0) {
-            while (PeekNamedPipe(hRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
-                char chunk[1024];
-                const DWORD want = avail < sizeof(chunk) ? avail : (DWORD)sizeof(chunk);
-                DWORD got = 0;
-                if (!ReadFile(hRead, chunk, want, &got, nullptr) || !got) break;
-                if (output.count < 65536) {
-                    const u32 take = got < 65536 - output.count ? got : 65536 - output.count;
-                    if (vec_reserve(&output, output.count + take + 1)) {
-                        memcpy(output.data + output.count, chunk, take);
-                        output.count += take;
-                        output.data[output.count] = 0;
-                    }
-                }
-            }
-            break;
-        }
-        if (GetTickCount64() >= deadline) {
-            TerminateProcess(pi.hProcess, 1);
-            WaitForSingleObject(pi.hProcess, 1000);
-            timed_out = true;
-            break;
-        }
-    }
-
-    DWORD exit_code = 1;
-    GetExitCodeProcess(pi.hProcess, &exit_code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    CloseHandle(hRead);
+    const Vec<char>& output = pr.out;
+    const bool timed_out = pr.timed_out;
+    const u32 exit_code = pr.exit_code;
 
     bool ok = false;
     if (timed_out) {
@@ -1301,7 +1243,7 @@ bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt
         if (output.count > 0 && output.data) remap_diagnostics(output.data, src_utf8, preamble_lines, warn, warn_cap);
     }
 
-    vec_free(&output);
+    proc_result_free(&pr);
     DeleteFileW(src_path);
     DeleteFileW(obj_path);
     return ok;

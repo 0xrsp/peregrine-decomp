@@ -1,7 +1,6 @@
 #include "app/hotkeys.h"
 #include "imgui.h"
 #include <stdio.h>
-#include <string.h>
 
 const UiCmdDesc g_ui_cmds[CMD_COUNT] = {
     { "Open files", GROUP_FILE },
@@ -243,50 +242,6 @@ const char* scope_name(u8 scope) {
     static const char* const names[] = { "anywhere", "listing, graph, decompiler", "lists", "listing, graph, decompiler, hex, lists",
                                          "listing, decompiler, hex, Members, Metadata", "graphs" };
     return scope < ARRAY_COUNT(names) ? names[scope] : "?";
-}
-
-// Friendlier names than ImGui's debug names for the keys we bind.
-static const char* key_name(ImGuiKey key) {
-    switch (key) {
-        case ImGuiKey_LeftArrow: return "Left";
-        case ImGuiKey_RightArrow: return "Right";
-        case ImGuiKey_UpArrow: return "Up";
-        case ImGuiKey_DownArrow: return "Down";
-        case ImGuiKey_Escape: return "Esc";
-        case ImGuiKey_Equal: return "=";
-        case ImGuiKey_Minus: return "-";
-        case ImGuiKey_KeypadAdd: return "Num+";
-        case ImGuiKey_KeypadSubtract: return "Num-";
-        case ImGuiKey_KeypadMultiply: return "Num*";
-        case ImGuiKey_Keypad0: return "Num0";
-        case ImGuiKey_KeypadEnter: return "NumEnter";
-        case ImGuiKey_PageUp: return "PageUp";
-        case ImGuiKey_PageDown: return "PageDown";
-        case ImGuiKey_Semicolon: return ";";
-        case ImGuiKey_Comma: return ",";
-        default: return ImGui::GetKeyName(key);
-    }
-}
-
-const char* chord_name(int chord, char* buf, u32 cap) {
-    snprintf(buf, cap, "%s%s%s%s", (chord & ImGuiMod_Ctrl) ? "Ctrl+" : "", (chord & ImGuiMod_Shift) ? "Shift+" : "",
-             (chord & ImGuiMod_Alt) ? "Alt+" : "", key_name((ImGuiKey)(chord & ~ImGuiMod_Mask_)));
-    return buf;
-}
-
-int chord_parse(const char* text) {
-    int mods = 0;
-    for (;;) {
-        if (!_strnicmp(text, "Ctrl+", 5)) { mods |= ImGuiMod_Ctrl; text += 5; }
-        else if (!_strnicmp(text, "Shift+", 6)) { mods |= ImGuiMod_Shift; text += 6; }
-        else if (!_strnicmp(text, "Alt+", 4)) { mods |= ImGuiMod_Alt; text += 4; }
-        else break;
-    }
-    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k) {
-        const char* name = key_name((ImGuiKey)k);
-        if (name && !_stricmp(name, text)) return mods | k;
-    }
-    return 0;
 }
 
 const char* cmd_keys(u8 cmd, char* buf, u32 cap, int scope_filter) {

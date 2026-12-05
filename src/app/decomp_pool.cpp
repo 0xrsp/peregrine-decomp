@@ -1,7 +1,7 @@
 #include "app/decomp_pool.h"
 #include "app/find.h"
 #include "app/ui.h"
-#include "core/crash.h"
+#include "zc/crash.h"
 #include "core/ram_budget.h"
 #include "zc/timer.h"
 #include <windows.h>

@@ -20,7 +20,8 @@ add_library(pg_flags INTERFACE)
 target_compile_options(pg_flags INTERFACE /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus)
 target_compile_definitions(pg_flags INTERFACE
     _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
-    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:PG_CRASH_REPORT=1>)
+    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:PG_CRASH_REPORT=1>
+    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:ZC_CRASH_REPORT=1>)  # zc/crash.h macros
 
 # In-process crash reporter (always on in Debug; can also be opted into for Release/Profile).
 option(PG_CRASH_REPORT "Enable in-process crash reporting (always on in Debug)" OFF)
@@ -71,7 +72,7 @@ endforeach()
 file(GLOB_RECURSE PG_CORE_SRC CONFIGURE_DEPENDS ${PG_CORE_GLOBS})
 add_library(peregrine_core STATIC ${PG_CORE_SRC})
 target_include_directories(peregrine_core PUBLIC src)
-target_link_libraries(peregrine_core PUBLIC pg_flags zc_core PRIVATE pg_warnings zydis)
+target_link_libraries(peregrine_core PUBLIC pg_flags zcomms PRIVATE pg_warnings zydis)
 
 # Extra vendored libraries / per-area build pieces: one cmake/*.cmake each (e.g. a third_party decoder linked into
 # peregrine_core), so areas don't edit this file.
@@ -89,7 +90,7 @@ file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
 list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
 add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC} ${PG_EMBEDDED_GUI_RC})
 add_dependencies(peregrine pg_embedded_data)
-target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
+target_link_libraries(peregrine PRIVATE peregrine_core zc_ui imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)
 
 # CLI (+ MCP server, M3)

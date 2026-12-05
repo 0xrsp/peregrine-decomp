@@ -241,7 +241,7 @@ static u32 fuzzy_round(Matcher* m) {
                 if (map[i] != NONE || !fs->f[i].insn_count) continue;
                 const u32* mh = feat_minhash(fs, i) + band * ROWS;
                 u64 h = band + 1;
-                for (u32 q = 0; q < ROWS; ++q) h = hash_combine(h, mh[q]);
+                for (u32 q = 0; q < ROWS; ++q) h = hash_combine64(h, mh[q]);
                 vec_push(&m->keys, KeyEnt{ h | 1, i, side });
             }
         }
@@ -292,8 +292,8 @@ static u64 name_key(const FuncFeat& f) { return f.name ? hash_bytes(f.name, strl
 
 static u64 cfg_key(const FuncFeat& f) {
     if (f.block_count < 3) return 0;                   // too little structure to be unique by shape
-    u64 h = hash_combine(f.h_cfg, f.loop_count);
-    for (u32 i = 0; i < DIFF_CLASSES; ++i) h = hash_combine(h, f.cls[i] / 4);      // coarse histogram
+    u64 h = hash_combine64(f.h_cfg, f.loop_count);
+    for (u32 i = 0; i < DIFF_CLASSES; ++i) h = hash_combine64(h, f.cls[i] / 4);      // coarse histogram
     return h | 1;
 }
 
@@ -310,7 +310,7 @@ static u32 hash_rounds(Matcher* m) {
     found += unique_ref_round(m, REF_STRING, MR_STRINGS, 0.3f);
     found += unique_round(m, [](const FuncFeat& f) { return f.h_imports; }, MR_IMPORTS, MR_COUNT, 0.35f);
     found += unique_ref_round(m, REF_IMPORT, MR_IMPORTS, 0.35f);
-    found += unique_round(m, [](const FuncFeat& f) { return hash_combine(f.h_masked, f.h_cfg) | 1; }, MR_MASKED, MR_COUNT, 0.0f);
+    found += unique_round(m, [](const FuncFeat& f) { return hash_combine64(f.h_masked, f.h_cfg) | 1; }, MR_MASKED, MR_COUNT, 0.0f);
     found += unique_round(m, [](const FuncFeat& f) { return f.insn_count >= 4 ? f.h_mnem | 1 : 0; }, MR_MNEMONIC, MR_COUNT, 0.5f);
     found += unique_round(m, cfg_key, MR_CFG, MR_COUNT, 0.6f);
     return found;
@@ -318,7 +318,7 @@ static u32 hash_rounds(Matcher* m) {
 
 static u32 order_rounds(Matcher* m) {
     u32 found = unique_round(m, exact_key, MR_EXACT, MR_EXACT_ORDER, 0.0f);
-    found += unique_round(m, [](const FuncFeat& f) { return hash_combine(f.h_masked, f.h_cfg) | 1; }, MR_MASKED,
+    found += unique_round(m, [](const FuncFeat& f) { return hash_combine64(f.h_masked, f.h_cfg) | 1; }, MR_MASKED,
                           MR_MASKED_ORDER, 0.0f);
     return found;
 }

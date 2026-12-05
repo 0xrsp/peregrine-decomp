@@ -2,7 +2,7 @@
 // data. Minimum 4 characters, or 2 when something references the start. Plain loops for now; an AVX2 scanner
 // comes when profiling says so.
 #include "analysis/internal.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 
 static constexpr u32 MIN_CHARS = 4;

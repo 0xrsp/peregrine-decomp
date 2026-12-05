@@ -3,7 +3,7 @@
 // noreturn library functions (exit, abort, ...) join the noreturn set before the next round.
 #include "analysis/aot.h"
 #include "analysis/internal.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "zc/sort.h"
 #include <stdlib.h>
 

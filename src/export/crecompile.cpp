@@ -6,13 +6,14 @@
 #include "arch/abi.h"
 #include "arch/x86.h"
 #include "zc/file.h"
+#include "zc/fileio.h"
 #include "zc/proc.h"
+#include "zc/rand.h"
 #include "zc/str.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "fmt/ldutil.h"
 #include <windows.h>
-#include <atomic>
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -804,12 +805,18 @@ bool file_exists_w(const wchar_t* path) {
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-bool search_path_w(const wchar_t* exe, wchar_t* out, u32 cap) {
-    return SearchPathW(nullptr, exe, nullptr, cap, out, nullptr) != 0;
+// A compiler name ("gcc.exe") in the absolute PATH entries, or an absolute path to an existing .exe / .com
+// (zc/proc.h PROC_SEARCH_SAFE): never the current directory or this exe's directory, so a clang.exe / gcc.exe /
+// cl.exe planted next to an opened binary or project doesn't run.
+bool find_exe_safe_w(const wchar_t* exe, wchar_t* out, u32 cap) {
+    char name8[1024], found8[1024];
+    out[0] = 0;
+    if (!utf8_from_wide(name8, sizeof(name8), exe) || !proc_find_exe(name8, found8, sizeof(found8))) return false;
+    return wide_from_utf8(out, cap, found8) != 0;
 }
 
 bool find_llvm_exe(const wchar_t* exe, wchar_t* out, u32 cap) {
-    if (search_path_w(exe, out, cap)) return true;
+    if (find_exe_safe_w(exe, out, cap)) return true;
     static const wchar_t* const FIXED[] = {
         L"C:\\Program Files\\LLVM\\bin",
         L"C:\\Program Files (x86)\\LLVM\\bin",
@@ -883,12 +890,12 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     }
 
     if (custom_compiler && custom_compiler[0]) {
+        // An absolute path, or a bare name on PATH; a relative path would resolve against the current directory.
         wchar_t wpath[1024] = {};
-        wide_from_utf8(wpath, ARRAY_COUNT(wpath), custom_compiler);
-        if (file_exists_w(wpath)) {
-            wcsncpy_s(out->path, wpath, _TRUNCATE);
-        } else if (!search_path_w(wpath, out->path, ARRAY_COUNT(out->path))) {
-            snprintf(err, err_cap, "custom compiler not found: %s", custom_compiler);
+        if (!wide_from_utf8(wpath, ARRAY_COUNT(wpath), custom_compiler) ||
+            !find_exe_safe_w(wpath, out->path, ARRAY_COUNT(out->path))) {
+            snprintf(err, err_cap, "custom compiler not found (an absolute path to an .exe, or a program name on PATH): %s",
+                     custom_compiler);
             return false;
         }
         out->kind = classify_custom_compiler(out->path);
@@ -914,7 +921,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
         return false;
     };
     auto try_gcc = [&]() -> bool {
-        if (search_path_w(L"gcc.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (find_exe_safe_w(L"gcc.exe", out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_GCC;
             strncpy_s(out->label, "gcc", _TRUNCATE);
             return true;
@@ -923,7 +930,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     };
     auto try_cl = [&]() -> bool {
         if (!is_pe) return false;
-        if (search_path_w(L"cl.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (find_exe_safe_w(L"cl.exe", out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_CL;
             strncpy_s(out->label, "msvc-cl", _TRUNCATE);
             return true;
@@ -1086,24 +1093,34 @@ void remap_diagnostics(const char* raw, const char* temp_src_utf8, u32 preamble_
     while (w > 0 && (out[w - 1] == '\n' || out[w - 1] == '\r' || out[w - 1] == ' ')) out[--w] = 0;
 }
 
-std::atomic<u32> g_temp_seq{ 0 };
-
-bool write_all_file_w(const wchar_t* path, const void* data, u32 len) {
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+// Creates `path` (CREATE_NEW: fails when anything is there already, a planted file or link included; a reparse point
+// is opened as itself, never followed) and writes `len` bytes (0: just claims the name).
+bool create_new_file_w(const wchar_t* path, const void* data, u32 len) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                           nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
-    const u8* p = (const u8*)data;
-    u32 left = len;
-    while (left > 0) {
-        DWORD wrote = 0;
-        if (!WriteFile(h, p, left, &wrote, nullptr) || !wrote) {
-            CloseHandle(h);
-            return false;
-        }
-        p += wrote;
-        left -= wrote;
-    }
+    const bool ok = file_write_all(h, data, len);
     CloseHandle(h);
-    return true;
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+
+// Temp source + object names "%TEMP%\pg_recomp_<32 random hex>.c / .obj (.o)", both created here before the compiler
+// runs: a name nobody can guess ahead, so nothing planted under it is followed, read or overwritten.
+bool create_temp_pair(const wchar_t* tmp_dir, bool is_pe, const void* src, u32 src_len, wchar_t* src_path,
+                      wchar_t* obj_path, u32 cap) {
+    for (u32 attempt = 0; attempt < 4; ++attempt) {
+        char hex[33];
+        if (!rand_hex(hex, sizeof(hex), 16)) return false;
+        wchar_t whex[33];
+        for (u32 i = 0; i < 33; ++i) whex[i] = (wchar_t)hex[i];
+        _snwprintf_s(src_path, cap, _TRUNCATE, L"%spg_recomp_%s.c", tmp_dir, whex);
+        _snwprintf_s(obj_path, cap, _TRUNCATE, L"%spg_recomp_%s.%s", tmp_dir, whex, is_pe ? L"obj" : L"o");
+        if (!create_new_file_w(src_path, src, src_len)) continue;
+        if (create_new_file_w(obj_path, nullptr, 0)) return true;
+        DeleteFileW(src_path);
+    }
+    return false;
 }
 
 bool read_all_file_w(const wchar_t* path, Vec<u8>* out) {
@@ -1142,20 +1159,14 @@ bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt
         snprintf(err, err_cap, "failed to get temp directory");
         return false;
     }
-    const DWORD pid = GetCurrentProcessId();
-    const u32 seq = g_temp_seq.fetch_add(1, std::memory_order_relaxed);
     wchar_t src_path[1024] = {}, obj_path[1024] = {};
-    _snwprintf_s(src_path, ARRAY_COUNT(src_path), _TRUNCATE, L"%spg_recomp_%lu_%u.c", tmp_dir, (unsigned long)pid, seq);
-    _snwprintf_s(obj_path, ARRAY_COUNT(obj_path), _TRUNCATE, L"%spg_recomp_%lu_%u.%s", tmp_dir, (unsigned long)pid, seq,
-                 is_pe ? L"obj" : L"o");
-
-    char src_utf8[1024] = {};
-    utf8_from_wide(src_utf8, sizeof(src_utf8), src_path);
-
-    if (!write_all_file_w(src_path, full_src, full_src_len)) {
+    if (!create_temp_pair(tmp_dir, is_pe, full_src, full_src_len, src_path, obj_path, ARRAY_COUNT(src_path))) {
         snprintf(err, err_cap, "failed to write temporary C source file");
         return false;
     }
+
+    char src_utf8[1024] = {};
+    utf8_from_wide(src_utf8, sizeof(src_utf8), src_path);
 
     wchar_t cmd[4096] = {};
     if (spec->kind == CK_CLANG) {
@@ -1219,6 +1230,7 @@ bool compile_external(const CompilerSpec* spec, Arch arch, Format format, u8 opt
     free(cmd8);
     if (!pr.started) {
         DeleteFileW(src_path);
+        DeleteFileW(obj_path);
         snprintf(err, err_cap, "failed to launch compiler (%s: %s)", spec->label, pr.error[0] ? pr.error : "out of memory");
         proc_result_free(&pr);
         return false;
@@ -2443,7 +2455,7 @@ void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap) {
     if (custom_compiler && custom_compiler[0]) {
         wchar_t wp[1024] = {}, found[1024] = {};
         wide_from_utf8(wp, ARRAY_COUNT(wp), custom_compiler);
-        if (file_exists_w(wp) || search_path_w(wp, found, ARRAY_COUNT(found)))
+        if (find_exe_safe_w(wp, found, ARRAY_COUNT(found)))     // same rule as find_compiler
             add_part("custom (%s)", custom_compiler);
         else
             add_part("custom missing (%s)", custom_compiler);
@@ -2459,8 +2471,8 @@ void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap) {
         utf8_from_wide(u, sizeof(u), p);
         add_part("clang-cl (%s)", u);
     }
-    if (search_path_w(L"gcc.exe", p, ARRAY_COUNT(p))) add_part("gcc");
-    if (search_path_w(L"cl.exe", p, ARRAY_COUNT(p))) add_part("msvc-cl");
+    if (find_exe_safe_w(L"gcc.exe", p, ARRAY_COUNT(p))) add_part("gcc");
+    if (find_exe_safe_w(L"cl.exe", p, ARRAY_COUNT(p))) add_part("msvc-cl");
 
     const bool tcc_pe64 = tcc_available(ARCH_X64, FMT_PE);
     const bool tcc_pe32 = tcc_available(ARCH_X86, FMT_PE);

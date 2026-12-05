@@ -1,6 +1,7 @@
 // Edit function panel (PANEL_CEDIT): lets the user edit a function's decompiled C source in a code editor
 // (app/code_edit.h), test-compile with disassembly preview, or compile & patch via external Clang/MSVC/GCC or
-// vendored TinyCC fallback and commit to PatchVcs.
+// vendored TinyCC fallback and commit to PatchVcs. A test compile runs on a worker thread after each change (only the
+// compiler runs there: the job is prepared and linked on the UI thread); its errors become marks in the editor.
 #include "app/crecompile_ui.h"
 #include "analysis/names.h"
 #include "api/api.h"
@@ -9,16 +10,42 @@
 #include "app/theme.h"
 #include "app/ui.h"
 #include "arch/x86.h"
+#include "core/crash.h"
+#include "core/timer.h"
 #include "db/patch_vcs.h"
 #include "export/crecompile.h"
 #include "export/grow.h"
 #include "imgui.h"
+#include <windows.h>
+#include <atomic>
 #include <float.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 namespace {
+
+enum CrBgState : int { CR_BG_IDLE, CR_BG_RUNNING, CR_BG_DONE };
+
+// What a test compile depends on: a result for another key is stale.
+struct CrKey {
+    u32 text_version;
+    u32 db_version;
+    u32 generation;
+    Rva func_rva;
+    u32 compiler_hash;
+    u8 backend, opt_level;
+    bool prefer_in_place;
+    bool valid;
+};
+
+struct CrBgJob {
+    RecompileJob* job;
+    RecompileResult res;
+    HANDLE thread;
+    std::atomic<int> state;
+    CrKey key;
+};
 
 struct CrecompileState {
     bool open;
@@ -33,11 +60,19 @@ struct CrecompileState {
     Vec<char> orig_src;
     CodeEdit edit;
     char err[2048];
+    char warn[2048];
     char preview_status[512];
     Vec<char> preview_asm;
     char toolchain_summary[512];
     char cached_compiler_path[512];
     bool toolchain_probed;
+    // Background test compile.
+    CrBgJob bg;
+    CrKey want;                 // the current inputs
+    CrKey shown;                // the inputs of the result on screen
+    f64 changed_at;             // when `want` last changed (debounce)
+    bool force;                 // Test Compile: compile now, even if the result is current
+    u32 err_count, warn_count;
 };
 
 struct PreviewSymCtx {
@@ -167,61 +202,238 @@ static void build_preview_asm(const Session* s, const RecompileResult* res, Vec<
     }
 }
 
-static void run_compile(Session* s, bool commit) {
+// ---- results and diagnostics -----------------------------------------------------------------------
+
+static void clear_results() {
     s_state.err[0] = 0;
+    s_state.warn[0] = 0;
     s_state.preview_status[0] = 0;
     s_state.preview_asm.count = 0;
     if (s_state.preview_asm.data) s_state.preview_asm.data[0] = 0;
+    s_state.err_count = s_state.warn_count = 0;
+    code_edit_clear_marks(&s_state.edit);
+}
 
-    const u32 func_idx = resolve_func_idx(s, s_state.func_idx, s_state.func_rva);
-    if (func_idx == NONE) {
-        snprintf(s_state.err, sizeof(s_state.err), "Function at 0x%llX is no longer present in the current analysis.",
-                 (unsigned long long)ui_va(s_state.func_rva));
-        return;
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+// Diagnostics lines "line L[:C]: message" (remap_diagnostics) become editor marks. Notes are left to the text box;
+// `all_warnings` for the warnings of a successful compile.
+static void add_marks(const char* text, bool all_warnings) {
+    for (const char* p = text; p && *p;) {
+        const char* nl = strchr(p, '\n');
+        const char* end = nl ? nl : p + strlen(p);
+        if (end - p > 5 && !strncmp(p, "line ", 5) && is_digit(p[5])) {
+            const char* q = p + 5;
+            u32 line = 0, col = 0;
+            while (q < end && is_digit(*q) && line < 10000000u) line = line * 10u + (u32)(*q++ - '0');
+            if (q + 1 < end && *q == ':' && is_digit(q[1])) {
+                ++q;
+                while (q < end && is_digit(*q) && col < 10000000u) col = col * 10u + (u32)(*q++ - '0');
+            }
+            if (q < end && *q == ':') ++q;
+            while (q < end && *q == ' ') ++q;
+            const bool note = !strncmp(q, "note", 4);
+            const bool warning = all_warnings || !strncmp(q, "warning", 7);
+            if (line > 0 && !note) {
+                code_edit_add_mark(&s_state.edit, line - 1, col ? col - 1 : NONE,
+                                   warning ? CE_MARK_WARNING : CE_MARK_ERROR, q, (u32)(end - q));
+                ++(warning ? s_state.warn_count : s_state.err_count);
+            }
+        }
+        p = nl ? nl + 1 : nullptr;
     }
-    s_state.func_idx = func_idx;
+}
 
-    const Rva suggested = grow_section_rva(&s->prog.img, s->prog.file.data, s->prog.file.size);
-    const Rva base = s->db.vcs.grow_base != RVA_NONE ? s->db.vcs.grow_base : suggested;
-    const Rva next_rva = base != RVA_NONE ? base + ((s->db.vcs.grow_cursor + 15u) & ~15u) : RVA_NONE;
+static void show_failure(const char* err) {
+    clear_results();
+    strncpy_s(s_state.err, err && err[0] ? err : "Compilation failed.", _TRUNCATE);
+    add_marks(s_state.err, false);
+}
 
+static void show_success(const Session* s, const RecompileResult* res) {
+    clear_results();
+    if (res->grew) {
+        if (res->base_relocs.count > 0) {
+            snprintf(s_state.preview_status, sizeof(s_state.preview_status),
+                     "OK via %s: %u B -> .pgpatch @ 0x%llX + %u B trampoline (%u ASLR reloc%s)",
+                     res->backend_used, res->code_bytes.count, (unsigned long long)ui_va(res->alloc_rva),
+                     res->tramp_bytes.count, res->base_relocs.count, res->base_relocs.count == 1 ? "" : "s");
+        } else {
+            snprintf(s_state.preview_status, sizeof(s_state.preview_status),
+                     "OK via %s: %u B -> .pgpatch @ 0x%llX + %u B trampoline",
+                     res->backend_used, res->code_bytes.count, (unsigned long long)ui_va(res->alloc_rva),
+                     res->tramp_bytes.count);
+        }
+    } else {
+        snprintf(s_state.preview_status, sizeof(s_state.preview_status),
+                 "OK via %s: %u B in-place @ 0x%llX (original span %u B)",
+                 res->backend_used, res->code_bytes.count, (unsigned long long)ui_va(res->func_rva),
+                 res->orig_func_size);
+    }
+    strncpy_s(s_state.warn, res->warn, _TRUNCATE);
+    add_marks(s_state.warn, true);
+    build_preview_asm(s, res, &s_state.preview_asm);
+}
+
+static RecompileOpts make_opts() {
     RecompileOpts opts = {};
     opts.backend = s_state.backend < RECOMP_BACKEND_COUNT ? s_state.backend : (u8)RECOMP_AUTO;
     opts.custom_compiler = g_settings.compiler_path[0] ? g_settings.compiler_path : nullptr;
     opts.opt_level = s_state.opt_level <= 2 ? s_state.opt_level : 2u;
     opts.prefer_in_place = s_state.prefer_in_place;
+    return opts;
+}
 
+// Where a body that doesn't fit in place goes: the next free spot in .pgpatch.
+static Rva grow_next_rva(const Session* s, Rva* suggested_out) {
+    const Rva suggested = grow_section_rva(&s->prog.img, s->prog.file.data, s->prog.file.size);
+    const Rva base = s->db.vcs.grow_base != RVA_NONE ? s->db.vcs.grow_base : suggested;
+    if (suggested_out) *suggested_out = suggested;
+    return base != RVA_NONE ? base + ((s->db.vcs.grow_cursor + 15u) & ~15u) : RVA_NONE;
+}
+
+// ---- background test compile -----------------------------------------------------------------------
+
+constexpr f64 CR_DEBOUNCE = 0.5;       // seconds without changes before a test compile starts
+
+static u32 hash_str(const char* s) {
+    u32 h = 2166136261u;
+    for (; *s; ++s) h = (h ^ (u8)*s) * 16777619u;
+    return h;
+}
+
+static CrKey current_key(const Session* s) {
+    CrKey k = {};
+    k.text_version = s_state.edit.version;
+    k.db_version = s->db.version;
+    k.generation = s->generation;
+    k.func_rva = s_state.func_rva;
+    k.compiler_hash = hash_str(g_settings.compiler_path);
+    k.backend = s_state.backend;
+    k.opt_level = s_state.opt_level;
+    k.prefer_in_place = s_state.prefer_in_place;
+    k.valid = true;
+    return k;
+}
+
+static bool key_eq(const CrKey& a, const CrKey& b) {
+    return a.valid == b.valid && a.text_version == b.text_version && a.db_version == b.db_version &&
+           a.generation == b.generation && a.func_rva == b.func_rva && a.compiler_hash == b.compiler_hash &&
+           a.backend == b.backend && a.opt_level == b.opt_level && a.prefer_in_place == b.prefer_in_place;
+}
+
+static DWORD WINAPI bg_thread(void* p) {
+#ifdef PG_CRASH_REPORT
+    crash_thread_init(L"recompile-worker");
+#endif
+    CrBgJob* j = (CrBgJob*)p;
+    recompile_job_compile(j->job, &j->res);
+    j->state.store(CR_BG_DONE, std::memory_order_release);
+    session_notify();
+    return 0;
+}
+
+static void bg_join() {
+    CrBgJob& j = s_state.bg;
+    if (j.thread) {
+        WaitForSingleObject(j.thread, INFINITE);
+        CloseHandle(j.thread);
+        j.thread = nullptr;
+    }
+}
+
+// Waits for a running compile and drops its result.
+static void bg_discard() {
+    CrBgJob& j = s_state.bg;
+    bg_join();
+    recompile_job_free(j.job);
+    j.job = nullptr;
+    recompile_result_free(&j.res);
+    j.state.store(CR_BG_IDLE);
+}
+
+// Prepares the job on this thread (it reads the program and database), then compiles on a worker.
+static void bg_start(Session* s, const CrKey& key) {
+    CrBgJob& j = s_state.bg;
+    const u32 func_idx = resolve_func_idx(s, s_state.func_idx, s_state.func_rva);
+    if (func_idx == NONE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Function at 0x%llX is no longer present in the current analysis.",
+                 (unsigned long long)ui_va(s_state.func_rva));
+        show_failure(msg);
+        s_state.shown = key;
+        return;
+    }
+    s_state.func_idx = func_idx;
+    const RecompileOpts opts = make_opts();
+    j.job = recompile_job_prepare(&s->prog, s->an, &s->db, func_idx, code_edit_text(&s_state.edit), &opts, &j.res);
+    if (!j.job) {
+        show_failure(j.res.err);
+        recompile_result_free(&j.res);
+        s_state.shown = key;
+        return;
+    }
+    j.key = key;
+    j.state.store(CR_BG_RUNNING);
+    j.thread = CreateThread(nullptr, 0, bg_thread, &j, 0, nullptr);
+    if (!j.thread) bg_thread(&j);
+}
+
+// A finished compile: link and show it if the inputs are still the same, else drop it (a newer one follows).
+static void bg_finish(Session* s) {
+    CrBgJob& j = s_state.bg;
+    bg_join();
+    if (key_eq(j.key, s_state.want)) {
+        Rva suggested = RVA_NONE;
+        const Rva next_rva = grow_next_rva(s, &suggested);
+        if (!j.res.err[0] && recompile_job_link(j.job, &s->prog, s->an, &s->db, next_rva, &j.res)) show_success(s, &j.res);
+        else show_failure(j.res.err);
+        s_state.shown = j.key;
+    }
+    bg_discard();
+}
+
+static void bg_frame(Session* s) {
+    if (s_state.bg.state.load(std::memory_order_acquire) == CR_BG_DONE) bg_finish(s);
+    const CrKey k = current_key(s);
+    if (!key_eq(k, s_state.want)) {
+        if (s_state.want.valid) s_state.changed_at = timer_now();      // opening compiles at once
+        s_state.want = k;
+    }
+    if (s_state.bg.state.load() != CR_BG_IDLE) return;
+    const bool stale = !key_eq(s_state.shown, s_state.want);
+    if (s_state.force || (stale && timer_now() - s_state.changed_at >= CR_DEBOUNCE)) {
+        s_state.force = false;
+        bg_start(s, s_state.want);
+    }
+}
+
+// ---- compile & patch -------------------------------------------------------------------------------
+
+static void commit_compile(Session* s) {
+    bg_discard();
+    const u32 func_idx = resolve_func_idx(s, s_state.func_idx, s_state.func_rva);
+    if (func_idx == NONE) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "Function at 0x%llX is no longer present in the current analysis.",
+                 (unsigned long long)ui_va(s_state.func_rva));
+        show_failure(msg);
+        return;
+    }
+    s_state.func_idx = func_idx;
+
+    Rva suggested = RVA_NONE;
+    const Rva next_rva = grow_next_rva(s, &suggested);
+    const RecompileOpts opts = make_opts();
     const char* src = code_edit_text(&s_state.edit);
     RecompileResult res = {};
     if (!recompile_function(&s->prog, s->an, &s->db, func_idx, src, next_rva, &opts, &res) || !res.ok) {
-        strncpy_s(s_state.err, res.err[0] ? res.err : "Compilation failed.", _TRUNCATE);
+        show_failure(res.err);
+        s_state.shown = current_key(s);
         recompile_result_free(&res);
         return;
     }
-
-    if (!commit) {
-        if (res.grew) {
-            if (res.base_relocs.count > 0) {
-                snprintf(s_state.preview_status, sizeof(s_state.preview_status),
-                         "OK via %s: %u B -> .pgpatch @ 0x%llX + %u B trampoline (%u ASLR reloc%s)",
-                         res.backend_used, res.code_bytes.count, (unsigned long long)ui_va(res.alloc_rva),
-                         res.tramp_bytes.count, res.base_relocs.count, res.base_relocs.count == 1 ? "" : "s");
-            } else {
-                snprintf(s_state.preview_status, sizeof(s_state.preview_status),
-                         "OK via %s: %u B -> .pgpatch @ 0x%llX + %u B trampoline",
-                         res.backend_used, res.code_bytes.count, (unsigned long long)ui_va(res.alloc_rva),
-                         res.tramp_bytes.count);
-            }
-        } else {
-            snprintf(s_state.preview_status, sizeof(s_state.preview_status),
-                     "OK via %s: %u B in-place @ 0x%llX (original span %u B)",
-                     res.backend_used, res.code_bytes.count, (unsigned long long)ui_va(res.func_rva),
-                     res.orig_func_size);
-        }
-        build_preview_asm(s, &res, &s_state.preview_asm);
-        recompile_result_free(&res);
-        return;
-    }
+    clear_results();
 
     const u32 patch_len = res.grew ? res.tramp_bytes.count : res.code_bytes.count;
     Vec<u8> orig = {};
@@ -376,10 +588,12 @@ void crecompile_ui_open_confirmed(u32 func_idx) {
     s_state.backend = g_settings.compiler_backend < RECOMP_BACKEND_COUNT ? g_settings.compiler_backend : (u8)RECOMP_AUTO;
     s_state.opt_level = 2;
     s_state.prefer_in_place = true;
-    s_state.err[0] = 0;
-    s_state.preview_status[0] = 0;
-    s_state.preview_asm.count = 0;
-    if (s_state.preview_asm.data) s_state.preview_asm.data[0] = 0;
+    bg_discard();
+    clear_results();
+    s_state.want = {};
+    s_state.shown = {};
+    s_state.changed_at = 0;
+    s_state.force = false;
 
     refresh_toolchain_summary();
     s_state.open = true;
@@ -419,7 +633,12 @@ static u32 program_names(void* user, const char* prefix, u32 n, const char** out
 const char* crecompile_ui_state() {
     static char buf[1200];
     if (!s_state.open) return "-";
-    code_edit_state(&s_state.edit, buf, sizeof(buf));
+    const int bg = s_state.bg.state.load();
+    const int n = snprintf(buf, sizeof(buf), "compile=%s%s errors=%u warnings=%u ok=%d ",
+                           bg == CR_BG_RUNNING ? "running" : bg == CR_BG_DONE ? "done" : "idle",
+                           key_eq(s_state.shown, s_state.want) ? "" : "(stale)", s_state.err_count, s_state.warn_count,
+                           s_state.preview_status[0] != 0);
+    if (n > 0 && (u32)n < sizeof(buf)) code_edit_state(&s_state.edit, buf + n, sizeof(buf) - (u32)n);
     return buf;
 }
 
@@ -429,6 +648,7 @@ void crecompile_ui_draw() {
     if (!crecompile_ui_active()) return;
     Session* s = ui_ses();
     if (!s || !s->an) return;
+    bg_frame(s);
     if (!ui_begin_panel(PANEL_CEDIT)) return;
 
     refresh_toolchain_summary();
@@ -466,17 +686,13 @@ void crecompile_ui_draw() {
     ImGui::Separator();
 
     // ---- Editor area ----
-    const bool has_err = s_state.err[0] != 0;
-    const bool has_preview = !has_err && (s_state.preview_status[0] != 0 || s_state.preview_asm.count > 0);
+    // The diagnostics / preview box below always keeps its space: results arrive while typing.
     const f32 avail_y = ImGui::GetContentRegionAvail().y;
     const f32 bar_h = ImGui::GetFrameHeightWithSpacing();
-    f32 diag_h = 0.0f;
-    if (has_err || has_preview) {
-        diag_h = avail_y * 0.30f;
-        if (diag_h < em * 7.0f) diag_h = em * 7.0f;
-        if (diag_h > em * 16.0f) diag_h = em * 16.0f;
-    }
-    const f32 diag_total = (has_err || has_preview) ? (diag_h + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f) : 0.0f;
+    f32 diag_h = avail_y * 0.30f;
+    if (diag_h < em * 7.0f) diag_h = em * 7.0f;
+    if (diag_h > em * 16.0f) diag_h = em * 16.0f;
+    const f32 diag_total = diag_h + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
     f32 editor_h = avail_y - bar_h - diag_total;
     if (editor_h < em * 8.0f) editor_h = em * 8.0f;
 
@@ -490,22 +706,21 @@ void crecompile_ui_draw() {
                             ImGui::GetIO().KeyCtrl &&
                             (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter));
     if (theme_button_primary("Compile & Patch") || ctrl_enter) {
-        run_compile(s, true);
+        commit_compile(s);
+        if (!s_state.open) {
+            ImGui::End();
+            return;
+        }
     }
     theme_help("Compile and commit the replacement into patch history (Ctrl+Enter).");
     ImGui::SameLine();
-    if (theme_button("Test Compile")) {
-        run_compile(s, false);
-    }
-    theme_help("Compile and disassemble the generated machine code without modifying the binary.");
+    if (theme_button("Test Compile")) s_state.force = true;
+    theme_help("Compile and disassemble the generated machine code without modifying the binary. This also runs by "
+               "itself in the background after each change; errors are underlined in the editor.");
     ImGui::SameLine();
     if (theme_button("Reset to Decompiled")) {
         code_edit_set_text(&s_state.edit, s_state.orig_src.data ? s_state.orig_src.data : "");
         s_state.edit.focus_request = true;
-        s_state.err[0] = 0;
-        s_state.preview_status[0] = 0;
-        s_state.preview_asm.count = 0;
-        if (s_state.preview_asm.data) s_state.preview_asm.data[0] = 0;
     }
     ImGui::SameLine();
     if (theme_button("Close")) {
@@ -513,9 +728,27 @@ void crecompile_ui_draw() {
     }
 
     // ---- Diagnostics / Preview box ----
+    ImGui::Separator();
+    const bool compiling = s_state.bg.state.load() == CR_BG_RUNNING;
+    const bool stale = !key_eq(s_state.shown, s_state.want);
+    if (compiling || (stale && !s_state.err[0] && !s_state.preview_status[0])) {
+        ImGui::TextDisabled("Compiling...");
+    } else if (s_state.err[0]) {
+        if (s_state.err_count)
+            ImGui::TextColored(g_pal.error, "%u error%s%s", s_state.err_count, s_state.err_count == 1 ? "" : "s",
+                               stale ? " (before the last change)" : "");
+        else
+            ImGui::TextColored(g_pal.error, "Compilation / link failed%s", stale ? " (before the last change)" : "");
+    } else if (s_state.preview_status[0]) {
+        ImGui::TextColored(g_pal.ok, "%s", s_state.preview_status);
+        if (s_state.warn_count) {
+            ImGui::SameLine();
+            ImGui::TextColored(g_pal.warn, "  %u warning%s", s_state.warn_count, s_state.warn_count == 1 ? "" : "s");
+        }
+    } else {
+        ImGui::TextUnformatted("");
+    }
     if (s_state.err[0]) {
-        ImGui::Separator();
-        ImGui::TextColored(g_pal.error, "Compilation / link diagnostics:");
         if (ImGui::BeginChild("##crecomp_err", ImVec2(-FLT_MIN, -FLT_MIN), ImGuiChildFlags_Borders,
                               ImGuiWindowFlags_HorizontalScrollbar)) {
             ImGui::PushFont(ui_mono(), 0.0f);
@@ -525,19 +758,20 @@ void crecompile_ui_draw() {
             ImGui::PopFont();
         }
         ImGui::EndChild();
-    } else if (s_state.preview_status[0] || s_state.preview_asm.count > 0) {
-        ImGui::Separator();
-        ImGui::TextColored(g_pal.ok, "%s", s_state.preview_status);
-        if (s_state.preview_asm.count > 0) {
-            if (ImGui::BeginChild("##crecomp_asm", ImVec2(-FLT_MIN, -FLT_MIN), ImGuiChildFlags_Borders,
-                                  ImGuiWindowFlags_HorizontalScrollbar)) {
-                ImGui::PushFont(ui_mono(), 0.0f);
-                ImGui::TextUnformatted(s_state.preview_asm.data,
-                                       s_state.preview_asm.data + s_state.preview_asm.count);
-                ImGui::PopFont();
+    } else if (s_state.preview_asm.count > 0 || s_state.warn[0]) {
+        if (ImGui::BeginChild("##crecomp_asm", ImVec2(-FLT_MIN, -FLT_MIN), ImGuiChildFlags_Borders,
+                              ImGuiWindowFlags_HorizontalScrollbar)) {
+            ImGui::PushFont(ui_mono(), 0.0f);
+            if (s_state.warn[0]) {
+                ImGui::PushStyleColor(ImGuiCol_Text, g_pal.warn);
+                ImGui::TextUnformatted(s_state.warn);
+                ImGui::PopStyleColor();
+                ImGui::Separator();
             }
-            ImGui::EndChild();
+            ImGui::TextUnformatted(s_state.preview_asm.data, s_state.preview_asm.data + s_state.preview_asm.count);
+            ImGui::PopFont();
         }
+        ImGui::EndChild();
     }
 
     ImGui::End();

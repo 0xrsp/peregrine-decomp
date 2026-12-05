@@ -1296,52 +1296,56 @@ bool match_enum_switch_sel(const CTree* t, u32 run, char* cls_out, u32 cls_cap, 
     return true;
 }
 
+// Rewrites one CS_SWITCH node `c` if it matches. Kept out of the recursive walk: the case map is ~25 KB and would
+// otherwise sit in every recursion frame (64 levels overflowed the 1 MB decomp-worker stack).
+__declspec(noinline) bool rewrite_enum_switch(CTree* t, const JavaIdiomCtx* ctx, u32 c) {
+    char cls[128], fld[128];
+    TokSlice enum_expr = {};
+    if (!match_enum_switch_sel(t, JN(t, c).e[0], cls, sizeof(cls), fld, sizeof(fld), &enum_expr)) return false;
+    EnumCaseEntry map[256];
+    const u32 nm = scan_enum_switch_map(ctx->prog, cls, fld, map, ARRAY_COUNT(map));
+    if (!nm) return false;
+    // Verify every integer case in this switch has a mapping.
+    u32 mapped_cases = 0;
+    for (u32 cs = ct_first_live(t, c); cs != NONE; cs = ct_next_live(t, cs)) {
+        if (JN(t, cs).kind != CS_CASE) continue;
+        if (JN(t, cs).e[0] != NONE && jtok_is(t, t->toks.data[t->runs.data[JN(t, cs).e[0]].t0], DTK_KEYWORD, "default"))
+            continue;
+        i64 kv = 0;
+        if (!match_int_case(t, cs, &kv)) return false;
+        bool hit = false;
+        for (u32 m = 0; m < nm && !hit; ++m) hit = map[m].val == kv;
+        if (!hit) return false;
+        ++mapped_cases;
+    }
+    if (!mapped_cases) return false;
+
+    const u32 sfrom = ct_mark(t);
+    append_slice(t, enum_expr.t0, enum_expr.t1);
+    JN(t, c).e[0] = ct_run(t, sfrom);
+    for (u32 cs = ct_first_live(t, c); cs != NONE; cs = ct_next_live(t, cs)) {
+        i64 kv = 0;
+        if (!match_int_case(t, cs, &kv)) continue;
+        for (u32 m = 0; m < nm; ++m) {
+            if (map[m].val != kv) continue;
+            const u32 from = ct_mark(t);
+            ct_tok(t, DTK_KEYWORD, "case");
+            ct_tok(t, DTK_SPACE, " ");
+            ct_tok(t, DTK_GLOBAL, map[m].name);
+            ct_tok(t, DTK_PUNCT, ":");
+            JN(t, cs).e[0] = ct_run(t, from);
+            break;
+        }
+    }
+    return true;
+}
+
 bool enum_switch_walk(CTree* t, const JavaIdiomCtx* ctx, u32 parent, u32 depth = 0) {
     if (depth > JI_MAX_DEPTH) return false;
     bool changed = false;
     for (u32 c = ct_first_live(t, parent); c != NONE; c = ct_next_live(t, c)) {
         changed |= enum_switch_walk(t, ctx, c, depth + 1);
-        if (JN(t, c).kind != CS_SWITCH) continue;
-        char cls[128], fld[128];
-        TokSlice enum_expr = {};
-        if (!match_enum_switch_sel(t, JN(t, c).e[0], cls, sizeof(cls), fld, sizeof(fld), &enum_expr)) continue;
-        EnumCaseEntry map[256];
-        const u32 nm = scan_enum_switch_map(ctx->prog, cls, fld, map, ARRAY_COUNT(map));
-        if (!nm) continue;
-        // Verify every integer case in this switch has a mapping.
-        bool all_ok = true;
-        u32 mapped_cases = 0;
-        for (u32 cs = ct_first_live(t, c); cs != NONE && all_ok; cs = ct_next_live(t, cs)) {
-            if (JN(t, cs).kind != CS_CASE) continue;
-            if (JN(t, cs).e[0] != NONE && jtok_is(t, t->toks.data[t->runs.data[JN(t, cs).e[0]].t0], DTK_KEYWORD, "default"))
-                continue;
-            i64 kv = 0;
-            if (!match_int_case(t, cs, &kv)) { all_ok = false; break; }
-            bool hit = false;
-            for (u32 m = 0; m < nm && !hit; ++m) hit = map[m].val == kv;
-            if (!hit) all_ok = false;
-            else ++mapped_cases;
-        }
-        if (!all_ok || !mapped_cases) continue;
-
-        const u32 sfrom = ct_mark(t);
-        append_slice(t, enum_expr.t0, enum_expr.t1);
-        JN(t, c).e[0] = ct_run(t, sfrom);
-        for (u32 cs = ct_first_live(t, c); cs != NONE; cs = ct_next_live(t, cs)) {
-            i64 kv = 0;
-            if (!match_int_case(t, cs, &kv)) continue;
-            for (u32 m = 0; m < nm; ++m) {
-                if (map[m].val != kv) continue;
-                const u32 from = ct_mark(t);
-                ct_tok(t, DTK_KEYWORD, "case");
-                ct_tok(t, DTK_SPACE, " ");
-                ct_tok(t, DTK_GLOBAL, map[m].name);
-                ct_tok(t, DTK_PUNCT, ":");
-                JN(t, cs).e[0] = ct_run(t, from);
-                break;
-            }
-        }
-        changed = true;
+        if (JN(t, c).kind == CS_SWITCH) changed |= rewrite_enum_switch(t, ctx, c);
     }
     return changed;
 }

@@ -724,6 +724,16 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
 - **Text selection** (`app/text_sel.*`, disassembly, C listing, Decompiler panel): drag or Shift+click, Ctrl+A = the
   function, Ctrl+C copies what is shown (C lines without the address gutter). Positions are (block, line, byte column);
   key moves, jumps and re-laid-out lines drop the selection, the wheel and the scrollbar keep it.
+- **Edit function** (`PANEL_CEDIT`, `app/crecompile_ui.cpp`): a tab next to the listing (only while a function is
+  open in it) with the C source, compiler choice, Test Compile (disassembly preview) and Compile & Patch (Ctrl+Enter).
+  The editor is its own widget (`app/code_edit.*`, not `InputTextMultiline`): one UTF-8 buffer with byte-offset
+  cursor / selection, lines re-indexed after each change; colors from `find_c_color_line` plus multi-line comment
+  state per line; line numbers, current line, bracket match; completion (buffer words, C keywords / types, program
+  names from the context's `NameIndex`); smart indent (Enter keeps the indent, adds a level after `{` / `(` / a
+  brace-less `if` / `for` / `while` / `else` and returns after its statement, `{|}` splits into three lines, `}`
+  re-indents to its `{` line, Backspace in spaces goes to the previous stop, Tab / Shift+Tab indent lines), auto-closed
+  brackets and quotes, Ctrl+/ comments, undo / redo with merged typing. It sets `PlatformImeData.WantTextInput`, so
+  `io.WantTextInput` keeps single-key hotkeys out while it has the keyboard.
 - **Hex**: virtualized, current item highlighted, synced.
 - **Tables**: Functions (filter, sort by address / size / name / xref count), Names, Imports, Exports,
   Strings, Segments, Xrefs (to / from current), Search results, Bookmarks.
@@ -3236,6 +3246,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   growth `.pgpatch`, memory map edits, VM modules); the PE loader's names pointed into it, so after a growing patch
   the re-analysis (`an_cache_key` hashing `Program.syms`) and the Exports panel read freed memory (GUI crash on
   `amd_fidelityfx_vk.dll`). Replaces the .NET hook's private copy.
+- 2026-12-04 — C function editor moved from a floating window into a docked panel (`PANEL_CEDIT`, tab next to the
+  listing) and given a purpose-built code editor widget (`app/code_edit.*`, §6.7) instead of `InputTextMultiline`:
+  ImGui's text input can't color text, and overlay tricks over it can't add line numbers, completion or smart indent
+  cleanly. Function-sized sources make a flat buffer with a full line re-index per edit cheap; no third-party editor
+  (dependency rule).
 
 ## 13. Open questions
 

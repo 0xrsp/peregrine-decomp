@@ -4,7 +4,7 @@
 // truncation and mutation fuzzing.
 #include "test.h"
 #include "core/brotli.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

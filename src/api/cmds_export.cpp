@@ -1,8 +1,8 @@
 // Export commands (export/export.h) with the database's user names and comments, C header of the user prototypes
 // (types/), pseudo-C (decomp/), and symbol-map import as user names (one undo step).
 #include "api/m11.h"
-#include "core/file.h"
-#include "core/jobs.h"
+#include "zc/file.h"
+#include "zc/jobs.h"
 #include "decomp/decomp.h"
 #include "export/export.h"
 #include "export/symmap.h"

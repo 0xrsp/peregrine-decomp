@@ -1,9 +1,9 @@
 // Graph layout and call graph (src/graph): layout invariants on hand-made graphs, on every function of every fixture
 // and of ntdll, timing of a 500-block CFG, and call-graph facts on the fixtures.
 #include "test.h"
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/timer.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/timer.h"
 #include "graph/callgraph.h"
 #include "graph/layout.h"
 #include <math.h>

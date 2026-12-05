@@ -2,7 +2,7 @@
 // System32 / SysWOW64 ntdll + kernel32 when present) decompiles without a crash, timings per function.
 #include "test.h"
 #include "decomp/decomp.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

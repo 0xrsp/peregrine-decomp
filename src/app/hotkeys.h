@@ -3,6 +3,7 @@
 // menus and the F1 window print their keys from it (README.md lists only a few main keys).
 // (GUI commands are not the api/ command table rows: those run through the palette, Ctrl+Shift+P.)
 #include "core/types.h"
+#include "zc/chord.h"       // chord_name ("Ctrl+Shift+C", "Alt+Left", "F1") / chord_parse (its inverse, for --keys)
 
 enum Cmd : u8 {
     // File
@@ -64,9 +65,5 @@ extern const u32 g_hotkey_count;
 
 const char* group_name(u8 group);
 const char* scope_name(u8 scope);
-// "Ctrl+Shift+C", "Alt+Left", "F1", ...
-const char* chord_name(int chord, char* buf, u32 cap);
-// Inverse of chord_name ("Ctrl+Shift+C", case-insensitive); 0 when not a key. Used by the --keys dev flag.
-int chord_parse(const char* text);
 // All keys bound to `cmd`, joined with ", " (empty when none). `scope_filter` < 0: every scope.
 const char* cmd_keys(u8 cmd, char* buf, u32 cap, int scope_filter = -1);

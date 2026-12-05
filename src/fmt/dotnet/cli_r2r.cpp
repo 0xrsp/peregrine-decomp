@@ -7,8 +7,8 @@
 // cell whose signature does not decode keeps a generic name.
 #include "fmt/dotnet/cli_module.h"
 #include "fmt/dotnet/cli_sig.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <string.h>
 

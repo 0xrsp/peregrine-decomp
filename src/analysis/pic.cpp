@@ -4,7 +4,7 @@
 // slot so they become import thunks. Runs on the sorted instructions of every discovery round (build_cfg), before
 // blocks are split.
 #include "analysis/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "fmt/elf.h"
 #include <stdlib.h>
 

@@ -8,7 +8,7 @@
 //   then u8 encoding, loader, module_format, side. Names are "B:/~BUN/root/..." (Windows) or "/$bunfs/root/...".
 // Bytecode (`--bytecode`) is JavaScriptCore bytecode: listed, flagged "compiled, not decoded".
 #include "fmt/wrap/node_wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 
 namespace {

@@ -9,7 +9,7 @@
 // The two header variants are told apart by validating the code path (printable, bounded) — see mg-jsmisc.md.
 #include "fmt/wrap/node_wrap.h"
 #include "fmt/elf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 
 namespace {

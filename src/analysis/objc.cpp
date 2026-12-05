@@ -4,7 +4,7 @@
 // resolved Insn.target into __objc_selrefs), and __objc_stubs thunks (`objc_msgSend$<sel>`).
 #include "analysis/objc.h"
 #include "arch/arm64.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/macho.h"
 #include <stdlib.h>
 #include <string.h>

@@ -1,8 +1,9 @@
 // WebAssembly Source Map v3 parser (VLQ mappings: Wasm file-offset columns -> source file:line).
 #include "fmt/vm/wasm_sourcemap.h"
-#include "core/file.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/base64.h"
+#include "zc/file.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,32 +40,6 @@ int b64_val(u8 c) {
     if (c == '+') return 62;
     if (c == '/') return 63;
     return -1;
-}
-
-u8* b64_decode_buf(const char* s, u64* out_size) {
-    *out_size = 0;
-    const size_t slen = strlen(s);
-    if (!slen || slen > MAX_SOURCEMAP_BYTES * 2) return nullptr;
-    u8* dst = (u8*)malloc((slen / 4) * 3 + 4);
-    if (!dst) return nullptr;
-    u64 n = 0;
-    u32 acc = 0;
-    u32 bits = 0;
-    for (size_t i = 0; i < slen; ++i) {
-        const u8 c = (u8)s[i];
-        if (c == '=') break;
-        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
-        const int v = b64_val(c);
-        if (v < 0) { free(dst); return nullptr; }
-        acc = (acc << 6) | (u32)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            dst[n++] = (u8)(acc >> bits);
-        }
-    }
-    *out_size = n;
-    return dst;
 }
 
 // ---- minimal bounded JSON reader ----
@@ -465,11 +440,13 @@ bool wasm_sourcemap_load(const char* wasm_path, const char* url, WasmSourceMap* 
         if (!b64) return false;
         if (!starts_with_ci(url + 5, "application/json") && !starts_with_ci(url + 5, "text/plain") && url[5] != ';')
             return false;
-        u64 dec_size = 0;
-        u8* dec = b64_decode_buf(b64 + 8, &dec_size);
-        if (!dec) return false;
-        const bool ok = wasm_sourcemap_parse(dec, dec_size, out, arena);
-        free(dec);
+        const size_t slen = strlen(b64 + 8);
+        if (!slen || slen > MAX_SOURCEMAP_BYTES * 2) return false;
+        Vec<u8> dec = {};      // standard alphabet, '=' ends the data, whitespace skipped
+        const bool ok = base64_decode_append(&dec, b64 + 8, (u32)slen,
+                                             B64_SKIP_SPACE | B64_STOP_AT_PAD | B64_IGNORE_DANGLING) &&
+                        wasm_sourcemap_parse(dec.data, dec.count, out, arena);
+        vec_free(&dec);
         return ok;
     }
     char path[1024];

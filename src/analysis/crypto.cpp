@@ -6,8 +6,8 @@
 #include "arch/arch.h"
 #include "arch/arm32.h"
 #include "arch/arm64.h"
-#include "core/jobs.h"
-#include "core/vec.h"
+#include "zc/jobs.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

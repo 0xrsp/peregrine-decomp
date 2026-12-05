@@ -6,9 +6,9 @@
 #include "arch/arm32.h"
 #include "arch/arm64.h"
 #include "arch/zyd.h"
-#include "core/jobs.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/jobs.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdlib.h>
 #include <xmmintrin.h>
 

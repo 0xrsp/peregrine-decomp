@@ -1,8 +1,8 @@
 // PE extras (fmt/pe_extra.h): headers are re-read from the file, directories from the laid-out image. All offsets and
 // sizes are untrusted: every read is bounds-checked, trees are walked with depth and count limits.
 #include "fmt/pe_extra.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

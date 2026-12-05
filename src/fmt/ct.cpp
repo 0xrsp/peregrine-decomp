@@ -4,7 +4,7 @@
 #include "fmt/elf.h"
 #include "fmt/macho.h"
 #include "fmt/pe_extra.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,6 +1,6 @@
 #pragma once
 // WebAssembly Source Map v3 parser (VLQ mappings: Wasm file-offset columns -> source file:line).
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/types.h"
 
 struct WasmSrcMapEntry {

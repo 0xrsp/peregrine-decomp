@@ -3,8 +3,8 @@
 #include "fmt/vm/dex.h"
 #include "fmt/vm/kotlin_meta.h"
 #include "fmt/vm/reader.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

@@ -3,8 +3,8 @@
 // arguments placed like the syscall stub leaves them (r10 rdx r8 r9, then the stack), guest memory from a scratch area.
 #include "test.h"
 #include "emu_win_expect.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/win/sys.h"
 #include <windows.h>

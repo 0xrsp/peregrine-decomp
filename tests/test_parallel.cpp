@@ -2,7 +2,7 @@
 // share counters, environment variables and the fuzz watchdog, so threads inside one process are not an option; a
 // process per test also turns a crash into one failed test. Output is captured and printed in table order.
 #include "test.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

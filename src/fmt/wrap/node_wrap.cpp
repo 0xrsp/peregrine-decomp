@@ -2,8 +2,8 @@
 #include "fmt/wrap/node_wrap.h"
 #include "fmt/pe_extra.h"
 #include "fmt/vm/vm_format.h"
-#include "core/arena.h"
-#include "core/json.h"
+#include "zc/arena.h"
+#include "zc/json.h"
 #include "search/search.h"
 #include <stdio.h>
 #include <stdlib.h>

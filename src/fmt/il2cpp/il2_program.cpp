@@ -4,9 +4,9 @@
 // A metadata file that can't be used (encrypted, unknown version, registrations not found) only adds a warning.
 #include "fmt/il2cpp/il2.h"
 #include "analysis/program.h"
-#include "core/hashmap.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/hashmap.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include "fmt/ldutil.h"
 #include <windows.h>
 #include <stdio.h>

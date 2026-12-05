@@ -1,7 +1,7 @@
 // Byte pattern compiler and scanner. The scanner filters candidates with two "anchor" bytes of the pattern
 // (32 positions per step with AVX2, memchr / a byte loop otherwise) and verifies the whole masked pattern.
 #include "search/internal.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include <atomic>
 #include <intrin.h>
 #include <immintrin.h>

@@ -2,7 +2,7 @@
 // Dynamic loader and driver for vendored TinyCC (libtcc) DLLs used as the zero-dependency C compiler fallback.
 // Four target DLLs live next to the executable: pg_tcc_x64_pe.dll, pg_tcc_x86_pe.dll, pg_tcc_x64_elf.dll,
 // pg_tcc_x86_elf.dll. Each compiles a C source string into a relocatable COFF .obj or ELF .o buffer.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/image.h"
 
 // True when the matching TinyCC DLL for (arch, format) can be located / loaded.

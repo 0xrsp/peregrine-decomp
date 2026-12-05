@@ -6,7 +6,7 @@
 // (The stateless one-shot commands are emu_call / emu_trace / emu_regions in cmds_emu.cpp, emu_run in cmds_emu_run.cpp.)
 #include "api/api.h"
 #include "api/emu_app.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/win/apitrace.h"
 #include "target/tg_dump.h"
 #include "target/tg_sandbox.h"

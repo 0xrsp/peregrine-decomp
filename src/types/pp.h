@@ -4,7 +4,7 @@
 // #pragma pack / once / push_macro, line markers of `clang -E` output. Produces one token array for the parser
 // plus the #pragma pack changes by token position.
 #include "types/internal.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 
 enum TokKind : u8 {
     TOK_EOF, TOK_IDENT, TOK_NUMBER, TOK_CHAR, TOK_STRING, TOK_PUNCT,

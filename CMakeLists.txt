@@ -20,7 +20,8 @@ add_library(pg_flags INTERFACE)
 target_compile_options(pg_flags INTERFACE /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus)
 target_compile_definitions(pg_flags INTERFACE
     _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
-    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:PG_CRASH_REPORT=1>)
+    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:PG_CRASH_REPORT=1>
+    $<$<OR:$<CONFIG:Debug>,$<BOOL:${PG_CRASH_REPORT}>>:ZC_CRASH_REPORT=1>)  # zc/crash.h macros
 
 # In-process crash reporter (always on in Debug; can also be opted into for Release/Profile).
 option(PG_CRASH_REPORT "Enable in-process crash reporting (always on in Debug)" OFF)
@@ -55,6 +56,12 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_D
 target_compile_options(imgui PRIVATE /W0)
 target_link_libraries(imgui PRIVATE pg_flags)
 
+# libzcomms (git submodule): the shared C-style core / os / net / ui code of our Win32 apps. Uses the imgui target
+# above. No /guard:cf: peregrine doesn't link with CFG, and its sort / hash callbacks are hot.
+set(ZCOMMS_CFG OFF CACHE BOOL "" FORCE)
+set(ZCOMMS_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
+
 # Core: everything that isn't UI (shared by GUI, CLI and tests). Each area is one directory under src/, picked up by
 # glob so parallel work on different areas never touches this file (DESIGN.md §12).
 set(PG_CORE_DIRS core fmt arch analysis dbg demangle types sig db api mcp ir decomp graph diff export search)
@@ -65,7 +72,7 @@ endforeach()
 file(GLOB_RECURSE PG_CORE_SRC CONFIGURE_DEPENDS ${PG_CORE_GLOBS})
 add_library(peregrine_core STATIC ${PG_CORE_SRC})
 target_include_directories(peregrine_core PUBLIC src)
-target_link_libraries(peregrine_core PUBLIC pg_flags PRIVATE pg_warnings zydis)
+target_link_libraries(peregrine_core PUBLIC pg_flags zcomms PRIVATE pg_warnings zydis)
 
 # Extra vendored libraries / per-area build pieces: one cmake/*.cmake each (e.g. a third_party decoder linked into
 # peregrine_core), so areas don't edit this file.
@@ -83,7 +90,7 @@ file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
 list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
 add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC} ${PG_EMBEDDED_GUI_RC})
 add_dependencies(peregrine pg_embedded_data)
-target_link_libraries(peregrine PRIVATE peregrine_core imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
+target_link_libraries(peregrine PRIVATE peregrine_core zc_ui imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO)
 
 # CLI (+ MCP server, M3)

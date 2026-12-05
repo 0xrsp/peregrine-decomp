@@ -1,7 +1,7 @@
 // Decompiler driver: runs the PIR pipeline for one function and produces C tokens + IL text.
 #include "decomp/trace.h"
 #include "ir/x86_code.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

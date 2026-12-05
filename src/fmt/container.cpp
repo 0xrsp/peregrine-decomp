@@ -5,10 +5,10 @@
 #include "fmt/ct.h"
 #include "fmt/vm/vm_format.h"
 #include "fmt/uefi.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/bzip2.h"
 #include "core/decompress.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <string.h>
 

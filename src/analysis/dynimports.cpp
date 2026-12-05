@@ -7,10 +7,10 @@
 #include "analysis/apihash.h"
 #include "analysis/crypto.h"
 #include "arch/zyd.h"
-#include "core/file.h"
-#include "core/jobs.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/file.h"
+#include "zc/jobs.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <atomic>
 #include <stdio.h>
@@ -4640,7 +4640,7 @@ void scan_hashes(Scan* S) {
         scan_hash_tables(S, role, group, calls, &cands);
         // 5. Constants inside hash functions / walkers (cmp: strong) and direct callers (mov / push).
         bool fnv32 = false;                 // a 32-bit FNV hash in the program: 64-bit pairs may be offset:hash
-        for (u32 k = 0; k < feat.imm_count && !fnv32; ++k) fnv32 = feat.imms[k] == FNV1A_PRIME;
+        for (u32 k = 0; k < feat.imm_count && !fnv32; ++k) fnv32 = feat.imms[k] == FNV1A32_PRIME;
         u64 feat_rows[2];
         apihash_row_mask(&feat, feat_rows);
         constexpr u32 CBLOCK = 1024;
@@ -4723,7 +4723,7 @@ void scan_hashes(Scan* S) {
     }
     // 8. Crack, then records: cracked ones, and strong candidates left over (`dynimports --all`).
     bool fnv_prime = false;
-    for (u32 k = 0; k < feat.imm_count && !fnv_prime; ++k) fnv_prime = (u32)feat.imms[k] == FNV1A_PRIME;
+    for (u32 k = 0; k < feat.imm_count && !fnv_prime; ++k) fnv_prime = (u32)feat.imms[k] == FNV1A32_PRIME;
     const u32 nc = cands.count, ncv = fnv_prime ? 2 * nc : nc;
     ApiHashCand* cv = (ApiHashCand*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashCand));
     ApiHashResult* res = (ApiHashResult*)malloc((size_t)(ncv ? ncv : 1) * sizeof(ApiHashResult));
@@ -4732,7 +4732,7 @@ void scan_hashes(Scan* S) {
         for (u32 i = 0; i < nc; ++i) cv[i] = cands.data[i].c;
         for (u32 i = nc; i < ncv; ++i) {
             cv[i] = cands.data[i - nc].c;
-            if (!cv[i].wide) cv[i].value = (u32)((u32)cv[i].value * FNV1A_PRIME);
+            if (!cv[i].wide) cv[i].value = (u32)((u32)cv[i].value * FNV1A32_PRIME);
         }
         const u32 total_cracked = apihash_crack(&feat, seeds.data, seeds.count, cv, ncv, res);
         auto cracked = [&](u32 k) {
@@ -5198,16 +5198,6 @@ u32* single_preds(const Analysis* a) {
 }
 
 }  // namespace
-
-u32 dyn_fnv1a(const char* s, u32 basis, bool nocase) {
-    u32 h = basis;
-    for (; *s; ++s) {
-        u32 c = (u8)*s;
-        if (nocase && c >= 'A' && c <= 'Z') c |= 0x20;
-        h = (h ^ c) * FNV1A_PRIME;
-    }
-    return h;
-}
 
 u32 dyn_hash_seeds(const Analysis* a, u32 func, u64* out, u32 max) {
     u32 n = 0;

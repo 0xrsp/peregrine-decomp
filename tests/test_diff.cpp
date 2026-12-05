@@ -1,8 +1,8 @@
 // Diffing (src/diff/): function matching against PDB names, version fixtures with known changes, block diff,
 // annotation porting, a patched system DLL, the similarity corpus and the op-log merge.
 #include "test.h"
-#include "core/file.h"
-#include "core/timer.h"
+#include "zc/file.h"
+#include "zc/timer.h"
 #include "diff/corpus.h"
 #include "diff/diff.h"
 #include "diff/oplog.h"

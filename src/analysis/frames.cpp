@@ -11,8 +11,8 @@
 #include "arch/arm32.h"
 #include "arch/arm64.h"
 #include "arch/x86_ops.h"
-#include "core/jobs.h"
-#include "core/sort.h"
+#include "zc/jobs.h"
+#include "zc/sort.h"
 #include "fmt/macho.h"
 
 static constexpr i32 UNKNOWN = 0x7FFFFFFF;

@@ -2,7 +2,7 @@
 // string pools, ResTable_typeSpec, ResTable_type with dense / 16-bit offset / sparse entry tables, simple, compact
 // and bag entries). Layouts from the platform's ResourceTypes.h; every size is clipped to its parent chunk.
 #include "fmt/android/arsc.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

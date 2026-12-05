@@ -2,7 +2,7 @@
 // the text leaves them open) → bytes. Labels are resolved by repeating passes until every address is stable.
 #include "arch/asm.h"
 #include "arch/zyd.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

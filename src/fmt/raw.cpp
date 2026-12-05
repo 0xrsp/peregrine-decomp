@@ -5,9 +5,9 @@
 #include "fmt/container.h"
 #include "fmt/ldutil.h"
 #include "fmt/uefi.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>

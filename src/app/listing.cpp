@@ -3,8 +3,8 @@
 #include "app/stack_names.h"
 #include "arch/arch.h"
 #include "db/db_types.h"
-#include "core/jobs.h"
-#include "core/vec.h"
+#include "zc/jobs.h"
+#include "zc/vec.h"
 #include "fmt/vm/isa.h"
 #include <math.h>
 #include <stdarg.h>

@@ -2,7 +2,7 @@
 // Go runtime symbol tables (DESIGN.md §1.1 Languages): pclntab (Go 1.2, 1.16, 1.18, 1.20+ layouts) -> function
 // names, entries, file:line; moduledata discovery; type names from typelinks. Works on ELF / PE / Mach-O Go
 // binaries, stripped or not: the table is located by section name or by scanning for its header magic.
-#include "core/arena.h"
+#include "zc/arena.h"
 
 enum GoPclnVersion : u8 { GOPCLN_NONE, GOPCLN_12, GOPCLN_116, GOPCLN_118, GOPCLN_120 };
 

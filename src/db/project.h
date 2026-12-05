@@ -6,8 +6,8 @@
 // Paths are stored relative to the project file's directory when they are inside it. A program is a file or one
 // member of a container (archive member, fat slice, UEFI module: LoadOptions.member). The runtime side (several
 // programs open at once, imports resolved to exports across them) is db/workspace.h.
-#include "core/strpool.h"
-#include "core/vec.h"
+#include "zc/strpool.h"
+#include "zc/vec.h"
 
 struct ProjectProgram {
     u32 name;               // StrPool offsets

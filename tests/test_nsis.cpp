@@ -7,8 +7,8 @@
 #include "fmt/installer/nsis.h"
 #include "fmt/ct.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
-#include "core/bcrypt_util.h"
+#include "zc/arena.h"
+#include "zc/crypto.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <stdlib.h>

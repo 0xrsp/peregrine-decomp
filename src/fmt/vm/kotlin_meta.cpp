@@ -4,8 +4,8 @@
 //   3. Bounded protobuf walker for ProtoBuf.Class, ProtoBuf.Package, ProtoBuf.Function, ProtoBuf.Constructor,
 //      ProtoBuf.Property, ProtoBuf.ValueParameter, ProtoBuf.TypeParameter, and ProtoBuf.Type.
 #include "fmt/vm/kotlin_meta.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <string.h>
 

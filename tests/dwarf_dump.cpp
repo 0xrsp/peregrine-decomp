@@ -1,6 +1,6 @@
 // llvm-dwarfdump / llvm-nm text parsers for the DWARF / CFI / Go tests (ground truth).
 #include "dwarf_dump.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

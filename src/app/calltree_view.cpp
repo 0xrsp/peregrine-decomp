@@ -3,7 +3,7 @@
 #include "app/decomp_pool.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "imgui.h"
 #include <stdio.h>
 #include <string.h>

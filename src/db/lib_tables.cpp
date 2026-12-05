@@ -1,9 +1,9 @@
 #include "db/lib_tables.h"
 #include "analysis/analysis.h"
 #include "analysis/dynimport.h"
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -6,10 +6,10 @@
 #include "analysis/dynimport.h"
 #include "analysis/objc.h"
 #include "arch/arch.h"
-#include "core/sort.h"
-#include "core/jobs.h"
+#include "zc/sort.h"
+#include "zc/jobs.h"
 #include "core/profile.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "fmt/vm/isa.h"
 #include <stdio.h>
 #include <stdlib.h>

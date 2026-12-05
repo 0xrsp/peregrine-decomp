@@ -8,11 +8,12 @@
 #include "analysis/lowlevel.h"
 #include "analysis/objc.h"
 #include "analysis_build_id.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "core/lz4.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "db/db.h"
 #include "db/store.h"
+#include "zc/fileio.h"
 #include "fmt/il2cpp/il2.h"
 #include "sig/sig.h"
 #include "analysis/aot.h"
@@ -791,19 +792,11 @@ bool an_cache_save(const char* pgdb_path, const Analysis* a, char* err, u32 err_
     }
     char path[1100];
     an_cache_path(pgdb_path, path, sizeof(path));
-    wchar_t w[1100], wtmp[1120];
+    wchar_t w[1100];
     wide_from_utf8(w, ARRAY_COUNT(w), path);
-    _snwprintf_s(wtmp, ARRAY_COUNT(wtmp), _TRUNCATE, L"%s.tmp", w);
     store_make_dir(w);
-    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    DWORD written = 0;
-    bool ok = h != INVALID_HANDLE_VALUE && WriteFile(h, blob.data, blob.count, &written, nullptr) && written == blob.count;
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    ok = ok && MoveFileExW(wtmp, w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!ok) {
-        DeleteFileW(wtmp);
-        snprintf(err, err_cap, "can't write %s (error %lu)", path, GetLastError());
-    }
+    const bool ok = file_write_atomic_ex(path, blob.data, blob.count, ATOMIC_WRITE_THROUGH, nullptr, 0);
+    if (!ok) snprintf(err, err_cap, "can't write %s (error %lu)", path, GetLastError());
     vec_free(&blob);
     return ok;
 }

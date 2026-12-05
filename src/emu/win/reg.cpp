@@ -1,7 +1,7 @@
 // Virtual registry (reg.h): keys in one flat table (sorted sibling lists, as the registry enumerates them), values in
 // a second table linked per key in insertion order, a text seed loader and a change log.
 #include "emu/win/reg.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "emu/win/sys.h"
 #include <stdlib.h>
 #include <string.h>

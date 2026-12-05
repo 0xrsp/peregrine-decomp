@@ -3,7 +3,7 @@
 // of a sample (every n-th method) must decompile or fail with a reason; failure count, timings and the slowest
 // function are printed for docs/MANAGED.md §3.
 #include "test_vl.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "decomp/decomp.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -4,8 +4,8 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/views.h"
-#include "core/crash.h"
-#include "core/file.h"
+#include "zc/crash.h"
+#include "zc/file.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <stdio.h>

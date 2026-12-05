@@ -2,7 +2,7 @@
 // debug info). The section is read from the laid-out image, so relocated objects work too.
 #include "fmt/ldutil.h"
 #include "dbg/dwarf/cfi.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdlib.h>
 
 u32 ld_eh_frame_starts(Image* img, Rva eh_frame, u64 size, Vec<Rva>* out) {

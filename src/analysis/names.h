@@ -3,7 +3,7 @@
 // MCP). Built once per analysis generation; matching is a linear scan over a lowercase copy of the names,
 // ranked with one radix sort.
 #include "analysis/analysis.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 enum NameKind : u8 {        // also the tie-break order: earlier kinds rank first
     NAME_ENTRY, NAME_EXPORT, NAME_FUNC /* named: thunks */, NAME_IMPORT, NAME_SEGMENT, NAME_SUB /* sub_<va> */,

@@ -5,7 +5,7 @@
 //   (b) CFA / saved-register rules at an address: cfi_row_at
 //   (c) LSDA per FDE: call sites with landing pads, action chains, catch typeinfo addresses
 #include "dbg/dwarf/elf_sections.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 
 constexpr u32 CFI_NONE = 0xFFFFFFFFu;
 constexpr u32 CFI_MAX_REGS = 33;    // DWARF registers tracked (x86-64: 0-16, RIP = 16; x86: 0-8, EIP = 8)

@@ -1,7 +1,7 @@
 // Compound File Binary reader (MS-CFB), see cfb.h.
 #include "fmt/installer/cfb.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

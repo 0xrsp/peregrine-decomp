@@ -5,8 +5,8 @@
 #include "test_jswrap.h"
 #include "managed_fixtures_b.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
-#include "core/timer.h"
+#include "zc/arena.h"
+#include "zc/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

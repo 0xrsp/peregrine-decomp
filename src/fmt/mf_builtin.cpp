@@ -5,7 +5,7 @@
 #include "fmt/pe_extra.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/module.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

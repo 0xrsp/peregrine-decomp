@@ -449,9 +449,9 @@ TEST(test_mcp_session, "mcp scripted session") {
     u64 id = 0;
     CHECK(json_u64(&s.doc, json_get(&s.doc, 0, "id"), &id) && id == 1);
     mcp_send(&s, "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}");
-    CHECK(!strcmp(json_str(&s.doc, json_get(&s.doc, json_get(&s.doc, 0, "result"), "protocolVersion")), MCP_PROTOCOL_VERSIONS[0]));
+    CHECK(!strcmp(json_str(&s.doc, json_get(&s.doc, json_get(&s.doc, 0, "result"), "protocolVersion")), MCP_SERVER_VERSIONS[1]));     // newest legacy version
     CHECK(!strcmp(json_str(&s.doc, json_get(&s.doc, 0, "id")), "x"));
-    CHECK(mcp_send(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == JSON_NONE && s.server.ready);
+    CHECK(mcp_send(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == JSON_NONE && s.server.session.ready);
 
     // tools/list: one tool per listed row, each with an object inputSchema.
     CHECK(mcp_send(&s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}") == 0);

@@ -93,7 +93,7 @@ TEST(test_apihash_vectors, "apihash: catalog test vectors") {
     CHECK(row_hash("inline_syscall", "ZwAllocateVirtualMemory") == 0x7EA69E72u);
     CHECK(row_hash("fnv1a", "fx_exported_mul") != seeded("fnv1a", "fx_exported_mul", 0x2F6B19C7));
     CHECK(seeded("fnv1a", "fx_exported_mul", 0x2F6B19C7) == 0x3D76EBFCu);                  // lazy_importer, dynimp.c
-    CHECK(dyn_fnv1a("FooBar", FNV1A_BASIS, true) == seeded("fnv1a", "FooBar", FNV1A_BASIS, AHN_LOWER));
+    CHECK(fnv1a32_str("FooBar", FNV1A32_BASIS, true) == seeded("fnv1a", "FooBar", FNV1A32_BASIS, AHN_LOWER));
 
     // Forms, text, rows by features.
     u8 b[32];
@@ -123,7 +123,7 @@ TEST(test_apihash_vectors, "apihash: catalog test vectors") {
 // Cracking alone: a seed / key only counts for its group, one strong crack is believed, a single weak one isn't.
 TEST(test_apihash_crack, "apihash: crack candidates") {
     ApiHashFeatures f = {};
-    apihash_features_add_imm(&f, FNV1A_PRIME);
+    apihash_features_add_imm(&f, FNV1A32_PRIME);
     const u64 h1 = seeded("fnv1a", "GetTickCount64", 0x5D21E0A3), h2 = seeded("fnv1a", "CloseHandle", 0x11111111);
     u64 rows[2];
     apihash_row_mask(&f, rows);

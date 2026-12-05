@@ -4,7 +4,7 @@
 #include "fmt/elf.h"
 #include "fmt/ct.h"
 #include "dbg/dwarf/elf_sections.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <string.h>
 

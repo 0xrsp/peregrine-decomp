@@ -2,7 +2,7 @@
 // annotations from another file's database, the similarity corpus, and op-log export / import / merge.
 // The other program is opened (with its .pgdb) into a cached context that is reused while its files are unchanged.
 #include "api/api.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "db/store.h"
 #include "diff/corpus.h"
 #include "diff/oplog.h"

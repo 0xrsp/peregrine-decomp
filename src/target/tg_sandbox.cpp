@@ -3,8 +3,8 @@
 // (WinThread.ctx: the scheduler loads the running thread's registers from there and saves them back at every stop).
 #include "target/tg_sandbox.h"
 #include "arch/x86.h"
-#include "core/file.h"
-#include "core/hashmap.h"
+#include "zc/file.h"
+#include "zc/hashmap.h"
 #include "target/tg_emu.h"
 #include "emu/win/boot.h"
 #include "emu/win/console.h"

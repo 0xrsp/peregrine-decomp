@@ -2,7 +2,7 @@
 // signature PKCS#7 blocks, X.509 certificates (RFC 5280) through a bounded DER walker. Listing only, no verification.
 #include "fmt/android/apk_sign.h"
 #include "fmt/container.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include <stdio.h>
 #include <string.h>
 

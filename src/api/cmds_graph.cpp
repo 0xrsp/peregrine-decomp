@@ -2,7 +2,7 @@
 // callee trees. Output as text, JSON (--json or --format json) or Graphviz DOT (--format dot), so agents can read
 // the structure and tools can draw it; `cfg --layout` adds the coordinates of the GUI's layered layout.
 #include "api/api.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "graph/callgraph.h"
 #include "graph/proximity.h"
 #include <stdio.h>

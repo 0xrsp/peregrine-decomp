@@ -4,8 +4,8 @@
 #include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include "fmt/mf.h"
 #include "imgui.h"
 #include <stdarg.h>

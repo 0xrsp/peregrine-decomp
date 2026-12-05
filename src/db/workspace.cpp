@@ -3,8 +3,8 @@
 #include "db/an_cache.h"
 #include "analysis/apihash.h"
 #include "analysis/dynimport.h"
-#include "core/file.h"
-#include "core/sort.h"
+#include "zc/file.h"
+#include "zc/sort.h"
 #include "fmt/elf.h"
 #include "fmt/macho.h"
 #include <windows.h>
@@ -431,7 +431,7 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
     // basis differs per call site, so the scheme's own seed may belong to another site.
     ApiHashScheme base;
     dynimport_scheme(d, &base);
-    if (!base.algo) base = ApiHashScheme{ apihash_algo_find("fnv1a"), 0, FNV1A_BASIS, 0 };
+    if (!base.algo) base = ApiHashScheme{ apihash_algo_find("fnv1a"), 0, FNV1A32_BASIS, 0 };
     u64 seeds[33];
     u32 ns = 0;
     seeds[ns++] = base.seed;
@@ -451,7 +451,7 @@ static bool resolve_dynamic(Workspace* ws, u32 id, const Analysis* a, u32 di, Pr
                 for (u8 f : forms) {
                     const ApiHashScheme sc = { base.algo, f, seeds[s], s ? 0u : base.key };
                     if (apihash_match(&sc, d.hash, wide, n, mod)) return finish(p, e);
-                    if (fnv && apihash_match(&sc, (u32)d.hash * FNV1A_PRIME, false, n, mod)) return finish(p, e);
+                    if (fnv && apihash_match(&sc, (u32)d.hash * FNV1A32_PRIME, false, n, mod)) return finish(p, e);
                 }
         }
     }

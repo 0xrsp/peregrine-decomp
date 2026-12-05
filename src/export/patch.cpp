@@ -1,6 +1,8 @@
 // Patch model, quick patches and patched-file export.
 #include "export/patch.h"
 #include "arch/zyd.h"
+#include "zc/fileio.h"
+#include "zc/str.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -363,19 +365,12 @@ bool patch_write_file(const PatchSet* ps, const Image* img, const u8* file, u64 
     if (!out) { snprintf(err, err_cap, "out of memory"); return false; }
     bool ok = patch_apply(ps, img, file, size, out, err, err_cap, warn, warn_cap);
     if (ok) {
-        wchar_t tmp[1100];
-        if (wcslen(path) > 1024) { snprintf(err, err_cap, "path too long"); ok = false; }
-        else {
-            swprintf(tmp, ARRAY_COUNT(tmp), L"%s.tmp", path);
-            HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            DWORD written = 0;
-            ok = h != INVALID_HANDLE_VALUE && WriteFile(h, out, (DWORD)size, &written, nullptr) && written == size;
-            if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-            if (ok) ok = MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
-            if (!ok) {
-                snprintf(err, err_cap, "can't write the file (error %lu)", GetLastError());
-                DeleteFileW(tmp);
-            }
+        char path8[4096];
+        if (wcslen(path) > 1024 || !utf8_from_wide(path8, sizeof(path8), path)) {
+            snprintf(err, err_cap, "path too long");
+            ok = false;
+        } else if (!(ok = file_write_atomic_ex(path8, out, size, 0, nullptr, 0))) {
+            snprintf(err, err_cap, "can't write the file (error %lu)", GetLastError());
         }
     }
     VirtualFree(out, 0, MEM_RELEASE);

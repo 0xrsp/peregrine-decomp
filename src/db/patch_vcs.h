@@ -3,7 +3,7 @@
 // made against the unmodified source binary (quick patches, assembly edits, hex edits, and C function recompiles
 // including payloads in the grown `.pgpatch` / `.pgdata` area and PE ASLR relocations). Changes can be toggled on/off, inspected as diffs,
 // re-edited, or reverted individually, and explicitly saved out to the user's chosen patched binary path.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "export/grow.h"
 #include "export/patch.h"
 

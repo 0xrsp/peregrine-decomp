@@ -1,7 +1,7 @@
 #pragma once
 // Helpers shared by the search / patch / export command files (cmds_search.cpp, cmds_patch.cpp, cmds_export.cpp).
 #include "api/api.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <string.h>
 

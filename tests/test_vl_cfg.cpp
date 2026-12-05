@@ -3,7 +3,7 @@
 // (graph/callgraph.cpp) for CIL / JVM / Dalvik / Wasm / pyc fixtures. Also the shared helpers of test_vl.h.
 #include "test_vl.h"
 #include "managed_fixtures.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "graph/callgraph.h"
 #include "api/api.h"
 #include <stdlib.h>

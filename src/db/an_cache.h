@@ -8,7 +8,7 @@
 // falls back to analysis_run. The user's `.pgdb` stays small: it only carries a stamp for its own cached tables
 // (debug-info types, an_cache_types_key).
 #include "analysis/analysis.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 // Key of the inputs (SHA-256 of the key material). Opens the signature sets the analysis would use.
 void an_cache_key(const Program* p, const AnalysisOptions* opts, u8 out[32]);

@@ -2,7 +2,7 @@
 // a standalone v3 compound file (512-byte sectors, contiguous chains, every stream in regular sectors when it is at
 // least 4096 bytes, else in the mini stream). Used to extract the transforms embedded in MSI / MSP files as .mst.
 #include "fmt/installer/cfb.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <string.h>
 
 namespace {

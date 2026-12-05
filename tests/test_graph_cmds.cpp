@@ -2,7 +2,7 @@
 // (src/graph/proximity.*) on the basic fixture.
 #include "test.h"
 #include "api/api.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "graph/proximity.h"
 #include <stdio.h>
 #include <string.h>

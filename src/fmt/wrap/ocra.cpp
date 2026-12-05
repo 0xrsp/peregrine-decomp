@@ -12,7 +12,7 @@
 // Paths use '\' (shown with '/'). The script entry, launch command, environment and gem list (specifications/*.gemspec)
 // go into the manifest. Ruby Packer (rubyc) and Tebako are detected from their memfs mount strings only.
 #include "fmt/wrap/node_wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <stdio.h>
 

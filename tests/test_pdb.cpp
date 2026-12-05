@@ -2,8 +2,8 @@
 // by RSDS (next to the image, symbol-store layout), function recall with PDB seeds, graceful behaviour without a PDB,
 // timings, and mutation fuzzing of the parser.
 #include "test.h"
-#include "core/timer.h"
-#include "core/vec.h"
+#include "zc/timer.h"
+#include "zc/vec.h"
 #include "dbg/pdb/pdb.h"
 #include "decomp/decomp.h"
 #include "api/api.h"

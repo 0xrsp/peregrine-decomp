@@ -2,7 +2,8 @@
 // Text selection with the mouse (disassembly, C listing, Decompiler panel): positions are (block, line, column); the
 // panel says which text position is under the mouse and formats its lines, this does the rest (drag, Shift+click,
 // drag scrolling, highlight, copy). Columns are bytes of the line's text, as the panels draw them.
-#include "core/vec.h"
+#include "core/types.h"
+#include "zc/vec.h"
 
 struct ImDrawList;
 

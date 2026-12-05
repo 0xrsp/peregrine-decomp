@@ -3,7 +3,8 @@
 // (archives are untrusted input); the first edit copies them (types_make_writable). Also: copying types between
 // tables and merging whole tables.
 #include "types/internal.h"
-#include "core/file.h"
+#include "zc/file.h"
+#include "zc/fileio.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,20 +89,11 @@ bool types_serialize(const TypeTable* t, Vec<u8>* out) {
 bool types_save(const TypeTable* t, const char* path, char* err, u32 err_cap) {
     Vec<u8> blob = {};
     if (!types_serialize(t, &blob)) { set_err(err, err_cap, "out of memory"); return false; }
-    wchar_t w[1024], tmp[1040];
+    wchar_t w[1024];
     if (!wide_from_utf8(w, 1024, path)) { vec_free(&blob); set_err(err, err_cap, "bad path"); return false; }
-    swprintf(tmp, 1040, L"%ls.tmp", w);
-    HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { vec_free(&blob); set_err(err, err_cap, "can't create the file"); return false; }
-    DWORD written = 0;
-    const bool ok = WriteFile(h, blob.data, blob.count, &written, nullptr) && written == blob.count;
-    CloseHandle(h);
+    const bool ok = file_write_atomic_ex(path, blob.data, blob.count, 0, nullptr, 0);
     vec_free(&blob);
-    if (!ok || !MoveFileExW(tmp, w, MOVEFILE_REPLACE_EXISTING)) {
-        DeleteFileW(tmp);
-        set_err(err, err_cap, "write failed");
-        return false;
-    }
+    if (!ok) { set_err(err, err_cap, "write failed"); return false; }
     return true;
 }
 

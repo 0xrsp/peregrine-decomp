@@ -1,26 +1,17 @@
 #include "app/theme.h"
 #include "core/embedded.h"
+#include "zc/colors.h"
+#include "zc/fonts.h"
+#include "zc/win_style.h"
 #include "imgui_internal.h"
-#include <windows.h>
 #include <math.h>
 #include <string.h>
-#include <wchar.h>
 
 ThemeFonts g_fonts;
 Palette g_pal;
 Syntax g_syn;
 
 static f32 s_scale = 1.0f;
-
-static constexpr ImVec4 rgb(u32 hex, f32 a = 1.0f) {
-    return ImVec4(((hex >> 16) & 0xFF) / 255.0f, ((hex >> 8) & 0xFF) / 255.0f, (hex & 0xFF) / 255.0f, a);
-}
-
-static ImVec4 mix(ImVec4 a, ImVec4 b, f32 t) {
-    return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t);
-}
-
-static ImVec4 alpha(ImVec4 c, f32 a) { return ImVec4(c.x, c.y, c.z, a); }
 
 // ---- theme table ---------------------------------------------------------------------------------------
 // From ez-pc-bench (sources and role mapping: its docs/notes/themes.md). One row per theme, colors as 0xRRGGBB:
@@ -81,15 +72,6 @@ static const ThemeDef THEMES[] = {
 };
 static_assert(ARRAY_COUNT(THEMES) < 255, "ThemeMode is a u8");
 
-static f32 luminance(ImVec4 c) {     // WCAG relative luminance
-    auto lin = [](f32 v) { return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); };
-    return 0.2126f * lin(c.x) + 0.7152f * lin(c.y) + 0.0722f * lin(c.z);
-}
-static f32 contrast(ImVec4 a, ImVec4 b) {
-    const f32 la = luminance(a), lb = luminance(b);
-    return la > lb ? (la + 0.05f) / (lb + 0.05f) : (lb + 0.05f) / (la + 0.05f);
-}
-
 static Palette make_palette(const ThemeDef* d) {
     Palette p;
     const f32 dk = d->dark ? 1.0f : 0.0f;
@@ -104,13 +86,12 @@ static Palette make_palette(const ThemeDef* d) {
     p.outline_variant = rgb(d->line);
     p.group_title = rgb(d->title);
     // Text on a filled accent: the card or the text color, whichever contrasts more.
-    auto on = [&](ImVec4 fill) { return contrast(p.card, fill) >= contrast(p.on_surface, fill) ? p.card : p.on_surface; };
     p.primary = rgb(d->primary);
-    p.on_primary = on(p.primary);
+    p.on_primary = contrast_pick(p.primary, p.card, p.on_surface);
     p.primary_container = mix(p.card, p.primary, 0.14f + 0.08f * dk);
     p.on_primary_container = p.on_surface;
     p.secondary = rgb(d->secondary);
-    p.on_secondary = on(p.secondary);
+    p.on_secondary = contrast_pick(p.secondary, p.card, p.on_surface);
     p.secondary_container = mix(p.card, p.secondary, 0.13f + 0.07f * dk);
     p.on_secondary_container = p.on_surface;
     p.ok = rgb(d->ok);
@@ -181,14 +162,6 @@ static ThemeMode s_mode = THEME_SYSTEM;
 static u32 s_cur = 1;                   // effective theme: row in THEMES (Dark until set)
 static bool s_changed = false;
 
-// Windows "Choose your app mode" (Settings > Personalization > Colors). Missing value = light.
-static bool system_prefers_dark() {
-    DWORD light = 1, size = sizeof(light);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                 L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size);
-    return light == 0;
-}
-
 static u32 row_of(ThemeMode t) {        // THEMES row; System resolves to Light or Dark
     if (t == THEME_SYSTEM) t = system_prefers_dark() ? THEME_DARK : THEME_LIGHT;
     return (u32)t - 1 < ARRAY_COUNT(THEMES) ? (u32)t - 1 : 0;
@@ -226,12 +199,8 @@ bool theme_take_change() {
     return c;
 }
 
-static void to_rgb(u32 hex, f32 out[3]) {
-    const ImVec4 c = rgb(hex);
-    out[0] = c.x; out[1] = c.y; out[2] = c.z;
-}
-void theme_bg_rgb(f32 out[3]) { to_rgb(THEMES[s_cur].page, out); }
-void theme_text_rgb(f32 out[3]) { to_rgb(THEMES[s_cur].text, out); }
+void theme_bg_rgb(f32 out[3]) { rgb3(THEMES[s_cur].page, out); }
+void theme_text_rgb(f32 out[3]) { rgb3(THEMES[s_cur].text, out); }
 
 static void draw_swatch(ImDrawList* dl, ImVec2 a, ImVec2 b, const ThemeDef* d) {
     const f32 r = 2.0f * s_scale, h = b.y - a.y;
@@ -264,60 +233,33 @@ f32 theme_swatch(ImDrawList* dl, ImVec2 pos, f32 h, ThemeMode t) {
 
 // ---- fonts -----------------------------------------------------------------------------
 
-// Sharp text: rasterize at the exact pixel size, no horizontal oversampling, glyphs snapped to pixels.
-static ImFontConfig sharp_config() {
-    ImFontConfig cfg;
-    cfg.FontDataOwnedByAtlas = false;   // caller-owned font buffer, not ImGui's to free
-    cfg.OversampleH = 1;
-    cfg.OversampleV = 1;
-    cfg.PixelSnapH = true;
-    return cfg;
-}
-
+// Inter is zstd-compressed in the exe's resources: decompressed into a buffer that lives as long as the atlas.
 static DecBuf s_font_regular = {};
 static DecBuf s_font_medium = {};
 
 static ImFont* load_embedded_font(const char* res_name, DecBuf* buf) {
     dec_free(buf);
-    if (!embedded_data_load(res_name, buf) || !buf->data || !buf->size) {
+    if (!embedded_data_load(res_name, buf) || !buf->data || !buf->size || buf->size > 0x7FFFFFFF) {
         dec_free(buf);
         return nullptr;
     }
-    ImFontConfig cfg = sharp_config();
-    ImFont* font = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(buf->data, (int)buf->size, 0.0f, &cfg);
+    ImFont* font = add_memory_font(buf->data, (u32)buf->size, false);
     if (!font) dec_free(buf);
     return font;
-}
-
-static ImFont* load_system_font(const wchar_t* file) {
-    wchar_t path[MAX_PATH];
-    GetWindowsDirectoryW(path, MAX_PATH);
-    wcscat_s(path, L"\\Fonts\\");
-    wcscat_s(path, file);
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return nullptr;
-    char path8[MAX_PATH * 3];
-    WideCharToMultiByte(CP_UTF8, 0, path, -1, path8, sizeof(path8), nullptr, nullptr);
-    ImFontConfig cfg = sharp_config();
-    cfg.FontDataOwnedByAtlas = true;
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path8, 0.0f, &cfg);
 }
 
 void theme_load_fonts() {
     g_fonts.regular = load_embedded_font("PGDATA_FONT_INTER_REGULAR", &s_font_regular);
     g_fonts.medium = load_embedded_font("PGDATA_FONT_INTER_MEDIUM", &s_font_medium);
-    if (!g_fonts.regular) g_fonts.regular = load_system_font(L"segoeui.ttf");
-    if (!g_fonts.medium) g_fonts.medium = load_system_font(L"seguisb.ttf");
+    if (!g_fonts.regular) g_fonts.regular = add_file_font(L"segoeui.ttf", false);
+    if (!g_fonts.medium) g_fonts.medium = add_file_font(L"seguisb.ttf", false);
     if (!g_fonts.medium) g_fonts.medium = g_fonts.regular;
-    g_fonts.mono = load_system_font(L"CascadiaMono.ttf");
-    if (!g_fonts.mono) g_fonts.mono = load_system_font(L"consola.ttf");
+    g_fonts.mono = add_mono_font();     // Cascadia Mono, else Consolas
     if (!g_fonts.mono) g_fonts.mono = g_fonts.regular;
 }
 
-f32 theme_font_size(f32 mult) {
-    // FontSizeBase is pre-DPI; the rendered size is base * FontScaleDpi. Snap that product to whole pixels.
-    const f32 px = roundf(ImGui::GetStyle().FontSizeBase * mult * s_scale);
-    return px / s_scale;
-}
+// FontSizeBase is pre-DPI; the rendered size is base * FontScaleDpi. Snap that product to whole pixels.
+f32 theme_font_size(f32 mult) { return snap_font_size(ImGui::GetStyle().FontSizeBase * mult, s_scale); }
 
 f32 theme_scale() { return s_scale; }
 
@@ -373,7 +315,7 @@ void theme_apply_style(f32 scale) {
     s.ScaleAllSizes(scale);
     s.FontScaleDpi = scale;
     s.FontScaleMain = font_scale_main;
-    s.FontSizeBase = roundf(15.0f * scale) / scale;    // whole-pixel body text (15 px at 100 %)
+    s.FontSizeBase = snap_font_size(15.0f, scale);      // whole-pixel body text (15 px at 100 %)
 
     ImVec4* c = s.Colors;
     const ImVec4 none = { 0, 0, 0, 0 };

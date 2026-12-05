@@ -326,7 +326,7 @@ comments never rewrite it; it is about 6 × the image size (ntdll: 14 MB, shell3
 - **Analysis worker.** Auto-analysis runs on a worker thread with a small job system (Win32 threads,
   ez-pc-bench `threads.cpp` style) for the parallel parts: decoding candidate regions, per-function passes
   (frames, switch recovery, decompilation), radix sorts. Data-parallel loops use `job_for(n, block, cap, fn)`
-  (core/jobs.h): blocks handed out in order through one counter, the caller's thread one of the workers; results
+  (`zc/jobs.h`, libzcomms): blocks handed out in order through one counter, the caller's thread one of the workers; results
   that must keep a serial order go into per-block buffers merged in block order. Progress is published through
   atomics (like ez-pc-bench's `BenchLive`): phase id, done / total, function count.
 - **Generations, not locks.** Analysis builds a complete new set of auto tables in its own arena and
@@ -1360,7 +1360,7 @@ dependency (Icicle): discuss then.
   hash for every non-inline `Analysis` table (timings omitted, padding zeroed), for identical-output checks via
   `bench <files> --ops analysis-digest`.
 
-### 6.21 Debug crash reports (core/crash.*)
+### 6.21 Debug crash reports (`zc/crash.h`, libzcomms; settings in `core/pg_runtime.*`)
 
 - **Automatic in Debug builds** (`PG_CRASH_REPORT=1` via CMake `$<CONFIG:Debug>`, also opt-in via `-DPG_CRASH_REPORT=ON`;
   Release builds compile `crash_breadcrumb` / `crash_context_set` to no-ops and do not install handlers).
@@ -1415,7 +1415,7 @@ Parity scope per area: §1.1. Numbers for every milestone: §14. Open items per 
 - **M1 — Analysis core** — *done*. Full PE loader (relocs, `.pdata` + chained unwind, TLS, load config, RSDS,
   delay imports), byte map, recursive descent in rounds until the noreturn set is stable, functions / blocks /
   edges, thunks, xrefs, strings; `peregrine-tests` with PDB-based accuracy and mutation fuzzing. Fork / join jobs for
-  independent passes (`core/jobs.*`).
+  independent passes (now `zc/jobs.h` in libzcomms).
 - **M2 — GUI core** — *done*. Theme (`app/theme.*`), line-index listing (`app/listing.*`), highlight of all uses,
   hover previews, hex view, overview bar + entropy, Summary (triage, PE extras), several files (one `Session` per
   tab), up to 4 listings, docking layout + ini, recent files, drag & drop, status bar. Later waves: Search panel,
@@ -3051,7 +3051,8 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   - `core/ram_budget.*` adds a global integer GiB budget (`1..64 GiB`, GUI default half of installed RAM clamped to
     `[2, 32]`; `0`/unconstrained in CLI and tests) backed by throttled `K32GetProcessMemoryInfo` (`PROCESS_MEMORY_COUNTERS_EX`,
     tracking `max(WorkingSetSize, PrivateUsage)`) and `GlobalMemoryStatusEx`.
-  - Concurrency scales from the RAM limit and throttles dynamically under memory pressure: `core/jobs.cpp` caps
+  - Concurrency scales from the RAM limit and throttles dynamically under memory pressure: the job pool (`zc/jobs.h`, limit hook
+    `ram_budget_analysis_threads` set in `core/pg_runtime.cpp`) caps
     `job_threads()` and active `job_start()` workers (falling back to inline execution at cap), `decomp_pool.cpp`
     dynamically scales up to 16 workers (releasing idle/excess workers' `Decompiler`, `DecompTypeCache`, and `t_names`
     scratch immediately), and `find.cpp` (disassembly and C Ctrl+F scans, with `thread_local` caches in `listing.cpp`
@@ -3276,6 +3277,18 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   no longer forces growth: code that fits stays in place with only its data in `.pgdata`. `.pgdb` records keep their
   size (`PatchChange.flags` / `rw_off` in former padding, `grow_align` in the meta reserve); older records have no
   writable part and load as all R-X.
+- 2026-12-04 — **libzcomms**: the code peregrine shared with our other Win32 / ImGui apps (core containers, JSON,
+  mmap, UTF-8 / 16, crash reporter, jobs, BCrypt, base64 / FNV, app folders, atomic file writes, compiler process
+  runner, MCP pipe server / bridge / JSON-RPC, the GUI shell pieces) now comes from the `third_party/libzcomms`
+  submodule (https://github.com/0xrsp/libzcomms) instead of per-app copies; include `zc/<name>.h`. Peregrine keeps
+  `Rva` (`core/types.h` wraps `zc/types.h`) and its own settings: `core/pg_runtime.*` configures jobs (RAM budget,
+  `PG_NO_JOBS`) before `main` and the crash report format (Zydis at RIP, RAM line, `PEREGRINE_*` variables). Built
+  without `/guard:cf` (`ZCOMMS_CFG=OFF`: no CFG at link, sort / hash callbacks are hot). Behaviour changes, all on
+  failure / hostile paths (libzcomms `docs/migration/*.md`): atomic writes use a random `<path>.<16 hex>.tmp` created
+  with `CREATE_NEW` and no reparse-point following (was a fixed `<path>.tmp`); stricter JSON-RPC id / arguments
+  validation; `mcp --attach` only accepts `\\.\pipe\` names and relays bytes exactly; the GUI's MCP pipe carries
+  an integrity label at the GUI's own level, so an elevated GUI no longer takes requests from non-elevated
+  processes (`PIPE_SERVER_NO_INTEGRITY_LABEL` would restore that; kept off on purpose).
 
 ## 13. Open questions
 

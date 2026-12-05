@@ -19,7 +19,7 @@
 //
 // Every value reaching the guest is deterministic: nothing comes from the host clock, host randomness or host
 // machine facts (the DLL folder's version resource decides the OS version fields).
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/win/win.h"
 
 // ---- guest layouts (x64, Windows 10 / 11; tests compare them with the host's own structures) ----

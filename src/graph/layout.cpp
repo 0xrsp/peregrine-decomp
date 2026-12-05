@@ -9,8 +9,8 @@
 //   6. y + routing: ports spread over node bottoms / tops, every horizontal run gets a track in the channel
 //      between two layers (interval packing), channel heights follow their track counts
 #include "graph/layout.h"
-#include "core/arena.h"
-#include "core/sort.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
 #include <string.h>
 
 static constexpr u32 NIL = 0xFFFFFFFFu;

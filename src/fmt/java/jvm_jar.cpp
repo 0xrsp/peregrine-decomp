@@ -1,7 +1,7 @@
 // Jar helpers (jvm_jar.h): MANIFEST.MF parsing and member lookup.
 #include "fmt/java/jvm_jar.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <string.h>
 
 bool jvm_manifest_parse(const u8* d, u64 n, Arena* arena, JvmManifest* out) {

@@ -2,7 +2,7 @@
 // the file (headers) or the laid-out image (directories). Malformed fields add a warning instead of failing.
 #include "fmt/image.h"
 #include "fmt/ldutil.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stddef.h>

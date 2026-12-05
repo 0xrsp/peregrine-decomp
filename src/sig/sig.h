@@ -9,7 +9,7 @@
 // .pgsig layout (little-endian POD, every offset / count validated on open, so a damaged file is refused rather
 // than trusted): SigHeader, then SigFunc[] sorted by (key, length descending) with wildcard-headed functions last,
 // u32 fixups (offset << 5 | pcrel << 4 | width), SigRef[], and a NUL-terminated string pool.
-#include "core/file.h"
+#include "zc/file.h"
 #include "fmt/image.h"
 
 constexpr u32 SIG_PATTERN = 32;                 // bytes in the masked prefix pattern

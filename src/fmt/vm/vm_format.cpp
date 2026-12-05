@@ -2,7 +2,7 @@
 #include "fmt/vm/vm_format.h"
 #include "fmt/container.h"
 #include "fmt/raw.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <windows.h>
 #include <stdarg.h>

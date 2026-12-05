@@ -6,7 +6,7 @@
 // "??_R3", base class arrays "??_R2"; labels and `display` fields hold the demangled form ("Name::`vftable'").
 #include "analysis/internal.h"
 #include "arch/x86.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "demangle/demangle.h"
 #include <stdio.h>
 

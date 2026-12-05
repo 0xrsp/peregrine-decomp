@@ -1,8 +1,8 @@
 // Memory map editing (fmt/memmap.h). Segments are kept sorted by rva; the image memory is reallocated when a block
 // extends the mapped span, and all Rva tables move when the base moves down.
 #include "fmt/memmap.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>

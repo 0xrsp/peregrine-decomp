@@ -7,7 +7,7 @@
 // Structured control flow: branch targets and nesting depth come from the per-function block table built at load
 // (wasm_scan_blocks, WasmBlk): `br N` jumps to the `end` of the Nth enclosing block, or to the `loop` instruction.
 #include "fmt/vm/wasm.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/reader.h"
 #include <math.h>

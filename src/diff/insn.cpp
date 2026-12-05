@@ -23,17 +23,17 @@ static const Decoders& decoders() {
 
 u64 hash_bytes(const void* data, u64 n, u64 seed) {
     const u8* p = (const u8*)data;
-    u64 h = mix64(seed ^ (n * 0x9E3779B97F4A7C15ull));
+    u64 h = hash_mix64(seed ^ (n * 0x9E3779B97F4A7C15ull));
     while (n >= 8) {
         u64 v;
         memcpy(&v, p, 8);
-        h = mix64(h ^ v) + 0x632BE59BD9B4E019ull;
+        h = hash_mix64(h ^ v) + 0x632BE59BD9B4E019ull;
         p += 8;
         n -= 8;
     }
     u64 v = 0;
     memcpy(&v, p, n);
-    return mix64(h ^ v ^ (n << 56));
+    return hash_mix64(h ^ v ^ (n << 56));
 }
 
 static u8 classify(const ZydisDecodedInstruction& in) {
@@ -174,16 +174,16 @@ static bool insn_info_arm64(const Image* img, Rva rva, InsnInfo* out) {
 
     const bool sp_adjust = (ai.op == A64_ADD || ai.op == A64_SUB) && ai.nops >= 3 &&
                            ai.ops[0].kind == A64O_REG && (ai.ops[0].reg_class == A64R_SP || ai.ops[0].reg_class == A64R_WSP);
-    u64 struct_h = mix64((u64)ai.op | ((u64)ai.cond << 16) | ((u64)ai.nops << 24) | ((u64)ai.size << 32));
+    u64 struct_h = hash_mix64((u64)ai.op | ((u64)ai.cond << 16) | ((u64)ai.nops << 24) | ((u64)ai.size << 32));
     for (u32 k = 0; k < ai.nops; ++k) {
         const Arm64Operand& o = ai.ops[k];
-        struct_h = hash_combine(struct_h, (u64)o.kind | ((u64)o.reg_class << 8) | ((u64)o.addr_mode << 16));
+        struct_h = hash_combine64(struct_h, (u64)o.kind | ((u64)o.reg_class << 8) | ((u64)o.addr_mode << 16));
         if (o.kind == A64O_IMM && !sp_adjust) {
             const u64 mag = o.imm < 0 ? (u64)(-o.imm) : (u64)o.imm;
             if (mag >= 0x100 && out->const_count < 2) out->consts[out->const_count++] = (u64)o.imm;
         }
     }
-    out->h_masked = hash_combine(hash_bytes(&mw, 4, 0x5EED6400ull + ai.op), struct_h);
+    out->h_masked = hash_combine64(hash_bytes(&mw, 4, 0x5EED6400ull + ai.op), struct_h);
 
     // Fuzzy hash: also mask stack-frame size adjustments and SP/FP slot offsets.
     u32 fw = mw;
@@ -202,7 +202,7 @@ static bool insn_info_arm64(const Image* img, Rva rva, InsnInfo* out) {
             }
         }
     }
-    out->h_fuzzy = fw == mw ? out->h_masked : hash_combine(hash_bytes(&fw, 4, 0x5EED6400ull + ai.op), struct_h);
+    out->h_fuzzy = fw == mw ? out->h_masked : hash_combine64(hash_bytes(&fw, 4, 0x5EED6400ull + ai.op), struct_h);
     return true;
 }
 
@@ -235,34 +235,34 @@ static bool insn_info_arm32(const Image* img, Rva rva, InsnInfo* out) {
                            ai.ops[0].kind == A32O_REG && ai.ops[0].reg_class == A32R_GPR && ai.ops[0].reg == 13;
 
     // Build structural hash over opcode, condition, operand kinds/reg classes, and non-PC-rel immediates.
-    u64 sh = mix64((u64)ai.op | ((u64)ai.cond << 16) | ((u64)ai.nops << 24) | ((u64)ai.thumb << 32));
+    u64 sh = hash_mix64((u64)ai.op | ((u64)ai.cond << 16) | ((u64)ai.nops << 24) | ((u64)ai.thumb << 32));
     u64 fh = sh;
     for (u32 k = 0; k < ai.nops; ++k) {
         const Arm32Operand& o = ai.ops[k];
         const u64 op_tag = (u64)o.kind | ((u64)o.reg_class << 8) | ((u64)o.addr_mode << 16) | ((u64)o.shift << 24);
-        sh = hash_combine(sh, op_tag);
-        fh = hash_combine(fh, op_tag);
+        sh = hash_combine64(sh, op_tag);
+        fh = hash_combine64(fh, op_tag);
         if (o.kind == A32O_REG) {
-            sh = hash_combine(sh, o.reg);
-            fh = hash_combine(fh, o.reg);
+            sh = hash_combine64(sh, o.reg);
+            fh = hash_combine64(fh, o.reg);
         } else if (o.kind == A32O_IMM) {
-            if (!is_pcrel) sh = hash_combine(sh, (u64)o.imm);
+            if (!is_pcrel) sh = hash_combine64(sh, (u64)o.imm);
             if (!is_pcrel && !sp_adjust) {
-                fh = hash_combine(fh, (u64)o.imm);
+                fh = hash_combine64(fh, (u64)o.imm);
                 const u64 mag = o.imm < 0 ? (u64)(-o.imm) : (u64)o.imm;
                 if (mag >= 0x100 && out->const_count < 2) out->consts[out->const_count++] = (u64)o.imm;
             }
         } else if (o.kind == A32O_MEM) {
-            sh = hash_combine(sh, o.reg);
-            fh = hash_combine(fh, o.reg);
+            sh = hash_combine64(sh, o.reg);
+            fh = hash_combine64(fh, o.reg);
             const bool stack_mem = o.reg_class == A32R_GPR && (o.reg == 13 || o.reg == 11 || o.reg == 7);
             if (o.addr_mode != A32M_LITERAL && !is_pcrel) {
-                sh = hash_combine(sh, (u64)o.imm);
-                if (!stack_mem) fh = hash_combine(fh, (u64)o.imm);
+                sh = hash_combine64(sh, (u64)o.imm);
+                if (!stack_mem) fh = hash_combine64(fh, (u64)o.imm);
             }
         } else if (o.kind == A32O_REGLIST) {
-            sh = hash_combine(sh, (u64)ai.reglist);
-            fh = hash_combine(fh, (u64)ai.reglist);
+            sh = hash_combine64(sh, (u64)ai.reglist);
+            fh = hash_combine64(fh, (u64)ai.reglist);
         }
     }
     out->h_masked = sh;
@@ -350,7 +350,7 @@ void minhash_build(const u64* shingles, u32 n, u32* out) {
     if (!n) return;
     bool filled[DIFF_MINHASH] = {};
     for (u32 i = 0; i < n; ++i) {
-        const u64 h = mix64(shingles[i] ^ 0xA0761D6478BD642Full);
+        const u64 h = hash_mix64(shingles[i] ^ 0xA0761D6478BD642Full);
         const u32 slot = (u32)(h >> 58);                // 64 slots
         const u32 v = (u32)h;
         if (!filled[slot] || v < out[slot]) { out[slot] = v; filled[slot] = true; }
@@ -360,7 +360,7 @@ void minhash_build(const u64* shingles, u32 n, u32* out) {
         if (filled[i]) continue;
         for (u32 k = 1; k < DIFF_MINHASH; ++k) {
             const u32 j = (i + k) % DIFF_MINHASH;
-            if (filled[j]) { out[i] = (u32)mix64((u64)out[j] + k * 0x9E3779B97F4A7C15ull); break; }
+            if (filled[j]) { out[i] = (u32)hash_mix64((u64)out[j] + k * 0x9E3779B97F4A7C15ull); break; }
         }
     }
 }

@@ -3,8 +3,8 @@
 // chained fixups, indirect symbols, object relocations, macho_objc.cpp: ObjC metadata). Only fmt/macho*.cpp
 // include this.
 #include "fmt/macho.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <string.h>
 
 // Load commands / constants used across the files.

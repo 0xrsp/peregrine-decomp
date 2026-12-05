@@ -12,7 +12,7 @@
 //     ((kind << 29) | (index << 1) | 1) that the runtime replaces on first use, so the data segments are scanned.
 #include "fmt/il2cpp/il2.h"
 #include "arch/zyd.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "fmt/elf.h"
 #include "fmt/image.h"
 #include <stdio.h>

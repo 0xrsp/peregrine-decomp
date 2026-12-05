@@ -96,11 +96,11 @@ Rva put_wide(u8* buf, u32* off, const char* s) {
 }  // namespace
 
 TEST(test_dynimport_fnv, "dynimports: fnv-1a") {
-    CHECK(dyn_fnv1a("", FNV1A_BASIS, false) == 0x811C9DC5u);
-    CHECK(dyn_fnv1a("a", FNV1A_BASIS, false) == 0xE40C292Cu);
-    CHECK(dyn_fnv1a("foobar", FNV1A_BASIS, false) == 0xBF9CF968u);
-    CHECK(dyn_fnv1a("FooBar", FNV1A_BASIS, true) == dyn_fnv1a("foobar", FNV1A_BASIS, false));
-    CHECK(dyn_fnv1a("fx_exported_mul", 0x2F6B19C7u, false) == 0x3D76EBFCu);      // the fixture's constant
+    CHECK(fnv1a32_str("", FNV1A32_BASIS, false) == 0x811C9DC5u);
+    CHECK(fnv1a32_str("a", FNV1A32_BASIS, false) == 0xE40C292Cu);
+    CHECK(fnv1a32_str("foobar", FNV1A32_BASIS, false) == 0xBF9CF968u);
+    CHECK(fnv1a32_str("FooBar", FNV1A32_BASIS, true) == fnv1a32_str("foobar", FNV1A32_BASIS, false));
+    CHECK(fnv1a32_str("fx_exported_mul", 0x2F6B19C7u, false) == 0x3D76EBFCu);      // the fixture's constant
 }
 
 // The lookups of dynimp.c, x64 and x86: what each site resolves, where the pointer goes, and the names / comments /

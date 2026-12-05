@@ -1,7 +1,7 @@
 // Shared by the PDB and DWARF converters: records defined by the ABI rules and checked against the recorded layout.
 #include "types/convert.h"
 #include "types/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdlib.h>
 #include <string.h>
 

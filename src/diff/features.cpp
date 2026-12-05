@@ -1,8 +1,8 @@
 // Per-function features for matching and the similarity corpus: hashes (exact, masked, mnemonics, CFG shape),
 // instruction-class histogram, referenced strings / imports / constants, call graph, MinHash over masked n-grams.
 #include "diff/internal.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -106,7 +106,7 @@ static void cfg_features(const Analysis* a, const Func& f, FuncFeat* ff, FeatScr
     const u16 end_flags = BLK_RET | BLK_TAILCALL | BLK_NORETURN_CALL | BLK_SWITCH | BLK_TRAP | BLK_INDIRECT;
     for (u32 i = 0; i < nb; ++i) {
         const Block& b = a->blocks[f.first_block + i];
-        s->wl.data[i] = mix64(((u64)b.edge_count << 32) | ((u64)(s->indeg.data[i] < 15 ? s->indeg.data[i] : 15) << 16) |
+        s->wl.data[i] = hash_mix64(((u64)b.edge_count << 32) | ((u64)(s->indeg.data[i] < 15 ? s->indeg.data[i] : 15) << 16) |
                               (b.flags & end_flags) | (i == entry ? 0x8000u : 0));
     }
     for (u32 round = 0; round < 3; ++round) {
@@ -116,15 +116,15 @@ static void cfg_features(const Analysis* a, const Func& f, FuncFeat* ff, FeatScr
             for (u32 e = 0; e < b.edge_count; ++e) {
                 const u32 to = a->edges[b.first_edge + e].to - f.first_block;
                 if (to >= nb) continue;
-                s->wl_next.data[i] += mix64(s->wl.data[to] ^ 0x51);
-                s->wl_next.data[to] += mix64(s->wl.data[i] ^ 0x9D);
+                s->wl_next.data[i] += hash_mix64(s->wl.data[to] ^ 0x51);
+                s->wl_next.data[to] += hash_mix64(s->wl.data[i] ^ 0x9D);
             }
         }
-        for (u32 i = 0; i < nb; ++i) s->wl.data[i] = mix64(s->wl_next.data[i]);
+        for (u32 i = 0; i < nb; ++i) s->wl.data[i] = hash_mix64(s->wl_next.data[i]);
     }
     u64 sum = 0;
-    for (u32 i = 0; i < nb; ++i) sum += mix64(s->wl.data[i]);
-    ff->h_cfg = hash_combine(hash_combine(sum, nb), edges);
+    for (u32 i = 0; i < nb; ++i) sum += hash_mix64(s->wl.data[i]);
+    ff->h_cfg = hash_combine64(hash_combine64(sum, nb), edges);
 }
 
 static void free_scratch(FeatScratch* s) {
@@ -175,15 +175,15 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
                 const Insn& in = a->insns[b.first_insn + ii];
                 InsnInfo info;
                 insn_info(img, in.rva, &info);
-                h_exact = hash_combine(h_exact, info.h_exact);
-                h_masked = hash_combine(h_masked, info.h_masked);
-                h_mnem = hash_combine(h_mnem, info.mnemonic);
+                h_exact = hash_combine64(h_exact, info.h_exact);
+                h_masked = hash_combine64(h_masked, info.h_masked);
+                h_mnem = hash_combine64(h_mnem, info.mnemonic);
                 if (ff->cls[info.cls] < 0xFFFF) ++ff->cls[info.cls];
                 ++ff->insn_count;
                 for (u32 k = 0; k < info.addr_count; ++k) ff->ext_addr |= info.addrs[k] < f.start || info.addrs[k] >= f.end;
                 vec_push(&s.masked, info.h_fuzzy);
                 vec_push(&s.mnem, info.mnemonic);
-                for (u32 c = 0; c < info.const_count; ++c) vec_push(&s.refs, tag_ref(REF_CONST, mix64(info.consts[c] ^ 0xC0)));
+                for (u32 c = 0; c < info.const_count; ++c) vec_push(&s.refs, tag_ref(REF_CONST, hash_mix64(info.consts[c] ^ 0xC0)));
 
                 if (in.target == RVA_NONE) continue;
                 const u32 str = an_string_at(a, in.target);
@@ -192,9 +192,9 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
                     vec_push(&s.refs, tag_ref(REF_STRING, string_hash(a, str)));
                 } else if (imp != NONE) {
                     const Import& im = img->imports[imp];
-                    const u64 ref = tag_ref(REF_IMPORT, im.name ? name_hash(im.name) : mix64(0x0D00u + im.ordinal));
+                    const u64 ref = tag_ref(REF_IMPORT, im.name ? name_hash(im.name) : hash_mix64(0x0D00u + im.ordinal));
                     vec_push(&s.refs, ref);
-                    if (f.flags & FN_THUNK) ff->h_thunk = hash_combine(ref, im.dll ? name_hash(im.dll) : 0) | 1;
+                    if (f.flags & FN_THUNK) ff->h_thunk = hash_combine64(ref, im.dll ? name_hash(im.dll) : 0) | 1;
                 } else {
                     const u32 callee = an_func_at(a, in.target);
                     if (callee != NONE && callee != fi) {
@@ -222,8 +222,8 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
         for (u32 i = 0; i < s.refs.count; ++i) {
             const u64 r = s.refs.data[i];
             ok &= vec_push(&refs, r);
-            if (ref_kind(r) == REF_STRING) hs = hash_combine(hs ? hs : 0x53, r);
-            else if (ref_kind(r) == REF_IMPORT) hi = hash_combine(hi ? hi : 0x49, r);
+            if (ref_kind(r) == REF_STRING) hs = hash_combine64(hs ? hs : 0x53, r);
+            else if (ref_kind(r) == REF_IMPORT) hi = hash_combine64(hi ? hi : 0x49, r);
         }
         ff->ref_count = s.refs.count;
         ff->h_strings = hs;
@@ -245,11 +245,11 @@ bool feat_build(FeatSet* fs, const Analysis* a) {
         // Shingles: masked instruction tokens + mnemonic trigrams.
         for (u32 i = 0; i < s.masked.count; ++i) vec_push(&s.shingles, s.masked.data[i] ^ 0x1111);
         for (u32 i = 0; i + 2 < s.mnem.count; ++i)
-            vec_push(&s.shingles, mix64(((u64)s.mnem.data[i] << 32) | ((u64)s.mnem.data[i + 1] << 16) | s.mnem.data[i + 2]));
+            vec_push(&s.shingles, hash_mix64(((u64)s.mnem.data[i] << 32) | ((u64)s.mnem.data[i + 1] << 16) | s.mnem.data[i + 2]));
         if (s.mnem.count < 3)
-            for (u32 i = 0; i < s.mnem.count; ++i) vec_push(&s.shingles, mix64(0x7700000000ull + s.mnem.data[i]));
+            for (u32 i = 0; i < s.mnem.count; ++i) vec_push(&s.shingles, hash_mix64(0x7700000000ull + s.mnem.data[i]));
         // Referenced strings / imports / constants survive optimization levels better than instruction sequences.
-        for (u32 i = 0; i < s.refs.count; ++i) vec_push(&s.shingles, mix64(s.refs.data[i] ^ 0x2222));
+        for (u32 i = 0; i < s.refs.count; ++i) vec_push(&s.shingles, hash_mix64(s.refs.data[i] ^ 0x2222));
         minhash_build(s.shingles.data, s.shingles.count, fs->minhash + (u64)fi * DIFF_MINHASH);
     }
     free(iat);

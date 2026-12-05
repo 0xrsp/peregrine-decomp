@@ -8,7 +8,7 @@
 // (Segment.file_off, PE headers 1:1); bytes without file backing (zero-filled tails, .bss) are an error.
 // PE files get their optional-header checksum recomputed; signatures (Authenticode, Mach-O code signature) are
 // reported as invalidated.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/image.h"
 
 struct Patch {

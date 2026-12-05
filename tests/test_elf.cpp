@@ -4,8 +4,8 @@
 #include "test.h"
 #include "fmt/archive.h"
 #include "fmt/elf.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

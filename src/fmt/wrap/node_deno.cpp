@@ -11,8 +11,8 @@
 //     listed raw ("payload found, layout unknown"), the eszip format is not decoded.
 #include "fmt/wrap/node_wrap.h"
 #include "fmt/elf.h"
-#include "core/arena.h"
-#include "core/json.h"
+#include "zc/arena.h"
+#include "zc/json.h"
 #include <stdio.h>
 
 namespace {

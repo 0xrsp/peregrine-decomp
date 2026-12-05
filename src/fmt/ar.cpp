@@ -3,8 +3,8 @@
 // headers come from an untrusted file: sizes are parsed as bounded decimal fields and checked against the file.
 #include "fmt/archive.h"
 #include "fmt/ldutil.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 

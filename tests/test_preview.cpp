@@ -5,7 +5,7 @@
 #include "analysis/analysis.h"
 #include "analysis/lowlevel.h"
 #include "app/listing.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "db/an_cache.h"
 #include "decomp/decomp.h"
 #include <stdio.h>

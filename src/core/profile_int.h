@@ -1,6 +1,6 @@
 #pragma once
 // Raw samples handed from the sampler (profile.cpp) to the report (profile_report.cpp).
-#include "core/arena.h"
+#include "zc/arena.h"
 
 constexpr u32 PROF_MAX_FRAMES = 512;
 constexpr u32 PROF_MAX_PHASES = 64;

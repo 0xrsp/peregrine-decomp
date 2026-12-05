@@ -1,7 +1,7 @@
 #include "analysis/names.h"
 #include "analysis/crypto.h"
-#include "core/jobs.h"
-#include "core/sort.h"
+#include "zc/jobs.h"
+#include "zc/sort.h"
 #include "sig/sig.h"
 #include <stdlib.h>
 #include <string.h>

@@ -4,7 +4,7 @@
 // call sites into EhFunc (kind EHK_ITANIUM) + EhCallSite + EhCatch records; catch types are typeinfo addresses
 // (import slots for types of other libraries: the type pointer is indirect through the GOT).
 #include "analysis/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "dbg/dwarf/cfi.h"
 #include "fmt/elf.h"
 #include "fmt/macho.h"

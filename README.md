@@ -48,7 +48,8 @@ Get `peregrine.exe` (GUI) and `peregrine-cli.exe` (CLI and MCP server) from
 You need [LLVM](https://github.com/llvm/llvm-project/releases) 23.1 (`clang-cl`, `lld-link`, `llvm-rc`,
 `llvm-pdbutil` on `PATH`), CMake ≥ 3.29, Ninja, Visual Studio 2026 or its Build Tools (only for the MSVC headers and
 libraries) and the Windows SDK. No developer prompt (`vcvars`) is needed. All other dependencies are vendored in
-`third_party/`.
+`third_party/`; our shared Win32 / ImGui library [libzcomms](https://github.com/0xrsp/libzcomms) is a git submodule
+(clone with `--recurse-submodules`, or run `git submodule update --init` once).
 
 ```
 cmake --preset release

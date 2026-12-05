@@ -1,7 +1,7 @@
 // Run report of emu_run (emu_report.h): what the sample did, from the sandbox's event log (sandbox.h), the VFS and
 // registry change logs, the thread table and the typed API trace.
 #include "api/emu_report.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/win/reg.h"
 #include "emu/win/sys.h"
 #include "emu/win/vfs.h"

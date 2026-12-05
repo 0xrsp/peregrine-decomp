@@ -3,7 +3,7 @@
 // for stub results.
 #include "emu/win/sandbox.h"
 #include "emu/win/process_int.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

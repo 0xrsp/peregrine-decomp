@@ -2,7 +2,7 @@
 // Single-block Zstd compression/decompression with reusable contexts (wraps vendored third_party/zstd).
 // Keeps third_party/zstd/zstd.h isolated inside peregrine_core so app/ callers never include zstd.h directly.
 #include "core/types.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct ZstdBlockC;
 struct ZstdBlockD;

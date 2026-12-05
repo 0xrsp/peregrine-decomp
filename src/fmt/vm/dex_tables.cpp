@@ -4,7 +4,7 @@
 #include "fmt/vm/dex.h"
 #include "fmt/vm/reader.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

@@ -4,7 +4,7 @@
 // passes, idioms (magic divisions in wasm), readability folds and the C emitter.
 #include "decomp/internal.h"
 #include "ir/vl.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <stdio.h>
 
 bool decomp_function_vm(Decompiler* d, u32 func, u32 flags, DecompOut* out) {

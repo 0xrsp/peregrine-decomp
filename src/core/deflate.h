@@ -2,7 +2,7 @@
 // Fast, self-contained RFC 1951 raw Deflate encoder paired with core/inflate.cpp (DESIGN.md §12).
 // Used by app/decomp_text.cpp to compress columnar pseudo-C chunks (~6x ratio on libcef.dll, zero external deps).
 #include "core/types.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct DeflateState;
 

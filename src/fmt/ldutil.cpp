@@ -1,7 +1,7 @@
 #include "fmt/ldutil.h"
-#include "core/arena.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,15 +1,12 @@
 #include "db/store.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "db/db.h"
+#include "zc/appdirs.h"
 #include <windows.h>
-#include <shlobj.h>
 #include <atomic>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
-
-#pragma comment(lib, "shell32")
-#pragma comment(lib, "ole32")       // CoTaskMemFree
 
 namespace {
 enum StoreDir { STORE_DB, STORE_CACHE };
@@ -48,12 +45,12 @@ static bool store_dir(StoreDir kind, wchar_t* out, u32 cap, wchar_t* root, u32 r
         wcscpy_s(root, root_cap, tmp);
         return _snwprintf_s(out, cap, _TRUNCATE, L"%speregrine", tmp) > 0;
     }
-    PWSTR local = nullptr;
-    const bool ok = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) &&
-                    _snwprintf_s(root, root_cap, _TRUNCATE, L"%s\\peregrine", local) > 0 &&
-                    _snwprintf_s(out, cap, _TRUNCATE, L"%s\\db", root) > 0;
-    CoTaskMemFree(local);
-    return ok;
+    char local8[PATH_CAP];
+    wchar_t local[1024];
+    return known_folder(KNOWN_LOCAL_APP_DATA, local8, sizeof(local8)) &&
+           wide_from_utf8(local, ARRAY_COUNT(local), local8) &&
+           _snwprintf_s(root, root_cap, _TRUNCATE, L"%s\\peregrine", local) > 0 &&
+           _snwprintf_s(out, cap, _TRUNCATE, L"%s\\db", root) > 0;
 }
 
 // <folder>\<file name>-<hash of the full path><ext>. The hash is part of the on-disk naming: never change it.
@@ -104,19 +101,12 @@ void store_make_dir(const wchar_t* path) {
     }
 }
 
+// <exe dir>\peregrine.ini when anything by that name is there (portable), else %APPDATA%\peregrine\peregrine.ini
+// (folder not created here); "" when %APPDATA% is unknown.
 void store_ini_path(wchar_t* out, u32 cap) {
-    wchar_t path[MAX_PATH];
-    GetModuleFileNameW(nullptr, path, MAX_PATH);
-    wchar_t* slash = wcsrchr(path, L'\\');
-    if (slash) wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"peregrine.ini");
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-        PWSTR appdata = nullptr;
-        path[0] = 0;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata)))
-            _snwprintf_s(path, MAX_PATH, _TRUNCATE, L"%s\\peregrine\\peregrine.ini", appdata);
-        CoTaskMemFree(appdata);
-    }
-    wcsncpy_s(out, cap, path, _TRUNCATE);
+    AppIni ini;
+    app_ini_path("peregrine", "peregrine.ini", APPINI_PORTABLE_ANY, nullptr, nullptr, &ini);
+    wide_from_utf8(out, cap, ini.path);
 }
 
 bool store_ini_central() {

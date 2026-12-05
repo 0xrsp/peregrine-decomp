@@ -21,7 +21,7 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
 - Light C++ only: `std::atomic`, `constexpr`, `enum class`/plain enums, default member initializers,
   occasional small templates/lambdas where they clearly simplify. Fixed-width types (`u8`..`u64`, `f32`).
 - Avoid: inheritance/virtuals, exceptions (`/EHs-c-`), RTTI, iostreams, smart pointers, STL containers in
-  analysis code, hidden allocations. Prefer arenas (`core/arena.h`), fixed arrays, `VirtualAlloc`.
+  analysis code, hidden allocations. Prefer arenas (`zc/arena.h`), fixed arrays, `VirtualAlloc`.
 - Addresses: `Rva` (`u32`, image-relative) inside tables, `u64` VA at the API boundary.
 - Entities are ids into flat tables, never pointers into other tables. Tables sorted by address use binary
   search; build them by appending and sorting once.
@@ -39,8 +39,8 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
   template code (`Vec<T>`) and corrupt memory. `tests/test_odr.cpp` checks src/, tools/ and tests/.
 - A new table or field in `Analysis` needs a row in `src/db/an_cache.cpp` (the `.pgcache` analysis cache; its
   `static_assert`s fail until it is added).
-- Use Win32 APIs directly. No dependencies beyond Zydis, Dear ImGui, Inter, the LZMA SDK decoder and the zstd
-  decoder (vendored) and the Windows SDK without discussing first.
+- Use Win32 APIs directly. No dependencies beyond libzcomms (our shared Win32 / ImGui code, a submodule), Zydis,
+  Dear ImGui, Inter, the LZMA SDK decoder and the zstd decoder (vendored) and the Windows SDK without discussing first.
 - Code should be clean and readable: short files per area, clear names, comments only where intent isn't obvious.
 
 ## Build
@@ -72,4 +72,4 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
   user has open — build/test with the other preset if the exe is locked.
 - Don't rewrite source files through PowerShell `Get-Content`/`Set-Content` (garbles UTF-8). Use the Edit tool
   or `[IO.File]::ReadAllText/WriteAllText`.
-- Vendored code in `third_party/` is never edited by hand; update procedure in `third_party/README.md`.
+- Vendored code in `third_party/` is never edited by hand (libzcomms: change it upstream, then bump the submodule); update procedure in `third_party/README.md`.

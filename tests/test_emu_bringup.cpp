@@ -6,7 +6,7 @@
 #include "test.h"
 #include "emu_diff.h"
 #include "emu_win_expect.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/win/boot.h"
 #include "emu/win/sys.h"

@@ -8,10 +8,10 @@
 #include "fmt/dotnet/cli_res.h"
 #include "fmt/dotnet/cli_sig.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
-#include "core/bcrypt_util.h"
-#include "core/file.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/crypto.h"
+#include "zc/file.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <string.h>
 

@@ -13,7 +13,7 @@
 #include "fmt/vm/java_desc.h"
 #include "fmt/vm/kotlin_meta.h"
 #include "fmt/vm/reader.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

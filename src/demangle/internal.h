@@ -1,6 +1,6 @@
 #pragma once
 // Shared pieces of the demanglers: a capped output buffer and the per-call scratch allocator.
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "demangle/demangle.h"
 
 // Output text, capped at cap - 1 characters. Overflow is sticky: printers stop once it is set.

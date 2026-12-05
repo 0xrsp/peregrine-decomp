@@ -4,7 +4,7 @@
 // trampolines. The area is emitted as alternating runs: code and read-only data in R-X `.pgpatch` sections /
 // PT_LOAD segments, writable data in RW- `.pgdata` ones (never RWX). Writable runs start and end on the area's
 // alignment (`grow_align`), so addresses handed out by `grow_place` stay valid as the area grows.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "export/patch.h"
 #include "fmt/image.h"
 

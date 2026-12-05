@@ -5,7 +5,7 @@
 // list builder, member classification, the PE runtime version lookup and the package.json manifest section they share.
 #include "fmt/ct.h"
 #include "fmt/mf.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <string.h>
 
 struct Arena;

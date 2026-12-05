@@ -1,7 +1,7 @@
 // PDB info stream (GUID, age, named streams, features), /names, DBI (modules, section contributions, section map,
 // file info, optional debug headers: section headers + OMAP), section:offset -> RVA, publics + globals.
 #include "dbg/pdb/pdb_internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdio.h>
 #include <stdlib.h>
 

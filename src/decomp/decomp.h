@@ -2,7 +2,7 @@
 // Decompiler front door (DESIGN.md §6.6): lift -> SSA -> data-flow passes -> calls -> out of SSA -> structured C (a
 // statement tree, readability passes, inlining) as a token stream, plus IL text for the three PIR levels. One
 // Decompiler per thread; it caches callee summaries and callees prepared for inlining.
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "ir/pir.h"
 
 // ---- prototypes (filled by the type system through a callback) ----

@@ -2,9 +2,9 @@
 // the main thread, each with its own root decompiler, summary table and a view of the main thread's type cache; the
 // main thread replays them in function order and is the only one that writes the shared state and the output.
 #include "decomp/trace.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include "core/profile.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "ir/x86_code.h"
 #include <windows.h>
 #include <stdlib.h>

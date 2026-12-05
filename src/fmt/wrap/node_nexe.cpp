@@ -4,8 +4,8 @@
 // concatenate the files and index them in the code as process.__nexe = {"resources": {"./path": [offset, length]}}.
 // Unrecognized resource blobs are listed raw ("payload found, layout unknown").
 #include "fmt/wrap/node_wrap.h"
-#include "core/arena.h"
-#include "core/json.h"
+#include "zc/arena.h"
+#include "zc/json.h"
 #include <stdio.h>
 
 namespace {

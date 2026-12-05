@@ -14,7 +14,7 @@
 // the tables current. Registers go through the emulator's register table (emu/cpu.h EmuRegDesc: name, offset, size,
 // kind), so views stay generic; a debugger backend maps the same descriptors onto CONTEXT.
 // Addresses are u64 target VAs; a module links to a project program (Workspace id) so static views rebase onto it.
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct EmuRegDesc;
 struct TgTarget;

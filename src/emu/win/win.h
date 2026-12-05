@@ -17,7 +17,7 @@
 //
 // Every guest pointer, length and handle is untrusted: use win_read / win_write (they fail instead of faulting) and
 // return a status; never trust a guest size for a host allocation without a cap.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "emu/emu.h"
 #include "fmt/image.h"
 

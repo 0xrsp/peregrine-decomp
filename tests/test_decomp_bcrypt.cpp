@@ -2,7 +2,7 @@
 // vectors for every mode (ECB, CBC, CFB8, CFB128, CTR), partial blocks, in-place use and the PyInstaller 4.x-5.x
 // layout (16-byte IV + AES-128-CTR, key zero-filled on the left to 16 characters).
 #include "test.h"
-#include "core/bcrypt_util.h"
+#include "zc/crypto.h"
 #include <stdlib.h>
 #include <string.h>
 

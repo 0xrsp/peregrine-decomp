@@ -4,7 +4,7 @@
 // else is the body of a "200 OK". Handles are opaque values from a small table. urlmon's URLDownloadToFile writes the
 // body into the virtual file system (logged as a file write).
 #include "emu/win/net_int.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/win/sys.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -2,8 +2,8 @@
 // An opened binary: mapped file, loaded image and the symbols the image itself provides (exports, imports,
 // entry). Immutable after program_open; analysis results live in separate generations (analysis.h).
 #include "arch/x86.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include "fmt/image.h"
 
 enum SymKind : u8 { SYM_EXPORT, SYM_IMPORT, SYM_ENTRY, SYM_FILE /* file symbol table */, SYM_PDB,

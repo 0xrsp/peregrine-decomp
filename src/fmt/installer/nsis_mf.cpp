@@ -3,7 +3,7 @@
 // command listing of the installer and of its uninstaller.
 #include "fmt/installer/nsis.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

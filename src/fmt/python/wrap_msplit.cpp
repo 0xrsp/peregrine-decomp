@@ -4,7 +4,7 @@
 // out, so it is re-serialized: objects are copied in order, flagged objects get new indices, and a reference to an
 // object outside the copied range is replaced by a copy of that object.
 #include "fmt/python/wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <string.h>
 
 namespace {

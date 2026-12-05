@@ -7,8 +7,8 @@
 // Strings (`const char*`) point into stream bytes or the arena and stay valid until pdb_close. Addresses are RVAs of
 // the image the PDB belongs to (section:offset converted through the PDB's own section headers and, for reordered
 // system binaries, the OMAP table); RVA_NONE when a record's address can't be converted.
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include "dbg/pdb/msf.h"
 #include "fmt/image.h"
 

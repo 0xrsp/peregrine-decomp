@@ -4,7 +4,7 @@
 // Every search returns a flat array of hits sorted by address (names: by rank), capped by SearchOpts.max_hits;
 // a capped search returns a cursor to continue with (paging for the CLI / MCP / GUI result tables).
 #include "analysis/names.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 enum HitKind : u8 {
     HIT_BYTES, HIT_ASCII, HIT_UTF16, HIT_REGEX, HIT_STRING, HIT_SCALAR, HIT_INSN, HIT_NAME, HIT_KIND_COUNT

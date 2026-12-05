@@ -1,8 +1,8 @@
 // PDB open / close, reader helpers and lookups. Info / DBI / publics / globals are in pdb_dbi.cpp, module symbols in
 // pdb_syms.cpp, line info in pdb_lines.cpp, types in pdb_types.cpp, the RSDS search in pdb_find.cpp.
 #include "dbg/pdb/pdb_internal.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,8 +1,8 @@
 // CFG edges of one function and the call graph (callgraph.h).
 #include "graph/callgraph.h"
-#include "core/arena.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include "fmt/vm/module.h"
 #include <stdio.h>
 #include <string.h>

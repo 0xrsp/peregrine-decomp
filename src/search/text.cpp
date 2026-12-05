@@ -1,7 +1,7 @@
 // Text search: a query becomes a masked byte pattern (ASCII letters fold through mask 0xDF), so it runs on the
 // same scanner as byte patterns. Analysis strings are searched on their decoded text.
 #include "search/internal.h"
-#include "core/jobs.h"
+#include "zc/jobs.h"
 #include <atomic>
 #include <stdio.h>
 #include <stdlib.h>

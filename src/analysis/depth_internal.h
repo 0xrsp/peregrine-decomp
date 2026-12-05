@@ -3,7 +3,7 @@
 // frames.cpp). Included by internal.h; only analysis/*.cpp see it.
 #include "analysis/depth.h"
 #include "fmt/image.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct Builder;
 

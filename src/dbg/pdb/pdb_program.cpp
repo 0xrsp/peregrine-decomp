@@ -1,7 +1,7 @@
 // Program integration: load the image's matching PDB and turn its procedures / publics / data into program symbols
 // (SYM_PDB) plus analysis seeds (procedure starts, function publics) and known never-returning procedures.
 #include "analysis/program.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "dbg/dwarf/dwarf.h"
 #include "dbg/pdb/pdb.h"
 #include <stdio.h>

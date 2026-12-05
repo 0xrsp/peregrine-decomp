@@ -4,7 +4,7 @@
 #include "test.h"
 #include "analysis/names.h"
 #include "api/api.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "demangle/demangle.h"
 #include <windows.h>
 #include <stdio.h>

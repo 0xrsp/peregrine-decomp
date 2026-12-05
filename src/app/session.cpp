@@ -1,7 +1,9 @@
 #include "app/session.h"
 #include "app/emu_ui.h"
+#include "app/settings.h"
 #include "db/an_cache.h"
 #include "db/store.h"
+#include "export/patch_history.h"
 #include "zc/crash.h"
 #include "zc/fnv.h"
 #include "zc/timer.h"
@@ -567,6 +569,11 @@ bool session_open(Session* s, const wchar_t* path, const char* db_path, const Lo
     s->ctx.reanalyze = gui_reanalyze;
     s->ctx.user = s;
     s->ctx.default_limit = 200;
+    // Live pointers into the Settings: recompile_function sees the user's compiler choice when it changes.
+    s->ctx.compiler_path = g_settings.compiler_path;
+    s->ctx.compiler_dirs = g_settings.compiler_dirs;
+    s->ctx.compiler_backend = g_settings.compiler_backend;
+    s->ctx.ui = gui_cmd_ui();       // gui_* commands and open_binary drive the tabs the user sees
     if (db_path) strncpy_s(s->ctx.db_path, db_path, _TRUNCATE);
     else store_db_path(s->prog.path, s->member, s->ctx.db_path, sizeof(s->ctx.db_path));   // members: <file>#<member>.pgdb
     if (store_file_exists(s->ctx.db_path)) {
@@ -669,37 +676,11 @@ bool session_sync_patches(Session* s) {
     return true;
 }
 
+// The GUI and the commands share these (export/patch_history.h): the image's edits don't have to be in sync with
+// the database yet (the next session_sync_image applies them).
 bool session_original_bytes(const Session* s, Rva rva, u8* out, u32 len) {
     if (!s || !s->loaded || !out) return false;
-    const Image* img = &s->prog.img;
-    if (rva > img->mem_size || len > img->mem_size - rva) return false;
-    for (u32 i = 0; i < len; ++i) {
-        const Rva cur = rva + i;
-        u8 b = img->mem[cur];
-        const u32 pi = patch_find(&s->vcs_applied, cur);
-        if (pi != 0xFFFFFFFFu) {
-            const Patch& p = s->vcs_applied.patches.data[pi];
-            b = patch_old(&s->vcs_applied, p)[cur - p.rva];
-        }
-        u8 legacy_orig = 0;
-        if (db_patch_original(&s->db, cur, &legacy_orig)) b = legacy_orig;
-        out[i] = b;
-    }
-    return true;
-}
-
-static bool append_merged_patch(PatchSet* dst, Rva rva, const u8* orig_bytes, const u8* new_bytes, u32 len) {
-    if (!len) return true;
-    Patch* p = vec_push(&dst->patches);
-    if (!p || !vec_reserve(&dst->bytes, dst->bytes.count + len * 2u)) return false;
-    p->rva = rva;
-    p->len = len;
-    p->off = dst->bytes.count;
-    memcpy(dst->bytes.data + dst->bytes.count, orig_bytes, len);
-    dst->bytes.count += len;
-    memcpy(dst->bytes.data + dst->bytes.count, new_bytes, len);
-    dst->bytes.count += len;
-    return true;
+    return patch_original_bytes(&s->db, &s->prog.img, rva, out, len);
 }
 
 bool session_export_patched_binary(const Session* s, const wchar_t* path, char* err, u32 err_cap, char* warn, u32 warn_cap) {
@@ -709,56 +690,7 @@ bool session_export_patched_binary(const Session* s, const wchar_t* path, char* 
         if (err && err_cap) snprintf(err, err_cap, "no file loaded");
         return false;
     }
-    const Vec<UserRec>& legacy = s->db.tables[UT_PATCH];
-    if (legacy.count == 0) {
-        return grow_write_file(&s->vcs_applied, &s->prog.img, s->prog.file.data, s->prog.file.size,
-                               s->vcs_grow_rva, s->vcs_grow_sec.data, s->vcs_grow_sec.count,
-                               s->vcs_grow_rw.data, s->vcs_grow_rw.count, s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
-    }
-
-    // Merge legacy UT_PATCH records with s->vcs_applied (VCS takes precedence on overlapping RVAs)
-    // without comparing against s->prog.img.mem (which already holds patched bytes).
-    PatchSet merged = {};
-    bool ok = true;
-    u32 ti = 0, vi = 0;
-    while (ok && (ti < legacy.count || vi < s->vcs_applied.patches.count)) {
-        while (ti < legacy.count && patch_find(&s->vcs_applied, legacy.data[ti].rva) != 0xFFFFFFFFu) ++ti;
-        const bool have_t = ti < legacy.count;
-        const bool have_v = vi < s->vcs_applied.patches.count;
-        if (!have_t && !have_v) break;
-        if (have_v && (!have_t || s->vcs_applied.patches.data[vi].rva < legacy.data[ti].rva)) {
-            const Patch& vp = s->vcs_applied.patches.data[vi++];
-            ok = append_merged_patch(&merged, vp.rva, patch_old(&s->vcs_applied, vp), patch_new(&s->vcs_applied, vp), vp.len);
-        } else {
-            u32 n = 1;
-            while (ti + n < legacy.count &&
-                   legacy.data[ti + n].rva == legacy.data[ti].rva + n &&
-                   patch_find(&s->vcs_applied, legacy.data[ti + n].rva) == 0xFFFFFFFFu) {
-                ++n;
-            }
-            Patch* p = vec_push(&merged.patches);
-            if (!p || !vec_reserve(&merged.bytes, merged.bytes.count + n * 2u)) {
-                ok = false;
-                break;
-            }
-            p->rva = legacy.data[ti].rva;
-            p->len = n;
-            p->off = merged.bytes.count;
-            for (u32 k = 0; k < n; ++k) merged.bytes.data[merged.bytes.count++] = (u8)legacy.data[ti + k].v1;
-            for (u32 k = 0; k < n; ++k) merged.bytes.data[merged.bytes.count++] = (u8)legacy.data[ti + k].v0;
-            ti += n;
-        }
-    }
-    if (!ok) {
-        if (err && err_cap) snprintf(err, err_cap, "out of memory");
-        patch_free(&merged);
-        return false;
-    }
-    ok = grow_write_file(&merged, &s->prog.img, s->prog.file.data, s->prog.file.size,
-                         s->vcs_grow_rva, s->vcs_grow_sec.data, s->vcs_grow_sec.count,
-                         s->vcs_grow_rw.data, s->vcs_grow_rw.count, s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
-    patch_free(&merged);
-    return ok;
+    return patch_export_binary(&s->db, &s->prog, path, nullptr, err, err_cap, warn, warn_cap);
 }
 
 bool session_save_patched_binary(Session* s, char* err, u32 err_cap, char* warn, u32 warn_cap) {

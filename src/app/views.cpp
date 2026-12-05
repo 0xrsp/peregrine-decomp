@@ -386,6 +386,8 @@ static void set_current(u32 i) {
     g_ui.select_tab = true;
 }
 
+void ui_select_tab(u32 i) { set_current(i); }
+
 // Saves a changed database next to its file (not in dev script runs, which must not leave files behind).
 static void save_doc(Doc* d, bool quiet) {
     Session* s = d->ses;
@@ -521,6 +523,21 @@ void views_open_many(const wchar_t* const* paths, u32 n) {
 }
 
 bool ui_open_as(const wchar_t* path, const LoadOptions* opts) { return open_doc(path, opts, false); }
+
+bool ui_open_quiet(const wchar_t* path, const LoadOptions* opts, char* err, u32 err_cap) {
+    char saved[sizeof(s_error)];
+    memcpy(saved, s_error, sizeof(saved));
+    const bool popup = s_error_popup;
+    s_error[0] = 0;
+    const bool ok = open_doc(path, opts, false);
+    if (!ok && err_cap) {
+        const char* why = strstr(s_error, "\n\n");      // open_error: "<path>\n\n<reason>"
+        snprintf(err, err_cap, "%s", why ? why + 2 : s_error[0] ? s_error : "can't open the file");
+    }
+    memcpy(s_error, saved, sizeof(saved));
+    s_error_popup = popup;
+    return ok;
+}
 
 // Opens a file (a .pgdb: its binary with that database) in a new tab, or switches to it. When the normal open fails,
 // `offer_open_as` shows the Open as dialog (raw / firmware / forced format) instead of an error.

@@ -62,7 +62,16 @@ u32 host_ui_run_jobs() {
         if (j) *link = nullptr;
         ReleaseSRWLockExclusive(&s_lock);
         if (!j) return ran;
+        // The image follows the database before every job, not only once per frame: a request queued while the
+        // previous one ran (pipelined, or another client) sees its patches / memory map edits. Same point on the UI
+        // thread as the per-frame sync in views_draw (no frame in progress, database lock held); when the image
+        // changes, the analysis restarts and commands that need one fail until it is ready.
         Session* s = ui_ses();
+        if (s && s->loaded && session_sync_image(s)) {
+            Doc* d = ui_doc();
+            for (u32 k = 0; k < MAX_LISTINGS; ++k) d->nav[k].scroll = SCROLL_KEEP_VISIBLE;
+            d->hex_seen = RVA_NONE;
+        }
         CmdCtx* ctx = s && s->loaded ? &s->ctx : &s_none;
         const u8 source = ctx->source;
         ctx->source = SRC_AGENT;
@@ -77,6 +86,7 @@ u32 host_ui_run_jobs() {
 void host_ui_start() {
     if (s_running) return;
     ctx_init(&s_none, SRC_AGENT);
+    s_none.ui = gui_cmd_ui();       // open_binary / gui_state work before any file is open
     McpHostCallbacks cb = { nullptr, with_ctx };
     s_running = mcp_host_start(&cb, s_pipe, sizeof(s_pipe));
     if (!s_running) s_pipe[0] = 0;

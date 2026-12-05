@@ -82,6 +82,47 @@ bool ctx_sync_patches(CmdCtx* ctx) {
     return true;
 }
 
+// The memory map edits and patch history the image is now built with.
+static void remember_image_edits(CmdCtx* ctx) {
+    ctx->memmap_applied.count = 0;
+    const Vec<UserRec>& t = ctx->db->tables[UT_MEMMAP];
+    if (t.count && vec_reserve(&ctx->memmap_applied, t.count)) {
+        memcpy(ctx->memmap_applied.data, t.data, (size_t)t.count * sizeof(UserRec));
+        ctx->memmap_applied.count = t.count;
+    }
+    ctx->vcs_version = ctx->db->vcs.version;
+    remember_patches(ctx);
+}
+
+bool ctx_sync_image(CmdCtx* ctx) {
+    if (!ctx->owned || !ctx->prog || !ctx->db) return false;
+    const Vec<UserRec>& mm = ctx->db->tables[UT_MEMMAP];
+    const bool memmap_changed = mm.count != ctx->memmap_applied.count ||
+        (mm.count && memcmp(mm.data, ctx->memmap_applied.data, (size_t)mm.count * sizeof(UserRec)));
+    if (!memmap_changed && ctx->vcs_version == ctx->db->vcs.version) return ctx_sync_patches(ctx);
+    // Rebuild the image from the file: the edits (blocks, rebase, grown patch area) don't undo in place. The analysis
+    // still points into the old image, so it is dropped first; cmd_invoke re-runs it.
+    wchar_t path[1024];
+    wide_from_utf8(path, ARRAY_COUNT(path), ctx->own_prog.path);
+    decomp_cmd_forget(&ctx->own_an);
+    analysis_free(&ctx->own_an);
+    ctx->own_an = {};
+    ctx->names_ok = false;
+    program_close(&ctx->own_prog);
+    char err[256];
+    if (!program_open(&ctx->own_prog, path, err, sizeof(err), &ctx->load)) {
+        snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "reopening the file failed: %s", err);
+        ctx_close(ctx);
+        return false;
+    }
+    db_bind(&ctx->own_db, &ctx->own_prog);
+    char warn[200];
+    if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)))
+        snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
+    remember_image_edits(ctx);
+    return true;
+}
+
 bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, char* err, u32 err_cap) {
     ctx_close(ctx);
     char bin[1024], dbp[1100];
@@ -139,7 +180,7 @@ bool ctx_open(CmdCtx* ctx, const char* path, const char* program, bool use_db, c
     char warn[200];
     if (db_apply_image_edits(&ctx->own_db, &ctx->own_prog, warn, sizeof(warn)) && !ctx->own_db.warning[0])
         snprintf(ctx->own_db.warning, sizeof(ctx->own_db.warning), "%s", warn);
-    remember_patches(ctx);
+    remember_image_edits(ctx);
     strncpy_s(ctx->db_path, dbp, _TRUNCATE);
     if (!run_analysis(ctx, &ctx->own_an, load_db)) {
         snprintf(err, err_cap, "analysis failed (out of memory)");
@@ -238,6 +279,8 @@ void ctx_close(CmdCtx* ctx) {
     ctx->names_ok = false;
     vec_free(&ctx->patched);
     ctx->patch_version = 0;
+    vec_free(&ctx->memmap_applied);
+    ctx->vcs_version = 0;
 }
 
 void ctx_free(CmdCtx* ctx) {

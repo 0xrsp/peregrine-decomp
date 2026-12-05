@@ -95,6 +95,9 @@ bool memmap_add_block(Image* img, Arena* arena, u64 va, u32 size, const u8* data
     s.flags = flags;
     strncpy_s(s.name, name ? name : "block", _TRUNCATE);
     if (data && data_size) memcpy(img->mem + s.rva, data, data_size);
+    else data_size = 0;
+    // A block inside the old span (e.g. over unmapped header bytes) would otherwise show what was there.
+    memset(img->mem + s.rva + data_size, 0, size - data_size);
     if (!insert_segment(img, arena, s)) { snprintf(err, err_cap, "out of memory"); return false; }
     return true;
 }

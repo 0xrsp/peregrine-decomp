@@ -70,6 +70,10 @@ extern void (*g_free_detached)(SessionDetached* d);
 extern bool (*g_ui_db_unlock_if_held)();
 extern void (*g_ui_db_relock)();
 
+// The command hooks (api/ui_hooks.h) over the GUI's tabs, cursor and panels (gui_hooks.cpp): CmdCtx.ui of every
+// session's context and of the MCP host's no-file context.
+CmdUi* gui_cmd_ui();
+
 void session_init(void* notify_hwnd);   // the worker posts WM_NULL to this window when it finishes
 void session_notify();                  // wakes the UI thread (WM_NULL)
 Session* session_create();              // zeroed, not loaded

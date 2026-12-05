@@ -15,6 +15,7 @@
 #include "db/patch_vcs.h"
 #include "export/crecompile.h"
 #include "export/grow.h"
+#include "export/patch_history.h"
 #include "imgui.h"
 #include <windows.h>
 #include <atomic>
@@ -116,13 +117,7 @@ static void append_fmt(Vec<char>* v, const char* fmt, ...) {
 }
 
 static bool is_crecompile_supported(const Session* s, u32 func_idx) {
-    if (!s || !s->an || func_idx >= s->an->func_count) return false;
-    const Image* img = &s->prog.img;
-    if (!isa_is_x86(img->isa)) return false;
-    if (img->arch != ARCH_X64 && img->arch != ARCH_X86) return false;
-    if (!grow_supported(img->format, img->arch)) return false;
-    if (an_is_vm_code(s->an, s->an->funcs[func_idx].start)) return false;
-    return true;
+    return s && recompile_supported(&s->prog, s->an, func_idx);
 }
 
 static u32 resolve_func_idx(const Session* s, u32 hint_idx, Rva func_rva) {
@@ -305,12 +300,8 @@ static RecompileOpts make_opts() {
 }
 
 // Where a body that doesn't fit in place (.pgpatch) and new writable data (.pgdata) go: the patch area's cursor.
-static GrowCursor grow_cursor(const Session* s, Rva* suggested_out, u32* align_out) {
-    const Rva suggested = grow_section_rva(&s->prog.img, s->prog.file.data, s->prog.file.size);
-    const u32 align = grow_align(&s->prog.img, s->prog.file.data, s->prog.file.size);
-    if (suggested_out) *suggested_out = suggested;
-    if (align_out) *align_out = align;
-    return vcs_grow_cursor(&s->db.vcs, suggested, align);
+static GrowCursor grow_cursor(const Session* s) {
+    return patch_grow_cursor(&s->prog, &s->db, nullptr, nullptr);
 }
 
 // ---- background test compile -----------------------------------------------------------------------
@@ -400,7 +391,7 @@ static void bg_finish(Session* s) {
     CrBgJob& j = s_state.bg;
     bg_join();
     if (key_eq(j.key, s_state.want)) {
-        const GrowCursor grow = grow_cursor(s, nullptr, nullptr);
+        const GrowCursor grow = grow_cursor(s);
         if (!j.res.err[0] && recompile_job_link(j.job, &s->prog, s->an, &s->db, &grow, &j.res)) show_success(s, &j.res);
         else show_failure(j.res.err);
         s_state.shown = j.key;
@@ -437,9 +428,7 @@ static void commit_compile(Session* s) {
     }
     s_state.func_idx = func_idx;
 
-    Rva suggested = RVA_NONE;
-    u32 align = 0;
-    const GrowCursor grow = grow_cursor(s, &suggested, &align);
+    const GrowCursor grow = grow_cursor(s);
     const RecompileOpts opts = make_opts();
     const char* src = code_edit_text(&s_state.edit);
     RecompileResult res = {};
@@ -451,100 +440,12 @@ static void commit_compile(Session* s) {
     }
     clear_results();
 
-    const u32 patch_len = res.grew ? res.tramp_bytes.count : res.code_bytes.count;
-    Vec<u8> orig = {};
-    if (patch_len > 0) {
-        if (!vec_reserve(&orig, patch_len)) {
-            snprintf(s_state.err, sizeof(s_state.err), "Out of memory reading original function bytes.");
-            recompile_result_free(&res);
-            return;
-        }
-        orig.count = patch_len;
-        if (!session_original_bytes(s, s_state.func_rva, orig.data, patch_len)) {
-            snprintf(s_state.err, sizeof(s_state.err), "Failed to read original bytes at 0x%llX.",
-                     (unsigned long long)ui_va(s_state.func_rva));
-            vec_free(&orig);
-            recompile_result_free(&res);
-            return;
-        }
-    }
-
-    // The grown-area allocation: code (if it moved) then writable data on its own pages, as the linker placed them.
-    Vec<u8> alloc = {};
-    Rva alloc_rva = RVA_NONE;
-    u32 rw_off = 0;
-    if (res.grew || res.data_bytes.count) {
-        Rva rx_rva = RVA_NONE, rw_rva = RVA_NONE;
-        const u32 rx_len = res.grew ? res.code_bytes.count : 0u;
-        const bool placed = vcs_alloc(&s->db.vcs, suggested, align, rx_len, res.data_bytes.count, &rx_rva, &rw_rva) &&
-                            (!rx_len || rx_rva == res.alloc_rva) && (!res.data_bytes.count || rw_rva == res.data_rva);
-        alloc_rva = rx_len ? rx_rva : rw_rva;
-        rw_off = res.data_bytes.count ? rw_rva - alloc_rva : 0u;
-        const u32 alloc_len = rw_off + (res.data_bytes.count ? res.data_bytes.count : rx_len);
-        if (!placed || !vec_reserve(&alloc, alloc_len)) {
-            snprintf(s_state.err, sizeof(s_state.err), "Failed to allocate space in the patch area.");
-            vec_free(&orig);
-            recompile_result_free(&res);
-            return;
-        }
-        memset(alloc.data, 0, alloc_len);
-        alloc.count = alloc_len;
-        if (rx_len) memcpy(alloc.data, res.code_bytes.data, rx_len);
-        if (res.data_bytes.count) memcpy(alloc.data + rw_off, res.data_bytes.data, res.data_bytes.count);
-    }
-
-    Vec<PatchRelocRec> reloc_recs = {};
-    if (res.base_relocs.count > 0) {
-        if (!vec_reserve(&reloc_recs, res.base_relocs.count)) {
-            snprintf(s_state.err, sizeof(s_state.err), "Out of memory copying relocation records.");
-            vec_free(&orig);
-            vec_free(&alloc);
-            recompile_result_free(&res);
-            return;
-        }
-        for (u32 i = 0; i < res.base_relocs.count; ++i) {
-            PatchRelocRec rr = {};
-            rr.rva = res.base_relocs.data[i].rva;
-            rr.width = res.base_relocs.data[i].width;
-            vec_push(&reloc_recs, rr);
-        }
-    }
-
-    char title[320];
-    snprintf(title, sizeof(title), "Recompile %s", s_state.func_name);
-
-    PatchChangeInput in = {};
-    in.kind = PCHG_CRECOMPILE;
-    in.rva = s_state.func_rva;
-    in.alloc_rva = alloc_rva;
-    in.grew = res.grew;
-    in.has_rw = res.data_bytes.count > 0;
-    in.rw_off = rw_off;
-    in.title = title;
-    in.orig_bytes = orig.count ? orig.data : nullptr;
-    in.orig_bytes_len = patch_len;
-    in.new_bytes = res.grew ? res.tramp_bytes.data : res.code_bytes.data;
-    in.new_bytes_len = patch_len;
-    in.alloc_bytes = alloc.count ? alloc.data : nullptr;
-    in.alloc_bytes_len = alloc.count;
-    in.src_orig = s_state.orig_src.data ? s_state.orig_src.data : "";
-    in.src_new = src;
-    in.relocs = reloc_recs.count ? reloc_recs.data : nullptr;
-    in.reloc_count = reloc_recs.count;
-
-    const u32 change_id = vcs_add_change(&s->db.vcs, &in, /*replace_same_func=*/true);
-    vec_free(&reloc_recs);
-    vec_free(&orig);
-    vec_free(&alloc);
-
-    if (!change_id) {
-        snprintf(s_state.err, sizeof(s_state.err), "Failed to record change in patch history (out of memory).");
+    // Shared with the recompile_function command (export/patch_history.h): original bytes, allocation, history.
+    if (!recompile_commit(&s->db, &s->prog, &res, s_state.func_name, s_state.orig_src.data ? s_state.orig_src.data : "",
+                          src, s_state.err, sizeof(s_state.err))) {
         recompile_result_free(&res);
         return;
     }
-
-    s->db.dirty = true;
-    ++s->db.version;
     ui_status("Recompiled %s via %s (%u B %s) - Ctrl+S to write patched exe",
               s_state.func_name, res.backend_used, res.code_bytes.count,
               res.grew ? "in .pgpatch" : "in-place");

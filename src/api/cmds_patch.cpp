@@ -4,6 +4,7 @@
 #include "api/m11.h"
 #include "arch/asm.h"
 #include "export/patch.h"
+#include "export/patch_history.h"
 #include "search/search.h"
 #include <stdlib.h>
 
@@ -305,48 +306,44 @@ CMD_REGISTER(s_patch_list);
 // ---- export_patched ----
 
 static const ArgDesc s_export_patched_args[] = {
-    { "output", ARG_STRING, ARGF_REQUIRED | ARGF_POSITIONAL, "Path of the patched file to write" },
+    { "output", ARG_STRING, ARGF_POSITIONAL, "Path of the patched file to write (default: the patch history's output "
+                                             "path, `change output`)" },
 };
 
 static bool cmd_export_patched(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
     if (ctx->prog->img.layout == LAYOUT_BUNDLE) return out_error(o, "bundle images are read-only (no patched file to write)");
-    const Vec<UserRec>& t = ctx->db->tables[UT_PATCH];
-    PatchSet ps = {};
-    bool ok = true;
-    for (u32 i = 0; i < t.count && ok;) {
-        u32 n = 1;
-        while (i + n < t.count && t.data[i + n].rva == t.data[i].rva + n) ++n;
-        Patch* p = vec_push(&ps.patches);
-        ok = p && vec_reserve(&ps.bytes, ps.bytes.count + 2 * n);
-        if (ok) {
-            *p = { t.data[i].rva, n, ps.bytes.count };
-            for (u32 k = 0; k < n; ++k) {
-                ps.bytes.data[ps.bytes.count + k] = (u8)t.data[i + k].v1;
-                ps.bytes.data[ps.bytes.count + n + k] = (u8)t.data[i + k].v0;
-            }
-            ps.bytes.count += 2 * n;
-        }
-        i += n;
-    }
-    if (!ok) { patch_free(&ps); return out_error(o, "out of memory"); }
+    PatchVcs* vcs = &ctx->db->vcs;
+    const char* out_path = arg_str(args, "output", "");
+    const bool to_history_path = !out_path[0];
+    if (to_history_path) out_path = vcs->output_path;
+    if (!out_path[0]) return out_error(o, "no output path (give one, or set it with `change output --path P`)");
+    char path8[1024];
+    strncpy_s(path8, out_path, _TRUNCATE);
     wchar_t path[1024];
-    wide_path(arg_str(args, "output", ""), path, ARRAY_COUNT(path));
+    wide_path(path8, path, ARRAY_COUNT(path));
+    // Byte patches + patch history (in-place bytes, trampolines, grown .pgpatch / .pgdata area, PE relocations), the
+    // same writer as the GUI's Save Patched Exe (export/patch_history.h).
     char err[256], warn[256];
-    const Program* p = ctx->prog;
-    ok = patch_write_file(&ps, &p->img, p->file.data, p->file.size, path, err, sizeof(err), warn, sizeof(warn));
-    const u32 runs = ps.patches.count;
-    patch_free(&ps);
-    if (!ok) return out_error(o, "%s", err);
-    out_text(o, "wrote %s (%u patched bytes in %u runs)%s%s\n", arg_str(args, "output", ""), t.count, runs, warn[0] ? "; " : "", warn);
+    PatchedExportStats st;
+    if (!patch_export_binary(ctx->db, ctx->prog, path, &st, err, sizeof(err), warn, sizeof(warn)))
+        return out_error(o, "%s", err);
+    if (to_history_path || !strcmp(path8, vcs->output_path)) vcs->binary_dirty = false;
+    out_text(o, "wrote %s (%u patched bytes in %u runs, %u changes", path8, st.bytes, st.runs, st.changes);
+    if (st.grow_bytes) out_text(o, ", %u B patch area, %u relocations", st.grow_bytes, st.relocs);
+    out_text(o, ")%s%s\n", warn[0] ? "; " : "", warn);
     out_bool(o, "ok", true);
-    out_json_str(o, "path", arg_str(args, "output", ""));
-    out_json_u64(o, "bytes", t.count);
-    out_json_u64(o, "runs", runs);
+    out_json_str(o, "path", path8);
+    out_json_u64(o, "bytes", st.bytes);
+    out_json_u64(o, "runs", st.runs);
+    out_json_u64(o, "changes", st.changes);
+    out_json_u64(o, "grow_bytes", st.grow_bytes);
+    out_json_u64(o, "relocations", st.relocs);
     if (warn[0]) out_json_str(o, "warning", warn);
     return true;
 }
 
-static const CmdDesc s_export_patched = { "export_patched", "export-patched", "Write the input file with the patches applied "
-                                          "(PE checksum updated)", CG_DATABASE, CMD_ARGS(s_export_patched_args), CMD_WRITES,
-                                          cmd_export_patched };
+static const CmdDesc s_export_patched = { "export_patched", "export-patched", "Write the input file with the byte patches "
+                                          "and the patch history applied (C recompiles with their grown area and "
+                                          "relocations; PE checksum updated)", CG_DATABASE, CMD_ARGS(s_export_patched_args),
+                                          CMD_WRITES, cmd_export_patched };
 CMD_REGISTER(s_export_patched);

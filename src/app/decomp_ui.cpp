@@ -292,6 +292,7 @@ bool decomp_rename_var_key(Rva func, const char* key, const char* name) {
 
 static DcResult s_res;                  // indexed view of the currently shown pool DecompOut
 static DcView s_v = { -1, -1 };
+static bool s_reveal;                   // decomp_ui_reveal: move to the listing cursor's line even while focused
 static Vec<char> s_line;                // line_text's buffer
 
 // ---- first-class language view state (class view, method signature, wasm export prefix, python summary) ----
@@ -1050,6 +1051,43 @@ static const DcTok* cls_cursor_tok(const Session* s, const DcClassDoc* c, const 
     return nullptr;
 }
 
+// ---- cursor for the command hooks (gui_hooks.cpp) ----
+
+void decomp_ui_reveal() { s_reveal = true; }
+
+bool decomp_ui_cursor(Rva* func, i32* line, Rva* rva, char* text, u32 cap) {
+    *func = *rva = RVA_NONE;
+    *line = -1;
+    if (cap) text[0] = 0;
+    Session* s = ui_ses();
+    if (!s || !s->an) return false;
+    const char* t = nullptr;
+    u32 len = 0;
+    if (s_cls.an == s->an && s_cls.mode != DCC_NONE && s_cls.rows.count) {
+        if (s_cls.active_func < s->an->func_count) *func = s->an->funcs[s_cls.active_func].start;
+        if (s_v.line >= 0 && (u32)s_v.line < s_cls.rows.count) {
+            *line = s_v.line;
+            *rva = cls_row_rva(s, &s_cls, (u32)s_v.line, true);
+            t = cls_row_text(s, &s_cls, (u32)s_v.line, &len);
+        }
+    } else {
+        const DcResult* r = shown_result();
+        if (!r || !r->out || r->func >= r->an->func_count) return false;
+        *func = r->an->funcs[r->func].start;
+        if (s_v.line >= 0 && (u32)s_v.line + 1 < r->line_first.count) {
+            *line = s_v.line;
+            *rva = line_code(r, (u32)s_v.line);
+            t = line_text(s, r, (u32)s_v.line, &len);
+        }
+    }
+    if (t && cap) {
+        if (len >= cap) len = cap - 1;
+        memcpy(text, t, len);
+        text[len] = 0;
+    }
+    return true;
+}
+
 static void draw_class_doc(Session* s, const ViewLangInfo* li) {
     const DcClassDoc* c = &s_cls;
     const Nav* nv = ui_nav();
@@ -1088,8 +1126,9 @@ static void draw_class_doc(Session* s, const ViewLangInfo* li) {
     const f32 cw = ImGui::CalcTextSize("0").x, lh = floorf(ImGui::GetFontSize() * 1.25f + 0.5f);
     const i32 cur_line = nv ? cls_row_of_rva(s, c, nv->cursor) : -1;
     if (nv) {
-        if (g_ui.focus == PANEL_DECOMP) s_v.synced = nv->cursor;
-        else if (nv->cursor != s_v.synced) {
+        if (g_ui.focus == PANEL_DECOMP && !s_reveal) s_v.synced = nv->cursor;
+        else if (nv->cursor != s_v.synced || s_reveal) {
+            s_reveal = false;
             s_v.synced = nv->cursor;
             s_v.sel = {};
             if (cur_line >= 0) { s_v.line = cur_line; s_v.tok = -1; s_v.scroll = true; }
@@ -1428,8 +1467,9 @@ void decomp_view_draw() {
     // The statement at the listing's cursor: marked, and scrolled to when the listing moved (not while the
     // decompiler itself drives the cursor).
     const i32 cur_line = line_of_rva(r, nv->cursor);
-    if (g_ui.focus == PANEL_DECOMP) s_v.synced = nv->cursor;
-    else if (nv->cursor != s_v.synced) {
+    if (g_ui.focus == PANEL_DECOMP && !s_reveal) s_v.synced = nv->cursor;
+    else if (nv->cursor != s_v.synced || s_reveal) {
+        s_reveal = false;
         s_v.synced = nv->cursor;
         s_v.sel = {};
         if (cur_line >= 0) { s_v.line = cur_line; s_v.tok = -1; s_v.scroll = true; }

@@ -14,7 +14,8 @@ static const char* INSTRUCTIONS =
     "(0x optional) or names (exports, imports, sub_<va>, loc_<va>, user names). If no program is open, call "
     "open_binary first. List tools page with cursor / limit (follow next_cursor). Edits (rename, set_comment, "
     "define, create_function, ...) are recorded with source=agent, are undoable and visible to the user; call save "
-    "to write the database. Pass json=true to any tool for JSON output.";
+    "to write the database. Pass json=true to any tool for JSON output. Attached to the GUI (mcp --attach): "
+    "gui_state shows the user's tabs and cursor, gui_goto moves their view, open_binary opens a visible tab.";
 
 namespace {
 // What tool calls on this thread run on: set around mcp_server_handle (in-process, stdio) or inside with_ctx (pipe).

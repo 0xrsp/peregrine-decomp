@@ -807,6 +807,18 @@ The CLI is the primary verification tool during development (golden-output tests
   (`emu_start` ... `emu_close`, §6.18: break, step, registers / memory), Win32 debugger tools once that backend exists (Later) — every command row becomes a tool unless flagged GUI-only.
 - Later (decision pending, §12): the GUI hosts the same server on a named pipe and
   `peregrine-cli mcp --attach` bridges stdio ↔ pipe, so an agent works in the session the user is looking at.
+- **GUI attach** (`CmdCtx.ui`, `api/ui_hooks.h`: plain function pointers set by `app/gui_hooks.cpp` on every session
+  context and the host's no-file context): `gui_state` (tabs, focused panel, cursor with name / function, selection,
+  decompiler line), `gui_goto <addr> [--panel listing|decompiler|graph|hex]` (on the user's Back history), `gui_tab`
+  (index / path / name). MCP and palette only; without `ctx.ui` they error. `open_binary` with `ctx.ui` opens a visible
+  tab through the GUI's open path (member, format, arch, base, entry, no_debug_info, no_pdb); that tab is the context
+  of the following requests, and until its first generation is adopted commands that need the analysis report
+  "still being analysed". Each MCP job first runs `session_sync_image` on the active session, so a request queued
+  behind an edit sees the patched / remapped image.
+- **Everything the GUI edits has a command** (2026-12-05): memory map (`memmap`), patch history (`list_changes`,
+  `change`), C recompile (`recompile_source`, `recompile_function`), search in the decompiled C (`search_decomp`),
+  segment entropy (`list_segments`). Owned contexts rebuild the image after memory-map or patch-history changes
+  (`ctx_sync_image`: reopen the file, replay `db_apply_image_edits`, re-analyse), as the GUI does per frame.
 
 ### 6.10 Formats (fmt/)
 
@@ -1592,6 +1604,23 @@ Rows added by the managed formats ([MANAGED.md](MANAGED.md) §2.7), CLI name (MC
 | `xml` (`android_xml`) | Android binary XML as text (`--member`, `--tree`) |
 | `il2cpp` (`il2cpp_info`) | IL2CPP summary, images / classes / methods / strings / usages |
 | `runtime` (`runtime_metadata`) | NativeAOT / GraalVM sections, types, strings, methods |
+
+Rows that brought the GUI-only features to the table (2026-12-05):
+
+| Row | What |
+|---|---|
+| `memmap` | Memory map editor: `add` / `file` / `split` / `rebase` / `flags` / `rename` / `remove` checked against the current segments, then recorded as undoable `UT_MEMMAP` specs; `list`. Segments by name, a VA inside or a symbol; `--perms rwx`; file paths made absolute, UNC / device paths rejected |
+| `changes` (`list_changes`) | Patch history (`db->vcs`): one row per change, or one change's bytes, allocation, relocations and C sources (`--id`) |
+| `change` | Enable / disable / remove / revert_all / output path of the patch history (not undoable: the history is outside the undo log, as in the Changes panel) |
+| `recompile-source` (`recompile_source`) | The editable C of a function (an existing recompile's edited C, else the prepared decompiler output) and the compilers found |
+| `recompile` (`recompile_function`) | Edited C via clang / MSVC / gcc / vendored tcc (`--dry-run`: compile, link and disassemble only); recorded like the Edit function panel (`export/patch_history.h` `recompile_commit`, shared with the GUI). Compiler defaults: `CmdCtx.compiler_*` (the GUI's Settings) |
+| `search-decomp` (`search_decomp`) | Substring / regex over the decompiled C of every function (or `--function`, `--filter`); hits per function with line, line VA, clipped text. Pages by function index at `limit`, the output cap or `--time-ms` (20 s); the first page uses the parallel decompiler (`decomp_par_*`) |
+| `gui_state` / `gui_goto` / `gui_tab` | GUI attach only (§6.9) |
+
+`export_patched` writes the patch history too (trampolines, the grown `.pgpatch` / `.pgdata` area, PE relocations;
+`export/patch_history.h` `patch_export_binary`, shared with the GUI's Save); without an output it writes to the
+history's output path. `list_segments` prints entropy (bits per byte over each segment's file bytes, `fmt/entropy.h`,
+shared with the listing's overview).
 
 Existing rows dispatch on the ISA and module tables (`funcs`, `disasm`, `xrefs`, `strings`, `imports`, `classes`,
 `cfg` with EH edges, `decompile`); `info` gains isa / module / contains / il2cpp / nativeaot / graalvm lines. Load
@@ -3315,6 +3344,10 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   that wrote with `CREATE_ALWAYS` (`oplog` export / merge, `emu_dump`, `extract_members`, `typelib_export --out`, `.pgsig` files) use
   `file_write_atomic_ex` like the other exports: a link at the target is replaced, not written through, and a failed
   write keeps the old file. A project's custom database path may no longer name an alternate data stream.
+- 2026-12-05 — **No GUI-only operations**: the features that existed only in the GUI (memory map editor, patch
+  history, C recompile, Ctrl+F over the C, segment entropy, the user's cursor / tabs) are command rows, so MCP agents
+  have them. The shared cores moved out of `app/` (`export/patch_history.*`, `fmt/entropy.*`); GUI-attach commands go
+  through `CmdCtx.ui` hooks instead of `app/` calls, keeping `peregrine_core` free of UI code.
 
 ## 13. Open questions
 

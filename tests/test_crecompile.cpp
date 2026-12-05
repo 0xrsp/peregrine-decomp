@@ -277,6 +277,18 @@ TEST(test_crecompile_search_dirs, "crecompile: compiler search folders") {
     recompile_detect_summary("clang.exe", dirs, summary, sizeof(summary));
     CHECKF(strstr(summary, "custom (clang.exe)") != nullptr, "custom not found: %s", summary);
 
+    // cl.exe's target arch comes from its folder (bin\Host<h>\<target>).
+    char cl_dir[MAX_PATH + 64], cl[MAX_PATH + 96];
+    snprintf(cl_dir, sizeof(cl_dir), "%s\\x86", root);
+    snprintf(cl, sizeof(cl), "%s\\cl.exe", cl_dir);
+    CreateDirectoryA(cl_dir, nullptr);
+    CHECK(touch(cl));
+    recompile_detect_summary(nullptr, cl_dir, summary, sizeof(summary));
+    snprintf(want, sizeof(want), "msvc-cl x86 (%s)", cl);
+    CHECKF(strstr(summary, want) != nullptr, "missing '%s' in: %s", want, summary);
+    DeleteFileA(cl);
+    RemoveDirectoryA(cl_dir);
+
     DeleteFileA(clang);
     DeleteFileA(gcc);
     RemoveDirectoryA(b_bin);

@@ -925,6 +925,37 @@ bool find_vs_cl(Arch arch, wchar_t* out, u32 cap) {
     return false;
 }
 
+// The arch a cl.exe builds code for, from its folder: VS 2017+ `bin\Host<h>\<target>\cl.exe`, VS 2015
+// `VC\bin\[<host>_]<target>\cl.exe` (`VC\bin\cl.exe` = x86). ARCH_NONE: unknown layout (used as is).
+Arch cl_target_arch(const wchar_t* cl_path) {
+    const wchar_t* seps[3] = {};                // last three separators, newest first
+    for (const wchar_t* p = cl_path; *p; ++p)
+        if (*p == L'\\' || *p == L'/') {
+            seps[2] = seps[1];
+            seps[1] = seps[0];
+            seps[0] = p;
+        }
+    if (!seps[1]) return ARCH_NONE;
+    wchar_t dir[32] = {}, up[32] = {};
+    const size_t n = (size_t)(seps[0] - seps[1] - 1);
+    if (n == 0 || n >= ARRAY_COUNT(dir)) return ARCH_NONE;
+    memcpy(dir, seps[1] + 1, n * sizeof(wchar_t));
+    if (seps[2]) {
+        const size_t m = (size_t)(seps[1] - seps[2] - 1);
+        if (m < ARRAY_COUNT(up)) memcpy(up, seps[2] + 1, m * sizeof(wchar_t));
+    }
+    static const struct { const wchar_t* dir; Arch arch; } TARGETS[] = {
+        { L"x64", ARCH_X64 }, { L"amd64", ARCH_X64 }, { L"x86_amd64", ARCH_X64 },
+        { L"x86", ARCH_X86 }, { L"amd64_x86", ARCH_X86 },
+        { L"arm64", ARCH_ARM64 }, { L"x86_arm64", ARCH_ARM64 }, { L"amd64_arm64", ARCH_ARM64 },
+        { L"arm", ARCH_ARM32 }, { L"x86_arm", ARCH_ARM32 }, { L"amd64_arm", ARCH_ARM32 },
+    };
+    for (u32 i = 0; i < ARRAY_COUNT(TARGETS); ++i)
+        if (!_wcsicmp(dir, TARGETS[i].dir)) return TARGETS[i].arch;
+    if (!_wcsicmp(dir, L"bin") && !_wcsicmp(up, L"VC")) return ARCH_X86;
+    return ARCH_NONE;
+}
+
 bool wstr_icontains(const wchar_t* hay, const wchar_t* needle) {
     const size_t nlen = wcslen(needle);
     if (!nlen) return true;
@@ -1010,15 +1041,25 @@ bool find_compiler(u8 backend, const char* custom_compiler, const char* search_d
         }
         return false;
     };
+    wchar_t wrong_cl[1024] = {};    // a cl.exe skipped because it builds for another arch (for the error)
+    Arch wrong_cl_arch = ARCH_NONE;
     auto try_cl = [&]() -> bool {
         if (!is_pe) return false;
-        if (find_exe(search_dirs, L"cl.exe", out->path, ARRAY_COUNT(out->path)) ||
-            find_vs_cl(arch, out->path, ARRAY_COUNT(out->path))) {
+        bool found = false;
+        if (find_exe(search_dirs, L"cl.exe", out->path, ARRAY_COUNT(out->path))) {
+            const Arch target = cl_target_arch(out->path);
+            found = target == ARCH_NONE || target == arch;
+            if (!found) {
+                wcsncpy_s(wrong_cl, out->path, _TRUNCATE);
+                wrong_cl_arch = target;
+            }
+        }
+        if (!found) found = find_vs_cl(arch, out->path, ARRAY_COUNT(out->path));
+        if (found) {
             out->kind = CK_CL;
             strncpy_s(out->label, "msvc-cl", _TRUNCATE);
-            return true;
         }
-        return false;
+        return found;
     };
     auto try_tcc = [&]() -> bool {
         if (tcc_available(arch, format)) {
@@ -1040,7 +1081,14 @@ bool find_compiler(u8 backend, const char* custom_compiler, const char* search_d
                 return false;
             }
             if (try_clang_cl() || try_cl()) return true;
-            snprintf(err, err_cap, "MSVC / clang-cl compiler not found (PATH, LLVM folders, Visual Studio)");
+            if (wrong_cl[0]) {
+                char p8[1024] = {};
+                utf8_from_wide(p8, sizeof(p8), wrong_cl);
+                snprintf(err, err_cap, "%s builds %s code but the binary is %s, and Visual Studio has no %s cl.exe",
+                         p8, arch_name(wrong_cl_arch), arch_name(arch), arch_name(arch));
+            } else {
+                snprintf(err, err_cap, "MSVC / clang-cl compiler not found (PATH, LLVM folders, Visual Studio)");
+            }
             return false;
         case RECOMP_GCC:
             if (try_gcc()) return true;
@@ -2552,9 +2600,18 @@ void recompile_detect_summary(const char* custom_compiler, const char* search_di
         utf8_from_wide(u, sizeof(u), p);
         add_part("gcc (%s)", u);
     }
-    if (find_exe(search_dirs, L"cl.exe", p, ARRAY_COUNT(p)) || find_vs_cl(ARCH_X64, p, ARRAY_COUNT(p))) {
+    if (find_exe(search_dirs, L"cl.exe", p, ARRAY_COUNT(p))) {
         utf8_from_wide(u, sizeof(u), p);
-        add_part("msvc-cl (%s)", u);
+        const Arch target = cl_target_arch(p);
+        if (target != ARCH_NONE) add_part("msvc-cl %s (%s)", arch_name(target), u);
+        else add_part("msvc-cl (%s)", u);
+    }
+    wchar_t p86[1024] = {};
+    const bool vs64 = find_vs_cl(ARCH_X64, p, ARRAY_COUNT(p));
+    const bool vs86 = find_vs_cl(ARCH_X86, p86, ARRAY_COUNT(p86));
+    if (vs64 || vs86) {
+        utf8_from_wide(u, sizeof(u), vs64 ? p : p86);
+        add_part("Visual Studio msvc-cl %s (%s)", vs64 && vs86 ? "x86-64 + x86" : vs64 ? "x86-64" : "x86", u);
     }
 
     const bool tcc_pe64 = tcc_available(ARCH_X64, FMT_PE);

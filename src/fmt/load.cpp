@@ -177,6 +177,28 @@ static bool load_dispatch(Image* img, Arena* arena, const u8* data, u64 size, co
     return true;
 }
 
+bool image_detach_mem_strings(Image* img, Arena* arena) {
+    if (!img->mem) return true;
+    const u8* lo = img->mem;
+    const u8* hi = img->mem + img->mem_size;
+    auto fix = [&](const char** s) {
+        if (!*s || (const u8*)*s < lo || (const u8*)*s >= hi) return true;
+        *s = arena_strdup(arena, *s, strnlen(*s, (size_t)(hi - (const u8*)*s)));
+        return *s != nullptr;
+    };
+    for (u32 i = 0; i < img->import_count; ++i)
+        if (!fix(&img->imports[i].dll) || !fix(&img->imports[i].name) || !fix(&img->imports[i].version) ||
+            !fix(&img->imports[i].display))
+            return false;
+    for (u32 i = 0; i < img->export_count; ++i)
+        if (!fix(&img->exports[i].name) || !fix(&img->exports[i].forward) || !fix(&img->exports[i].display)) return false;
+    for (u32 i = 0; i < img->sym_count; ++i)
+        if (!fix(&img->syms[i].name) || !fix(&img->syms[i].display)) return false;
+    for (u32 i = 0; i < img->seg_count; ++i)
+        if (!fix(&img->segs[i].long_name)) return false;
+    return fix(&img->member);
+}
+
 bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOptions* opts, char* err, u32 err_cap) {
     LoadOptions none = {};
     if (!opts) opts = &none;
@@ -188,9 +210,14 @@ bool image_load(Image* img, Arena* arena, const u8* data, u64 size, const LoadOp
     CtBudget budget = {};
     const bool mine = ct_budget_begin(&budget);
     ++t_depth;
-    const bool ok = load_dispatch(img, arena, data, size, opts, err, err_cap);
+    bool ok = load_dispatch(img, arena, data, size, opts, err, err_cap);
     --t_depth;
     if (mine) ct_budget_end(&budget);
+    if (ok && !image_detach_mem_strings(img, arena)) {
+        snprintf(err, err_cap, "out of memory");
+        image_free(img);
+        ok = false;
+    }
     return ok;
 }
 

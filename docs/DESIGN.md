@@ -3231,6 +3231,11 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   (untested duplicate) gave ~2–4% on `export-pseudo-c`, and `x86_fast_decode64` gave ~5–9% wall on `open`; only bulk
   `export-listing` saw a large speedup (~1.55x via `x86_fast_format64`, 132 ms -> 205 ms across 4 DLLs), which does
   not justify maintaining two parallel x86-64 decoders alongside Zydis.
+- 2026-12-04 — No loaded name points into `Image.mem`: `image_load` ends with `image_detach_mem_strings` (imports,
+  exports, file symbols, segment long names → arena copies). `mem` is reallocated when segments are appended (patch
+  growth `.pgpatch`, memory map edits, VM modules); the PE loader's names pointed into it, so after a growing patch
+  the re-analysis (`an_cache_key` hashing `Program.syms`) and the Exports panel read freed memory (GUI crash on
+  `amd_fidelityfx_vk.dll`). Replaces the .NET hook's private copy.
 
 ## 13. Open questions
 

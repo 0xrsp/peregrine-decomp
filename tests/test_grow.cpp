@@ -188,6 +188,37 @@ TEST(test_grow_supported, "grow: supported formats") {
     CHECK(!grow_supported(FMT_UNKNOWN, ARCH_X64));
 }
 
+// Growing the image reallocates img->mem: no loaded name may point into it (the GUI crashed re-analysing a DLL
+// after a growing patch, reading export / symbol names from the freed block).
+TEST(test_grow_names_survive, "grow: names survive the image reallocation") {
+    Program p = {};
+    if (!open_fx(&p, "dll_x64_o2.dll")) return;
+    CHECK(p.img.export_count > 0 && p.img.import_count > 0 && p.sym_count > 0);
+    const u8* lo = p.img.mem;
+    const u8* hi = p.img.mem + p.img.mem_size;
+    auto outside = [&](const char* s) { return !s || (const u8*)s < lo || (const u8*)s >= hi; };
+    for (u32 i = 0; i < p.img.export_count; ++i)
+        CHECKF(outside(p.img.exports[i].name) && outside(p.img.exports[i].forward) && outside(p.img.exports[i].display),
+               "export %u points into img->mem", i);
+    for (u32 i = 0; i < p.img.import_count; ++i)
+        CHECKF(outside(p.img.imports[i].dll) && outside(p.img.imports[i].name) && outside(p.img.imports[i].display),
+               "import %u points into img->mem", i);
+    for (u32 i = 0; i < p.sym_count; ++i)
+        CHECKF(outside(p.syms[i].name) && outside(p.syms[i].display), "symbol %u points into img->mem", i);
+
+    const Rva sec_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
+    const u8 code[] = { 0x90, 0xC3 };
+    char err[256] = {};
+    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, code, sizeof(code), err, sizeof(err)), "%s", err);
+    CHECK(p.img.mem != lo);     // moved: the old block is released
+    bool found = false;
+    for (u32 i = 0; i < p.img.export_count; ++i)
+        if (p.img.exports[i].name && !strcmp(p.img.exports[i].name, "fx_exported_add")) found = true;
+    CHECK(found);
+    for (u32 i = 0; i < p.sym_count; ++i) CHECK(p.syms[i].name && strlen(p.syms[i].name) < 4096);
+    program_close(&p);
+}
+
 TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
     Program p = {};
     if (!open_fx(&p, "basic_x64_o2.exe")) return;

@@ -8,9 +8,11 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "app/update_ui.h"
 #include "app/views.h"
 #include "arch/x86.h"
 #include "core/pg_runtime.h"
+#include "extup/extup.h"
 #include "zc/capture.h"
 #include "zc/crash.h"
 #include "zc/dialogs.h"
@@ -239,7 +241,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 #endif
     ImGui_ImplWin32_EnableDpiAwareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    x86_init();
 
     // Arguments: files to open, plus dev flags (views.h): --keys "<tokens>" --state-out <file> --exit,
     // --ini <file> (settings file; scripted runs use none otherwise), --theme <id> (this session only).
@@ -259,7 +260,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         LocalFree(argv);
     }
 
-    // ImGui first: the settings (theme, window placement) live in its ini file.
+    // ImGui first: the settings (theme, window placement, skipped update tag) live in its ini file.
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
@@ -267,6 +268,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     // hotkey table (app/hotkeys.cpp). Tab / Ctrl+Tab still work.
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     settings_init(ini_arg[0] ? ini_arg : nullptr, script_keys[0] != 0);
+    // Self-updater (before window / session setup): finishes or applies an earlier update; exits if relaunched.
+    if (update_ui_init() == EXTUP_INIT_EXIT) {
+        ImGui::DestroyContext();
+        CoUninitialize();
+#ifdef PG_CRASH_REPORT
+        crash_shutdown();
+#endif
+        return 0;
+    }
+    x86_init();
     ram_budget_set_gb(g_settings.ram_limit_gb);
     ram_budget_set_unload_distant(g_settings.unload_distant);
     if (!script_keys[0] || ini_arg[0]) store_init(g_settings.central_store);     // scripted runs: next to the binary
@@ -301,6 +312,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DragAcceptFiles(s_hwnd, TRUE);
     if (!create_device(&s_gfx, s_hwnd, 0)) {
         MessageBoxW(nullptr, L"Failed to create a Direct3D 11 device.", L"Peregrine", MB_ICONERROR);
+        update_ui_shutdown();
         return 1;
     }
     // A scripted run doesn't take the focus from the user (and ignores the real input, see wnd_proc).
@@ -321,6 +333,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     io.FontDefault = g_fonts.regular;
     session_init(s_hwnd);
     host_ui_start();            // MCP named pipe: `peregrine-cli mcp --attach` works in this session
+    if (g_settings.check_updates && !s_scripted && !script_exit && !state_out[0]) update_ui_start_auto_check();
     if (script_keys[0]) views_script(script_keys, state_out[0] ? state_out : nullptr, script_exit);
 
     // Frame pacing: vsync while there is input (and for a second after it), otherwise sleep until a message.
@@ -349,7 +362,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         // While an analysis runs, redraw ~10 times a second for the progress (the worker also posts WM_NULL when
         // it finishes). A dev key script runs at full frame rate.
         const bool scripting = views_script_running();
-        const bool busy = views_busy() || diff_ui_busy() || find_busy() || decomp_pool_busy();
+        const bool busy = views_busy() || diff_ui_busy() || find_busy() || decomp_pool_busy() || update_ui_busy();
         if (!scripting && (occluded || (timer_now() - last_input > 1.0 && !busy))) {
             ui_db_unlock();
             MsgWaitForMultipleObjectsEx(0, nullptr, occluded ? 100 : INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -413,6 +426,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         views_flush_for_exit();
         if (IsWindow(s_hwnd)) DestroyWindow(s_hwnd);
         fflush(nullptr);
+        update_ui_shutdown();
         TerminateProcess(GetCurrentProcess(), 0);
     }
     host_ui_stop();             // before the sessions go: a client may be waiting for a job
@@ -427,5 +441,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 #ifdef PG_CRASH_REPORT
     crash_shutdown();
 #endif
+    update_ui_shutdown();
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
+#include "app/update_ui.h"
 #include "core/ram_budget.h"
 #include "db/store.h"
 #include "export/crecompile.h"
@@ -19,6 +20,7 @@ enum SettingsTab : u8 {
     STAB_LISTING,
     STAB_DECOMPILER,
     STAB_STORAGE,
+    STAB_UPDATES,
     STAB_COUNT
 };
 
@@ -120,6 +122,7 @@ void settings_ui_apply_all() {
     ram_budget_set_gb(g_settings.ram_limit_gb);
     ram_budget_set_unload_distant(g_settings.unload_distant);
     decomp_pool_on_budget_changed();
+    update_ui_set_skip_tag(g_settings.skip_tag);
     s_compiler_detect.valid = false;
     settings_dirty();
 }
@@ -709,8 +712,8 @@ static void draw_tab_storage() {
     theme_group_begin("Reset");
     {
         ImGui::PushStyleColor(ImGuiCol_Text, g_pal.on_surface_variant);
-        ImGui::TextWrapped("Resets preferences (memory limit, theme, zoom, listing, search, decompiler, and storage "
-                           "defaults) without clearing window placement, panel layout, or recent files.");
+        ImGui::TextWrapped("Resets preferences (memory limit, theme, zoom, listing, search, decompiler, storage, "
+                           "and update defaults) without clearing window placement, panel layout, or recent files.");
         ImGui::PopStyleColor();
         ImGui::Spacing();
         if (theme_button("Reset settings to defaults")) {
@@ -718,6 +721,34 @@ static void draw_tab_storage() {
             settings_ui_apply_all();
             ui_status("Settings reset to defaults");
         }
+    }
+    theme_group_end();
+}
+
+static void draw_tab_updates() {
+    theme_group_begin("Automatic updates");
+    {
+        if (ImGui::Checkbox("Check for updates on startup", &g_settings.check_updates))
+            settings_dirty();
+        ImGui::PushStyleColor(ImGuiCol_Text, g_pal.on_surface_variant);
+        ImGui::TextWrapped("When enabled, the GUI checks api.github.com (and github.com) on startup for the latest "
+                           "0xrsp/peregrine-decomp release. No telemetry or usage data is sent. Uncheck to keep "
+                           "Peregrine completely offline.");
+        ImGui::PopStyleColor();
+        if (g_settings.skip_tag[0]) {
+            ImGui::Spacing();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Skipped version: %s", g_settings.skip_tag);
+            ImGui::SameLine();
+            if (theme_tool_button("Clear##skip_tag"))
+                update_ui_set_skip_tag(nullptr);
+        }
+    }
+    theme_group_end();
+
+    theme_group_begin("Version & status");
+    {
+        update_ui_draw_settings_status();
     }
     theme_group_end();
 }
@@ -751,6 +782,7 @@ void settings_ui_draw() {
             "Listing & Search",
             "Decompiler",
             "Storage & Files",
+            "Updates",
         };
 
         const f32 nav_w = floorf(fs * 12.0f);
@@ -771,6 +803,7 @@ void settings_ui_draw() {
                 case STAB_LISTING: draw_tab_listing(); break;
                 case STAB_DECOMPILER: draw_tab_decompiler(); break;
                 case STAB_STORAGE: draw_tab_storage(); break;
+                case STAB_UPDATES: draw_tab_updates(); break;
                 default: break;
             }
         }

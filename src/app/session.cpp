@@ -3,6 +3,7 @@
 #include "db/an_cache.h"
 #include "db/store.h"
 #include "zc/crash.h"
+#include "zc/fnv.h"
 #include "zc/timer.h"
 #include <windows.h>
 #include <stdio.h>
@@ -380,17 +381,8 @@ static void start_worker(Session* s) {
     s->worker = CreateThread(nullptr, 0, analysis_thread, s, 0, nullptr);
 }
 
-static u64 fnv1a_bytes(u64 h, const void* data, size_t len) {
-    const u8* p = (const u8*)data;
-    for (size_t i = 0; i < len; ++i) {
-        h ^= (u64)p[i];
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
 static u64 vcs_effective_fingerprint(const PatchVcs* v) {
-    u64 h = 14695981039346656037ull;
+    u64 h = FNV1A64_BASIS;
     u32 enabled_count = 0;
     bool any_grew = false;
     for (u32 i = 0; i < v->changes.count; ++i) {
@@ -398,28 +390,28 @@ static u64 vcs_effective_fingerprint(const PatchVcs* v) {
         if (!ch.enabled) continue;
         ++enabled_count;
         if (vcs_has_alloc(ch)) any_grew = true;
-        h = fnv1a_bytes(h, &ch.id, sizeof(ch.id));
-        h = fnv1a_bytes(h, &ch.rva, sizeof(ch.rva));
-        h = fnv1a_bytes(h, &ch.grew, sizeof(ch.grew));
-        h = fnv1a_bytes(h, &ch.flags, sizeof(ch.flags));
-        h = fnv1a_bytes(h, &ch.rw_off, sizeof(ch.rw_off));
-        h = fnv1a_bytes(h, &ch.alloc_rva, sizeof(ch.alloc_rva));
-        h = fnv1a_bytes(h, &ch.new_bytes_len, sizeof(ch.new_bytes_len));
+        h = fnv1a64_seed(&ch.id, sizeof(ch.id), h);
+        h = fnv1a64_seed(&ch.rva, sizeof(ch.rva), h);
+        h = fnv1a64_seed(&ch.grew, sizeof(ch.grew), h);
+        h = fnv1a64_seed(&ch.flags, sizeof(ch.flags), h);
+        h = fnv1a64_seed(&ch.rw_off, sizeof(ch.rw_off), h);
+        h = fnv1a64_seed(&ch.alloc_rva, sizeof(ch.alloc_rva), h);
+        h = fnv1a64_seed(&ch.new_bytes_len, sizeof(ch.new_bytes_len), h);
         if (const u8* nb = vcs_bytes(v, ch.new_bytes_off, ch.new_bytes_len))
-            h = fnv1a_bytes(h, nb, ch.new_bytes_len);
-        h = fnv1a_bytes(h, &ch.alloc_bytes_len, sizeof(ch.alloc_bytes_len));
+            h = fnv1a64_seed(nb, ch.new_bytes_len, h);
+        h = fnv1a64_seed(&ch.alloc_bytes_len, sizeof(ch.alloc_bytes_len), h);
         if (vcs_has_alloc(ch)) {
             if (const u8* ab = vcs_bytes(v, ch.alloc_bytes_off, ch.alloc_bytes_len))
-                h = fnv1a_bytes(h, ab, ch.alloc_bytes_len);
+                h = fnv1a64_seed(ab, ch.alloc_bytes_len, h);
         }
-        h = fnv1a_bytes(h, &ch.reloc_count, sizeof(ch.reloc_count));
+        h = fnv1a64_seed(&ch.reloc_count, sizeof(ch.reloc_count), h);
         if (ch.reloc_count > 0 && ch.reloc_first <= v->relocs.count && ch.reloc_count <= v->relocs.count - ch.reloc_first)
-            h = fnv1a_bytes(h, v->relocs.data + ch.reloc_first, (size_t)ch.reloc_count * sizeof(PatchRelocRec));
+            h = fnv1a64_seed(v->relocs.data + ch.reloc_first, (size_t)ch.reloc_count * sizeof(PatchRelocRec), h);
     }
-    h = fnv1a_bytes(h, &enabled_count, sizeof(enabled_count));
+    h = fnv1a64_seed(&enabled_count, sizeof(enabled_count), h);
     if (any_grew) {
-        h = fnv1a_bytes(h, &v->grow_base, sizeof(v->grow_base));
-        h = fnv1a_bytes(h, &v->grow_align, sizeof(v->grow_align));
+        h = fnv1a64_seed(&v->grow_base, sizeof(v->grow_base), h);
+        h = fnv1a64_seed(&v->grow_align, sizeof(v->grow_align), h);
     }
     return h;
 }

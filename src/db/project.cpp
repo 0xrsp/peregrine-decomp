@@ -6,6 +6,7 @@
 #include "db/db.h"
 #include "db/store.h"
 #include "zc/fileio.h"
+#include "zc/pathsafe.h"
 #include "db/workspace.h"
 #include <windows.h>
 #include <stdio.h>
@@ -42,12 +43,9 @@ static const char* base_name(const char* path) {
     return path + dir_len(path);
 }
 
-static bool is_unsafe_path(const char* p) {
-    if (!p) return false;
-    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/')) return true;
-    if ((p[0] == '\\' || p[0] == '/') && p[1] == '?' && p[2] == '?' && (p[3] == '\\' || p[3] == '/')) return true;
-    return false;
-}
+// UNC / device / NT-namespace forms ("\\host", "\\?\", "\\.\", "\??\", any separator mix): never opened from a
+// project file (probing a network path leaks NTLM credentials).
+static bool is_unsafe_path(const char* p) { return path_is_network_form(p); }
 
 static bool is_pgdb_path(const char* path) {
     const size_t n = strlen(path);
@@ -75,6 +73,8 @@ static void resolve(const Project* pr, const char* rel, char* out, u32 cap) {
 // True when `rel` canonicalizes (via GetFullPathNameW) strictly inside the project file's directory.
 static bool resolves_in_project_dir(const Project* pr, const char* rel) {
     if (!rel || !rel[0] || is_unsafe_path(rel)) return false;
+    const char* colon = strchr(rel, ':');       // only a drive's ("C:\..."), no alternate data stream ("a:s.pgdb")
+    if (colon && (colon != rel + 1 || strchr(colon + 1, ':'))) return false;
     wchar_t wproj[1024], wproj_full[1024];
     if (!wide_from_utf8(wproj, ARRAY_COUNT(wproj), pr->path)) return false;
     const DWORD pn = GetFullPathNameW(wproj, ARRAY_COUNT(wproj_full), wproj_full, nullptr);

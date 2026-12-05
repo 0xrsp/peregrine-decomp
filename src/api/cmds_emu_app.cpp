@@ -7,6 +7,7 @@
 #include "api/api.h"
 #include "api/emu_app.h"
 #include "zc/file.h"
+#include "zc/fileio.h"
 #include "emu/win/apitrace.h"
 #include "target/tg_dump.h"
 #include "target/tg_sandbox.h"
@@ -437,16 +438,9 @@ bool cmd_emu_snapshot(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {
 
 // ---- dump ----
 
+// Atomic replace (zc/fileio.h): never written through a link planted at the path; a failed write keeps the old file.
 bool write_file(const char* path8, const u8* data, u32 size, char* err, u32 cap) {
-    wchar_t w[1024];
-    if (!wide_from_utf8(w, 1024, path8)) return snprintf(err, cap, "bad path"), false;
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return snprintf(err, cap, "can't create %s (error %lu)", path8, GetLastError()), false;
-    DWORD done = 0;
-    const BOOL ok = WriteFile(h, data, size, &done, nullptr);
-    CloseHandle(h);
-    if (!ok || done != size) return snprintf(err, cap, "can't write %s", path8), false;
-    return true;
+    return file_write_atomic_ex(path8, data, size, 0, err, cap);
 }
 
 bool cmd_emu_dump(CmdCtx* ctx, const CmdArgs* a, CmdOut* o) {

@@ -297,6 +297,34 @@ TEST(test_crecompile_search_dirs, "crecompile: compiler search folders") {
     RemoveDirectoryA(root);
 }
 
+// A compiler planted in the current folder never runs: a bare name found only there and a relative custom path both
+// count as missing; the same file by its absolute path is used.
+TEST(test_crecompile_safe_search, "crecompile: custom compiler never found in the current folder") {
+    wchar_t tmp[MAX_PATH], dir[MAX_PATH], exe[MAX_PATH], old_cwd[MAX_PATH];
+    const DWORD tn = GetTempPathW(MAX_PATH, tmp);
+    const DWORD cn = GetCurrentDirectoryW(MAX_PATH, old_cwd);
+    CHECK(tn && tn < MAX_PATH && cn && cn < MAX_PATH);
+    if (!tn || tn >= MAX_PATH || !cn || cn >= MAX_PATH) return;
+    _snwprintf_s(dir, _TRUNCATE, L"%spg_cc_plant_%lu", tmp, (unsigned long)GetCurrentProcessId());
+    _snwprintf_s(exe, _TRUNCATE, L"%s\\pg_planted_cc.exe", dir);
+    CreateDirectoryW(dir, nullptr);
+    HANDLE h = CreateFileW(exe, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    CHECK(SetCurrentDirectoryW(dir));
+    char summary[1024], abs8[1024];
+    recompile_detect_summary("pg_planted_cc.exe", nullptr, summary, sizeof(summary));
+    CHECKF(strstr(summary, "custom missing") != nullptr, "bare name found in the current folder: %s", summary);
+    recompile_detect_summary(".\\pg_planted_cc.exe", nullptr, summary, sizeof(summary));
+    CHECKF(strstr(summary, "custom missing") != nullptr, "relative path found in the current folder: %s", summary);
+    utf8_from_wide(abs8, sizeof(abs8), exe);
+    recompile_detect_summary(abs8, nullptr, summary, sizeof(summary));
+    CHECKF(strstr(summary, "custom (") != nullptr, "absolute path not found: %s", summary);
+    SetCurrentDirectoryW(old_cwd);
+    DeleteFileW(exe);
+    RemoveDirectoryW(dir);
+}
+
 TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)") {
     Program p = {};
     Analysis a = {};

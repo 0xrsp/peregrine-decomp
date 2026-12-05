@@ -2,6 +2,7 @@
 #include "app/decomp_pool.h"
 #include "app/ui.h"
 #include "zc/crash.h"
+#include "zc/fnv.h"
 #include "zc/jobs.h"
 #include "core/ram_budget.h"
 #include "zc/sort.h"
@@ -556,10 +557,10 @@ struct CWave {
 }  // namespace
 
 static u64 find_query_hash(const FindQuery* q) {
-    u64 h = 14695981039346656037ull ^ (q->match_case ? 1ull : 0ull);
+    u64 h = FNV1A64_BASIS ^ (q->match_case ? 1ull : 0ull);
     for (u32 k = 0; k < 2; ++k) {
-        h = (h ^ q->len[k]) * 1099511628211ull;
-        for (u32 i = 0; i < q->len[k]; ++i) h = (h ^ (u8)q->pat[k][i]) * 1099511628211ull;
+        h = (h ^ q->len[k]) * FNV1A64_PRIME;
+        h = fnv1a64_seed(q->pat[k], q->len[k], h);
     }
     return h ? h : 1ull;
 }

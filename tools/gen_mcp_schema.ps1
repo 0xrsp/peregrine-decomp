@@ -19,8 +19,8 @@ if (-not $Out) {
 
 if (-not $Cli) {
     $candidates = @(
-        (Join-Path $RepoRoot "build\release\peregrine-cli.exe"),
-        (Join-Path $RepoRoot "build\debug\peregrine-cli.exe")
+        (Join-Path $RepoRoot "build\sb-release\peregrine-cli.exe"),
+        (Join-Path $RepoRoot "build\sb-debug\peregrine-cli.exe")
     )
     # When running inside a git worktree without its own build/, fall back to the main repo's build/.
     $commonDir = (& git -C $RepoRoot rev-parse --git-common-dir 2>$null)
@@ -28,8 +28,8 @@ if (-not $Cli) {
         $resolvedCommon = if ([IO.Path]::IsPathRooted($commonDir)) { $commonDir } else { Join-Path $RepoRoot $commonDir }
         $mainRoot = Split-Path -Parent (Resolve-Path $resolvedCommon).Path
         $candidates += @(
-            (Join-Path $mainRoot "build\release\peregrine-cli.exe"),
-            (Join-Path $mainRoot "build\debug\peregrine-cli.exe")
+            (Join-Path $mainRoot "build\sb-release\peregrine-cli.exe"),
+            (Join-Path $mainRoot "build\sb-debug\peregrine-cli.exe")
         )
     }
     foreach ($c in $candidates) {

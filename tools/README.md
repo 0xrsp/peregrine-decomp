@@ -9,8 +9,7 @@ Generators whose output is committed as data. Built with everything (so they kee
 input (`--verify`; any difference fails the build step):
 
 ```
-cmake --preset release
-cmake --build --preset release --target typelibs
+simpbuild build -c release typelibs
 ```
 
 | Library | Input | How | ABI |
@@ -23,7 +22,7 @@ cmake --build --preset release --target typelibs
 
 Inputs come from the Windows SDK and MSVC headers that clang finds on its own (the same ones the build uses; SDK
 10.0.26100.0 when last generated). Intermediate files (`*.i`, clang layout dumps, the exported headers `*.h`) go to
-`build/<preset>/typelibs-gen/`.
+`build/sb-<config>/typelibs-gen/`.
 
 Size budget: the committed archives stay under ~10 MB in total (8.9 MB when last generated: 4.0 MB per Win32
 library, 0.4 MB per UCRT library, < 50 KB for the others). Headers left out of `win32.h` for size, with their cost
@@ -46,13 +45,13 @@ what a library contains.
 
 The analysis names statically linked library functions in stripped binaries with the signature sets in `data/sigs`
 (DESIGN.md §6.13). They are found next to the executable (`data/sigs`, `../data/sigs`, `../../data/sigs`, so a build
-under `build/<preset>/` uses the repository's copy) or in the directory named by `PEREGRINE_SIGS`; every set whose
+under `build/sb-<config>/` uses the repository's copy) or in the directory named by `PEREGRINE_SIGS`; every set whose
 format family and arch match the image is used. `--sigs <file.pgsig>` (CLI load option) or `apply-sigs <file>`
 adds a set, `--sigs none` turns signatures off.
 
 Regenerate the bundled MSVC sets after a toolset update (release build first):
 
-    cmake --build --preset release -- -j 6
+    simpbuild build -c release
     powershell -ExecutionPolicy Bypass -File tools/make_sigs.ps1
 
 The script takes the newest Visual Studio install (vswhere) and Windows SDK and builds one set per arch from the

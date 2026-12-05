@@ -1,0 +1,273 @@
+# Peregrine build manifest (simpbuild).
+# Build:
+#   simpbuild build                   (debug   -> build/sb-debug/)
+#   simpbuild build -c release        (release -> build/sb-release/)
+#   simpbuild build -c profile        (profile -> build/sb-profile/)
+#   simpbuild build -c release typelibs   (opt-in typelib regeneration)
+
+project peregrine-decomp
+cstd 11
+cxxstd 20
+
+# Debug builds always enable the in-process crash reporter (zc/crash.h).
+config debug
+    defines PG_CRASH_REPORT=1 ZC_CRASH_REPORT=1
+
+# Release codegen with full PDB for sampling profiler (--profile, DESIGN.md §6.20).
+config profile
+    cflags /O2 /Ob2 /DNDEBUG -MT /Z7
+    ldflags /INCREMENTAL:NO /DEBUG /OPT:REF /OPT:ICF
+
+# Optional hooks overridden by tools/build_fuzz.ps1 when building ASan + libFuzzer harnesses.
+set pg_core_extra_cflags
+set pg_core_extra_ldflags
+set pg_dep_extra_cflags
+
+# Common flags for all our targets. Baseline x86-64-v2 (SSE4.2 + POPCNT, Windows 11 24H2 floor);
+# AVX2 code is compiled per function (TARGET_AVX2 in core/types.h) and picked at run time.
+flags pg_flags
+    cflags /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus
+    defines _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
+
+flags pg_warnings
+    cflags /W4 -Wno-missing-field-initializers -Wno-unused-parameter
+
+# ---- Vendored third-party libraries (warnings off) ----
+
+# Zydis 4.1.1 (amalgamation: one header + one C file, Zycore included)
+lib zydis
+    src third_party/zydis/Zydis.c
+    public sysinclude third_party/zydis
+    public defines ZYDIS_STATIC_BUILD ZYCORE_STATIC_BUILD
+    cflags /W0 /clang:-march=x86-64-v2 /clang:-mtune=generic $(pg_dep_extra_cflags)
+
+# Dear ImGui, docking branch
+lib imgui
+    src third_party/imgui/imgui.cpp
+        third_party/imgui/imgui_draw.cpp
+        third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
+        third_party/imgui/backends/imgui_impl_win32.cpp
+        third_party/imgui/backends/imgui_impl_dx11.cpp
+    public sysinclude third_party/imgui third_party/imgui/backends
+    public defines IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS
+    use pg_flags
+    cflags /W0
+
+# LZMA SDK decoder (UEFI firmware volumes, .lzma streams)
+lib lzma
+    src third_party/lzma/LzmaDec.c third_party/lzma/Lzma2Dec.c
+    public sysinclude third_party/lzma
+    cflags /W0 /clang:-march=x86-64-v2 /clang:-mtune=generic $(pg_dep_extra_cflags)
+
+# zstd single-file library (SHF_COMPRESSED ELF sections, containers, embedded data, DcTextStore chunks)
+lib zstd
+    src third_party/zstd/zstd.c
+    public sysinclude third_party/zstd
+    cflags /W0 /clang:-march=x86-64-v2 /clang:-mtune=generic $(pg_dep_extra_cflags)
+
+# ARM VIXL (AArch64 A64 and AArch32 A32 + T32/Thumb-2 decoder, disassembler, encoder; no simulator)
+lib vixl
+    src third_party/vixl/src/code-buffer-vixl.cc
+        third_party/vixl/src/compiler-intrinsics-vixl.cc
+        third_party/vixl/src/cpu-features.cc
+        third_party/vixl/src/utils-vixl.cc
+        third_party/vixl/src/aarch32/assembler-aarch32.cc
+        third_party/vixl/src/aarch32/constants-aarch32.cc
+        third_party/vixl/src/aarch32/disasm-aarch32.cc
+        third_party/vixl/src/aarch32/instructions-aarch32.cc
+        third_party/vixl/src/aarch32/location-aarch32.cc
+        third_party/vixl/src/aarch32/macro-assembler-aarch32.cc
+        third_party/vixl/src/aarch32/operands-aarch32.cc
+        third_party/vixl/src/aarch64/assembler-aarch64.cc
+        third_party/vixl/src/aarch64/assembler-sve-aarch64.cc
+        third_party/vixl/src/aarch64/cpu-aarch64.cc
+        third_party/vixl/src/aarch64/cpu-features-auditor-aarch64.cc
+        third_party/vixl/src/aarch64/decoder-aarch64.cc
+        third_party/vixl/src/aarch64/disasm-aarch64.cc
+        third_party/vixl/src/aarch64/instructions-aarch64.cc
+        third_party/vixl/src/aarch64/macro-assembler-aarch64.cc
+        third_party/vixl/src/aarch64/macro-assembler-sve-aarch64.cc
+        third_party/vixl/src/aarch64/operands-aarch64.cc
+        third_party/vixl/src/aarch64/registers-aarch64.cc
+    public sysinclude third_party/vixl/src
+    public defines VIXL_CODE_BUFFER_MALLOC VIXL_INCLUDE_TARGET_AARCH64 VIXL_INCLUDE_TARGET_A32 VIXL_INCLUDE_TARGET_T32
+    use pg_flags
+    cflags /W0 -Wno-c++11-narrowing /FImap /clang:-march=x86-64-v2 /clang:-mtune=generic
+
+# libzcomms (git submodule): no /guard:cf (peregrine doesn't link with CFG and its sort/hash callbacks are hot).
+import sb/libzcomms.sb base third_party/libzcomms
+set zc_cfg
+
+flags zcomms
+    use zc_core zc_text zc_fs zc_os zc_net
+
+# TinyCC (libtcc): 4 standalone target DLLs placed next to executables and loaded on demand by src/export/tcc_driver.cpp.
+flags tcc_common
+    include third_party/tcc
+    defines ONE_SOURCE=1 LIBTCC_AS_DLL=1 _CRT_SECURE_NO_WARNINGS
+    cflags /W0 /clang:-march=x86-64-v2 /clang:-mtune=generic
+
+dll pg_tcc_x64_pe
+    src third_party/tcc/libtcc.c
+    defines TCC_TARGET_X86_64 TCC_TARGET_PE
+    use tcc_common
+
+dll pg_tcc_x86_pe
+    src third_party/tcc/libtcc.c
+    defines TCC_TARGET_I386 TCC_TARGET_PE
+    use tcc_common
+
+dll pg_tcc_x64_elf
+    src third_party/tcc/libtcc.c
+    defines TCC_TARGET_X86_64
+    use tcc_common
+
+dll pg_tcc_x86_elf
+    src third_party/tcc/libtcc.c
+    defines TCC_TARGET_I386
+    use tcc_common
+
+# ---- Build-time code / data generators ----
+
+exe pg-pack-data
+    src tools/pack_data.cpp
+    use zstd pg_flags pg_warnings
+
+exe pg-analysis-id
+    src tools/analysis_id.cpp
+    use zc_os zc_core pg_flags pg_warnings
+
+command pg_analysis_id
+    in src/**/*.cpp src/**/*.h src/**/*.c src/**/*.inc !src/app/** $(out:pg-analysis-id)
+    out generated/analysis_build_id.h
+    run $(out:pg-analysis-id) $(root) $(build)/generated/analysis_build_id.h
+    after pg-analysis-id
+
+set pg_embed_zst
+    $(build)/generated/embedded_data/PGDATA_SIG_MSVC_X64.zst
+    $(build)/generated/embedded_data/PGDATA_SIG_MSVC_X86.zst
+    $(build)/generated/embedded_data/PGDATA_SIG_NATIVEAOT_X64.zst
+    $(build)/generated/embedded_data/PGDATA_TL_WIN32_X64.zst
+    $(build)/generated/embedded_data/PGDATA_TL_WIN32_X86.zst
+    $(build)/generated/embedded_data/PGDATA_TL_UCRT_X64.zst
+    $(build)/generated/embedded_data/PGDATA_TL_UCRT_X86.zst
+    $(build)/generated/embedded_data/PGDATA_TL_POSIX_X64.zst
+    $(build)/generated/embedded_data/PGDATA_TL_POSIX_X86.zst
+    $(build)/generated/embedded_data/PGDATA_TL_UEFI_X64.zst
+    $(build)/generated/embedded_data/PGDATA_TL_DARWIN_X64.zst
+
+set pg_embed_gui_zst
+    $(build)/generated/embedded_data/PGDATA_FONT_INTER_REGULAR.zst
+    $(build)/generated/embedded_data/PGDATA_FONT_INTER_MEDIUM.zst
+
+command pg_embedded_data
+    in data/sigs/msvc_x64.pgsig
+       data/sigs/msvc_x86.pgsig
+       data/sigs/runtime/nativeaot_x64.pgsig
+       data/typelibs/win32-x64.pgtypes
+       data/typelibs/win32-x86.pgtypes
+       data/typelibs/ucrt-x64.pgtypes
+       data/typelibs/ucrt-x86.pgtypes
+       data/typelibs/posix-x64.pgtypes
+       data/typelibs/posix-x86.pgtypes
+       data/typelibs/uefi-x64.pgtypes
+       data/typelibs/darwin-x64.pgtypes
+       third_party/inter/Inter-Regular.ttf
+       third_party/inter/Inter-Medium.ttf
+       $(out:pg-pack-data)
+    out generated/embedded_data.rc
+        generated/embedded_gui_data.rc
+        generated/embedded_data/embedded_sizes.inc
+        generated/embedded_data/PGDATA_SIG_MSVC_X64.zst
+        generated/embedded_data/PGDATA_SIG_MSVC_X86.zst
+        generated/embedded_data/PGDATA_SIG_NATIVEAOT_X64.zst
+        generated/embedded_data/PGDATA_TL_WIN32_X64.zst
+        generated/embedded_data/PGDATA_TL_WIN32_X86.zst
+        generated/embedded_data/PGDATA_TL_UCRT_X64.zst
+        generated/embedded_data/PGDATA_TL_UCRT_X86.zst
+        generated/embedded_data/PGDATA_TL_POSIX_X64.zst
+        generated/embedded_data/PGDATA_TL_POSIX_X86.zst
+        generated/embedded_data/PGDATA_TL_UEFI_X64.zst
+        generated/embedded_data/PGDATA_TL_DARWIN_X64.zst
+        generated/embedded_data/PGDATA_FONT_INTER_REGULAR.zst
+        generated/embedded_data/PGDATA_FONT_INTER_MEDIUM.zst
+    run $(out:pg-pack-data) $(root) $(build)/generated
+    after pg-pack-data
+
+# ---- Core library ----
+
+# Everything under src/ except the GUI (src/app/). /WHOLEARCHIVE keeps CMD_REGISTER static-init rows (src/api/api.h).
+lib peregrine_core
+    src src/**/*.cpp src/**/*.c !src/app/**
+    public include src
+    include $(build)/generated $(build)/generated/embedded_data
+    public use pg_flags zcomms
+    use pg_warnings zydis lzma zstd vixl
+    cflags $(pg_core_extra_cflags)
+    public ldflags /WHOLEARCHIVE:$(out:peregrine_core) $(pg_core_extra_ldflags)
+    after pg_analysis_id pg_embedded_data pg_tcc_x64_pe pg_tcc_x86_pe pg_tcc_x64_elf pg_tcc_x86_elf
+
+# ---- Executables ----
+
+exe peregrine windows
+    src src/app/*.cpp !src/app/main_cli.cpp
+        src/app/gui.rc
+        $(build)/generated/embedded_data.rc
+        $(build)/generated/embedded_gui_data.rc
+    rcdeps src/app/peregrine.ico src/app/app.manifest $(pg_embed_zst) $(pg_embed_gui_zst)
+    use peregrine_core zc_ui imgui pg_flags pg_warnings
+    syslibs d3d11 dxgi dwmapi comdlg32 shell32
+    ldflags /MANIFEST:NO /DEPENDENTLOADFLAG:0x800
+    after pg_embedded_data
+
+exe peregrine-cli
+    src src/app/main_cli.cpp
+        src/app/app.rc
+        $(build)/generated/embedded_data.rc
+    rcdeps src/app/peregrine.ico src/app/app.manifest $(pg_embed_zst)
+    use peregrine_core pg_flags pg_warnings
+    ldflags /MANIFEST:NO /DEPENDENTLOADFLAG:0x800
+    after pg_embedded_data
+
+exe pg-decomp
+    src tools/decomp_dev.cpp
+    use peregrine_core pg_flags pg_warnings
+
+exe pg-diff
+    src tools/diff_dev.cpp
+    use peregrine_core pg_flags pg_warnings
+
+exe pg-mktypelib
+    src tools/mktypelib.cpp
+    use peregrine_core pg_flags pg_warnings
+
+# ---- Test fixtures & test runner ----
+
+command fixtures
+    in tests/fixtures/** tests/data/** tools/build_fixtures.ps1
+    out fixtures/.stamp
+    run powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(root)/tools/build_fixtures.ps1 -Root $(root) -BuildDir $(build)
+
+exe peregrine-tests
+    src tests/*.cpp
+        src/app/listing.cpp
+        src/app/stack_names.cpp
+        src/app/find_text.cpp
+        src/app/decomp_text.cpp
+        $(build)/generated/embedded_data.rc
+    include tests
+    rcdeps $(pg_embed_zst)
+    defines PG_FIXTURE_DIR="$(build)/fixtures" PG_SOURCE_DIR="$(root)" PG_MANAGED_FIXTURE_DIR="$(root)/tests/fixtures/managed"
+    use peregrine_core pg_flags pg_warnings
+    ldflags /STACK:33554432
+    after fixtures pg_embedded_data peregrine-cli
+
+# ---- Opt-in targets ----
+
+command typelibs
+    manual
+    in tools/typelibs/** tools/build_typelibs.ps1 $(out:pg-mktypelib)
+    out typelibs-gen/.stamp
+    run powershell.exe -NoProfile -ExecutionPolicy Bypass -File $(root)/tools/build_typelibs.ps1 -Root $(root) -BuildDir $(build) -Tool $(out:pg-mktypelib)
+    after pg-mktypelib

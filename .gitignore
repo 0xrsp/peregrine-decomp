@@ -5,7 +5,6 @@ out/
 .vscode/
 .cache/
 *.user
-CMakeUserPresets.json
 compile_commands.json
 .claude/worktrees/
 imgui.ini

@@ -1,8 +1,8 @@
 # Regenerates the bundled library signature sets (data/sigs/*.pgsig) from the local Visual Studio + Windows SDK
 # static libraries. Run from the repository root after a release build:
-#   powershell -ExecutionPolicy Bypass -File tools/make_sigs.ps1 [-Cli build/release/peregrine-cli.exe]
+#   powershell -ExecutionPolicy Bypass -File tools/make_sigs.ps1 [-Cli build/sb-release/peregrine-cli.exe]
 param(
-    [string]$Cli = "build/release/peregrine-cli.exe",
+    [string]$Cli = "build/sb-release/peregrine-cli.exe",
     [string]$Out = "data/sigs"
 )
 $ErrorActionPreference = "Stop"

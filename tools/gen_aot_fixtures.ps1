@@ -1,4 +1,4 @@
-# Builds the NativeAOT and GraalVM native-image fixtures (docs/MANAGED.md §3.6 / §3.7) into the uncommitted corpus:
+﻿# Builds the NativeAOT and GraalVM native-image fixtures (docs/MANAGED.md §3.6 / §3.7) into the uncommitted corpus:
 #   .corpus\aot\nao_net{8,9,10}_{st,nost}.exe      .NET NativeAOT, with / without stack-trace metadata (StackTraceSupport)
 #   .corpus\graal\gvm{21,25}_{plain,g}.exe (+ .pdb) GraalVM CE native-image, without / with -g
 # The images are 0.8-15 MB: tools/slim_fixtures.py then commits nao_* as they are and gvm25_g (+ .pdb) /
@@ -7,7 +7,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\gen_aot_fixtures.ps1 [-Only nao|graal|sigs] [-Out <corpus>]
 #       [-Toolchains <checkout>\tools\toolchains.ps1]   (a git worktree has no .toolchains: point at the main checkout)
 #   -Only sigs: rebuilds data\sigs\runtime\nativeaot_x64.pgsig from the NativeAOT runtime libraries in the NuGet
-#   cache (after the nao fixtures restored them) with build\release\peregrine-cli.exe.
+#   cache (after the nao fixtures restored them) with build\sb-release\peregrine-cli.exe.
 #
 # Needs the portable toolchains (.toolchains, run through tools\toolchains.ps1), network access for the first
 # NuGet restore of the ILCompiler packages, and Visual Studio's C++ tools: both NativeAOT and native-image link
@@ -98,7 +98,7 @@ if (-not $Only -or $Only -ieq "sigs") {
     # Runtime helper signatures (Rhp*, GC, write barriers) of every .NET major the fixtures cover: ILCompiler 8 / 9
     # keep the runtime in runtime.win-x64.microsoft.dotnet.ilcompiler\<v>\sdk, .NET 10 in the NativeAOT runtime pack.
     $nuget = Join-Path $tcRoot ".toolchains\cache\nuget"
-    $cli = Join-Path $root "build\release\peregrine-cli.exe"
+    $cli = Join-Path $root "build\sb-release\peregrine-cli.exe"
     $inputs = @(); $vers = @()
     foreach ($major in "8", "9", "10") {
         $cands = @()

@@ -1,7 +1,7 @@
 # peregrine-decomp
 
 Native Windows reverse-engineering tool (disassembler + analysis + decompiler) with a GUI, a CLI and an MCP
-server for agents. C++ / CMake / clang-cl, Zydis for x86 decoding, Dear ImGui (docking) for the GUI.
+server for agents. C++ / simpbuild / clang-cl, Zydis for x86 decoding, Dear ImGui (docking) for the GUI.
 Architecture and knowledge live in [docs/DESIGN.md](docs/DESIGN.md) — read it first and keep it updated
 (decision log §12, measured notes §14); source comments cite its sections. What is left to do (and the open
 questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them when they land. Conventions follow
@@ -30,9 +30,9 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
   with a warning, never crashes or hangs.
 - New operations: one function + one row in the command table (`src/api/`, M3) — CLI, MCP and the GUI
   palette all come from it.
-- No central lists to edit: CMake picks up sources per directory by glob (`src/<area>/**` joins `peregrine_core`,
-  `src/app/*.cpp` the GUI, `tests/*.cpp` the test runner; extra build pieces in `cmake/*.cmake`, fixtures in
-  `tests/fixtures/*.cmake`), tests self-register with `TEST(fn, "label")` (`tests/test.h`) and commands with
+- No central lists to edit: `simpbuild.sb` picks up sources by glob (`src/**/*.cpp` excluding `src/app/**` joins
+  `peregrine_core`, `src/app/*.cpp` the GUI, `tests/*.cpp` the test runner; fixture build rules live in
+  `tools/build_fixtures.ps1`), tests self-register with `TEST(fn, "label")` (`tests/test.h`) and commands with
   `CMD_REGISTER(desc)` (`src/api/api.h`; `peregrine_core` links with `/WHOLEARCHIVE` so they are kept).
 - ODR: types local to one `.cpp` go in an anonymous namespace; header types are unique project-wide (area prefix
   when a short name is taken: `DcTok`, `LsTok`, `PpTok`). Same-named types in two files silently share inline /
@@ -45,23 +45,23 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
 
 ## Build
 
-- CMake + Ninja + clang-cl + lld (see DESIGN.md §3), no vcvars needed:
-  `cmake --preset release` then `cmake --build --preset release -- -j 6` (or `debug`). Keep `-j 6` and never
-  run two heavy builds at once.
-- Keep both presets warning-free.
-- Tests: `build/release/peregrine-tests.exe` (unit checks, fixture accuracy vs PDB procedures, quick fuzz;
+- simpbuild + clang-cl + lld (see DESIGN.md §3), no vcvars needed:
+  `simpbuild build -c release` (writes `build/sb-release/`) or `simpbuild build` (debug, writes `build/sb-debug/`).
+  simpbuild shares a machine-wide job limit across concurrent builds and caches objects across git worktrees.
+- Keep both debug and release builds warning-free.
+- Tests: `build/sb-release/peregrine-tests.exe` (unit checks, fixture accuracy vs PDB procedures, quick fuzz;
   `-v` lists every missed / extra function, `--fuzz N [seed]` for a long fuzz run). Tests run in parallel, one
   process each (`-j 1`: in-process): no dependence on other tests, unique names for files they write. Fixtures in
-  `tests/fixtures/` are compiled by the build (x64 / x86, /O2 / /Od) with maps and PDB symbol dumps
-  (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp` and the
-  numbers in DESIGN.md §14. Must pass before committing finished work.
+  `tests/fixtures/` are compiled by the build (`tools/build_fixtures.ps1`, x64 / x86, /O2 / /Od) with maps and PDB
+  symbol dumps (`llvm-pdbutil`). When analysis accuracy changes, update the thresholds in `tests/test_fixtures.cpp`
+  and the numbers in DESIGN.md §14. Must pass before committing finished work.
 - Verify with the CLI: `peregrine-cli info <file>` (directories, analysis summary, timings), `funcs`,
   `disasm <file> [--at <va|name>] [--count N | --func]`, `xrefs <file> <va|name>`, `strings`, `imports`,
   `exports`, `segments` (`--filter S` on lists).
-- Speed work: `cmake --preset profile`, then `build/profile/peregrine-cli bench <dlls> --output base.toon` before and
-  `--baseline base.toon` after (flags changed output); `--profile F.toon` on any command writes a sampling profile
-  (DESIGN.md §6.20). Output must stay identical unless the change is meant to alter it.
-- GUI: `build/release/peregrine.exe [file]`. Analysis runs on a worker thread (`app/session.*`), panels are in
+- Speed work: `simpbuild build -c profile`, then `build/sb-profile/peregrine-cli bench <dlls> --output base.toon`
+  before and `--baseline base.toon` after (flags changed output); `--profile F.toon` on any command writes a sampling
+  profile (DESIGN.md §6.20). Output must stay identical unless the change is meant to alter it.
+- GUI: `build/sb-release/peregrine.exe [file]`. Analysis runs on a worker thread (`app/session.*`), panels are in
   `app/views.*`.
 - Screenshots of the GUI for checking: capture only the app window (PrintWindow), never the whole screen.
 - Hotkeys: one table in `src/app/hotkeys.cpp` (commands, chords, scopes). The menus and the F1 window print
@@ -69,7 +69,7 @@ questions) is in [docs/PLAN.md](docs/PLAN.md): add items there and remove them w
 - Test GUI keys with the dev flags, not a real keyboard:
   `peregrine.exe <file> --keys "G type:<addr> Enter @ Alt+Left @" --state-out <file> --exit` (`@` = state line).
   Never read the user's clipboard (scripts capture copies internally) and never close a Peregrine window the
-  user has open — build/test with the other preset if the exe is locked.
+  user has open — build/test with the other config if the exe is locked.
 - Don't rewrite source files through PowerShell `Get-Content`/`Set-Content` (garbles UTF-8). Use the Edit tool
   or `[IO.File]::ReadAllText/WriteAllText`.
 - Vendored code in `third_party/` is never edited by hand (libzcomms: change it upstream, then bump the submodule); update procedure in `third_party/README.md`.

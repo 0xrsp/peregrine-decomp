@@ -731,6 +731,7 @@ const FileDialogSpec* views_file_dialog_spec(u8 kind) {
         { L"Extract member", L"All files\0*.*\0", nullptr, true },
         { L"Extract every member into a folder", nullptr, nullptr, false, true },
         { L"Save patched binary as", L"Executables (*.exe;*.dll)\0*.exe;*.dll\0All files\0*.*\0", L"exe", true },
+        { L"Add a compiler search folder", nullptr, nullptr, false, true },
     };
     return kind < FD_COUNT ? &specs[kind] : &specs[0];
 }
@@ -765,6 +766,12 @@ void views_file_chosen(u8 kind, const wchar_t* path) {
             break;
         case FD_EXTRACT_MEMBER: case FD_EXTRACT_ALL: mg_members_file_chosen(kind, path); break;
         case FD_CHOOSE_PATCH_OUTPUT: patch_ui_output_chosen(path); break;
+        case FD_COMPILER_DIR: {
+            char path8[3 * 1024];
+            utf8_from_wide(path8, sizeof(path8), path);
+            settings_add_compiler_dir(path8);
+            break;
+        }
         default: break;
     }
 }
@@ -1782,7 +1789,7 @@ static void script_frame(bool* quit) {
     }
     if (!strncmp(tok, "file:", 5)) {               // file:<kind>:<path>, what a file dialog would pick
         static const char* const kinds[FD_COUNT] = { "", "diff", "openas", "listing", "json", "binexport", "patched", "symbols", "memmap", "project",
-                                                     "extract", "extractall", "patchout" };
+                                                     "extract", "extractall", "patchout", "compilerdir" };
         const char* colon = strchr(tok + 5, ':');
         for (u8 k = 1; colon && k < FD_COUNT; ++k)
             if (!strncmp(tok + 5, kinds[k], colon - (tok + 5)) && strlen(kinds[k]) == (size_t)(colon - (tok + 5))) {

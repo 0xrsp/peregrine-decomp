@@ -24,6 +24,8 @@ const char* recompile_backend_name(u8 backend);
 struct RecompileOpts {
     u8 backend = RECOMP_AUTO;
     const char* custom_compiler = nullptr;  // optional explicit compiler executable path (UTF-8)
+    const char* search_dirs = nullptr;      // optional extra compiler folders, ';'-separated (UTF-8), searched
+                                            // before PATH: <dir>\<exe> or <dir>\bin\<exe>
     u8 opt_level = 2;                       // 0, 1, or 2
     bool prefer_in_place = true;            // patch in-place if the compiled code fits the original function
 };
@@ -47,7 +49,7 @@ struct RecompileResult {
 void recompile_result_free(RecompileResult* r);
 
 // Detects available compiler backends and writes a short human-readable summary into `buf`.
-void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap);
+void recompile_detect_summary(const char* custom_compiler, const char* search_dirs, char* buf, u32 cap);
 
 // Computes the contiguous byte length of `func_idx` starting at `a->funcs[func_idx].start` (up to its end
 // or the start of any interleaved function/gap) for in-place patching / trampoline sizing.

@@ -3289,6 +3289,12 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   validation; `mcp --attach` only accepts `\\.\pipe\` names and relays bytes exactly; the GUI's MCP pipe carries
   an integrity label at the GUI's own level, so an elevated GUI no longer takes requests from non-elevated
   processes (`PIPE_SERVER_NO_INTEGRITY_LABEL` would restore that; kept off on purpose).
+- 2026-12-05 — C recompiler compiler lookup (`export/crecompile.cpp` `find_compiler`): custom compiler path, then
+  the user's search folders (Settings > Decompiler, `CompilerSearchPaths` in peregrine.ini, `;`-separated,
+  `<dir>\<exe>` or `<dir>\bin\<exe>`), then PATH; clang / clang-cl also in `Program Files\LLVM\bin`; cl.exe last
+  from the newest Visual Studio with the C++ tools (vswhere, once per process), `bin\Hostx64\<x64|x86>` by the
+  binary's arch. That cl runs without vcvars: the generated source includes no headers and is only compiled (`/c`).
+  The old `C:\software\clang*` probe (one dev machine's layout) is gone.
 
 ## 13. Open questions
 

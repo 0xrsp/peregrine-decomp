@@ -182,7 +182,7 @@ void listing_context_menu(Rva item, bool c_view = false);    // right-click menu
 enum FileDialogKind : u8 {
     FD_NONE, FD_DIFF, FD_OPEN_AS, FD_EXPORT_LISTING, FD_EXPORT_JSON, FD_EXPORT_BINEXPORT, FD_EXPORT_PATCHED,
     FD_IMPORT_SYMBOLS, FD_MEMMAP_FILE, FD_SAVE_PROJECT, FD_EXTRACT_MEMBER, FD_EXTRACT_ALL /* a folder */,
-    FD_CHOOSE_PATCH_OUTPUT, FD_COUNT
+    FD_CHOOSE_PATCH_OUTPUT, FD_COMPILER_DIR /* a folder */, FD_COUNT
 };
 void ui_request_file_dialog(u8 kind);   // the shell runs the OS dialog between frames, then views_file_chosen
 bool export_ui_save(u8 kind, const wchar_t* path);      // FD_EXPORT_* / FD_IMPORT_SYMBOLS

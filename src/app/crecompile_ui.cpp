@@ -63,8 +63,8 @@ struct CrecompileState {
     char warn[2048];
     char preview_status[512];
     Vec<char> preview_asm;
-    char toolchain_summary[512];
-    char cached_compiler_path[512];
+    char toolchain_summary[2048];
+    u32 cached_compiler_hash;
     bool toolchain_probed;
     // Background test compile.
     CrBgJob bg;
@@ -131,11 +131,22 @@ static u32 resolve_func_idx(const Session* s, u32 hint_idx, Rva func_rva) {
     return an_func_at(s->an, func_rva);
 }
 
+static u32 hash_str(const char* s, u32 h = 2166136261u) {
+    for (; *s; ++s) h = (h ^ (u8)*s) * 16777619u;
+    return h;
+}
+
+// Changes when the custom compiler or the search folders change (re-detect, re-compile).
+static u32 compiler_settings_hash() {
+    return hash_str(g_settings.compiler_dirs, hash_str(g_settings.compiler_path) ^ ';');
+}
+
 static void refresh_toolchain_summary() {
-    if (s_state.toolchain_probed && strcmp(s_state.cached_compiler_path, g_settings.compiler_path) == 0) return;
-    strncpy_s(s_state.cached_compiler_path, g_settings.compiler_path, _TRUNCATE);
+    const u32 h = compiler_settings_hash();
+    if (s_state.toolchain_probed && s_state.cached_compiler_hash == h) return;
+    s_state.cached_compiler_hash = h;
     const char* custom = g_settings.compiler_path[0] ? g_settings.compiler_path : nullptr;
-    recompile_detect_summary(custom, s_state.toolchain_summary, sizeof(s_state.toolchain_summary));
+    recompile_detect_summary(custom, g_settings.compiler_dirs, s_state.toolchain_summary, sizeof(s_state.toolchain_summary));
     s_state.toolchain_probed = true;
 }
 
@@ -287,6 +298,7 @@ static RecompileOpts make_opts() {
     RecompileOpts opts = {};
     opts.backend = s_state.backend < RECOMP_BACKEND_COUNT ? s_state.backend : (u8)RECOMP_AUTO;
     opts.custom_compiler = g_settings.compiler_path[0] ? g_settings.compiler_path : nullptr;
+    opts.search_dirs = g_settings.compiler_dirs[0] ? g_settings.compiler_dirs : nullptr;
     opts.opt_level = s_state.opt_level <= 2 ? s_state.opt_level : 2u;
     opts.prefer_in_place = s_state.prefer_in_place;
     return opts;
@@ -305,11 +317,6 @@ static GrowCursor grow_cursor(const Session* s, Rva* suggested_out, u32* align_o
 
 constexpr f64 CR_DEBOUNCE = 0.5;       // seconds without changes before a test compile starts
 
-static u32 hash_str(const char* s) {
-    u32 h = 2166136261u;
-    for (; *s; ++s) h = (h ^ (u8)*s) * 16777619u;
-    return h;
-}
 
 static CrKey current_key(const Session* s) {
     CrKey k = {};
@@ -317,7 +324,7 @@ static CrKey current_key(const Session* s) {
     k.db_version = s->db.version;
     k.generation = s->generation;
     k.func_rva = s_state.func_rva;
-    k.compiler_hash = hash_str(g_settings.compiler_path);
+    k.compiler_hash = compiler_settings_hash();
     k.backend = s_state.backend;
     k.opt_level = s_state.opt_level;
     k.prefer_in_place = s_state.prefer_in_place;

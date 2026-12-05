@@ -34,6 +34,7 @@ struct Settings {
     bool unload_distant;        // unload decompiled functions outside near listing views to stay at RAM limit
     u8 compiler_backend;        // RecompileBackend (export/crecompile.h): 0 = RECOMP_AUTO
     char compiler_path[512];    // optional custom compiler executable path (UTF-8)
+    char compiler_dirs[2048];   // extra compiler folders, ';'-separated (UTF-8), searched before PATH
 };
 extern Settings g_settings;
 
@@ -46,4 +47,5 @@ void settings_remove_recent(const char* path8);
 void settings_clear_recent();
 void settings_reset_defaults();             // reset user preferences without wiping placement, layout, or recent files
 void settings_dirty();                      // something in g_settings changed: save soon
+void settings_add_compiler_dir(const char* dir8);   // appends a compiler search folder (skips duplicates)
 void settings_save();                       // write now (on exit, before ImGui shuts down)

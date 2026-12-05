@@ -164,8 +164,8 @@ TEST(test_crecompile_helpers, "crecompile: span, prepare, detect, errors") {
     CHECK(!strcmp(recompile_backend_name(RECOMP_GCC), "gcc"));
     CHECK(!strcmp(recompile_backend_name(RECOMP_TCC), "tcc"));
 
-    char summary[256] = {};
-    recompile_detect_summary(nullptr, summary, sizeof(summary));
+    char summary[2048] = {};
+    recompile_detect_summary(nullptr, nullptr, summary, sizeof(summary));
     CHECK(summary[0] != 0);
 
     Program p = {};
@@ -238,6 +238,51 @@ TEST(test_crecompile_helpers, "crecompile: span, prepare, detect, errors") {
     }
 
     close_fx(&p, &a, &db);
+}
+
+// User compiler folders come before PATH: <dir>\<exe> or <dir>\bin\<exe>; quotes, blanks, trailing slashes and
+// empty entries in the ';' list are ignored. The "compilers" here are empty files: detection only checks existence.
+TEST(test_crecompile_search_dirs, "crecompile: compiler search folders") {
+    char tmp[MAX_PATH], root[MAX_PATH + 64], a[MAX_PATH + 64], b[MAX_PATH + 64], b_bin[MAX_PATH + 64];
+    GetTempPathA(sizeof(tmp), tmp);
+    snprintf(root, sizeof(root), "%spg_cdirs_%lu", tmp, (unsigned long)GetCurrentProcessId());
+    snprintf(a, sizeof(a), "%s\\a", root);
+    snprintf(b, sizeof(b), "%s\\b", root);
+    snprintf(b_bin, sizeof(b_bin), "%s\\bin", b);
+    CreateDirectoryA(root, nullptr);
+    CreateDirectoryA(a, nullptr);
+    CreateDirectoryA(b, nullptr);
+    CreateDirectoryA(b_bin, nullptr);
+    char clang[MAX_PATH + 96], gcc[MAX_PATH + 96];
+    snprintf(clang, sizeof(clang), "%s\\clang.exe", a);
+    snprintf(gcc, sizeof(gcc), "%s\\gcc.exe", b_bin);
+    auto touch = [](const char* path) {
+        HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        CloseHandle(h);
+        return true;
+    };
+    CHECK(touch(clang));
+    CHECK(touch(gcc));
+
+    char dirs[1024], summary[4096], want[MAX_PATH + 128];
+    snprintf(dirs, sizeof(dirs), " \"%s\\\" ;;%s/ ", a, b);
+    recompile_detect_summary(nullptr, dirs, summary, sizeof(summary));
+    snprintf(want, sizeof(want), "clang (%s)", clang);
+    CHECKF(strstr(summary, want) != nullptr, "missing '%s' in: %s", want, summary);
+    snprintf(want, sizeof(want), "gcc (%s)", gcc);
+    CHECKF(strstr(summary, want) != nullptr, "missing '%s' in: %s", want, summary);
+
+    // A bare custom compiler name is looked up in the folders too.
+    recompile_detect_summary("clang.exe", dirs, summary, sizeof(summary));
+    CHECKF(strstr(summary, "custom (clang.exe)") != nullptr, "custom not found: %s", summary);
+
+    DeleteFileA(clang);
+    DeleteFileA(gcc);
+    RemoveDirectoryA(b_bin);
+    RemoveDirectoryA(b);
+    RemoveDirectoryA(a);
+    RemoveDirectoryA(root);
 }
 
 TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)") {

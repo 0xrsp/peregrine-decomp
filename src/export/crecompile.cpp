@@ -808,8 +808,40 @@ bool search_path_w(const wchar_t* exe, wchar_t* out, u32 cap) {
     return SearchPathW(nullptr, exe, nullptr, cap, out, nullptr) != 0;
 }
 
-bool find_llvm_exe(const wchar_t* exe, wchar_t* out, u32 cap) {
-    if (search_path_w(exe, out, cap)) return true;
+// `exe` in the user's compiler folders (RecompileOpts::search_dirs: ';'-separated, UTF-8), as `<dir>\<exe>` or
+// `<dir>\bin\<exe>` (so a toolchain's root folder works too).
+bool find_in_dirs(const char* dirs, const wchar_t* exe, wchar_t* out, u32 cap) {
+    if (!dirs) return false;
+    for (const char* p = dirs; *p;) {
+        const char* end = strchr(p, ';');
+        if (!end) end = p + strlen(p);
+        const char* a = p;
+        const char* b = end;
+        p = *end ? end + 1 : end;
+        while (a < b && (*a == ' ' || *a == '\t' || *a == '"')) ++a;
+        while (b > a && (b[-1] == ' ' || b[-1] == '\t' || b[-1] == '"' || b[-1] == '\\' || b[-1] == '/')) --b;
+        if (a == b || b - a >= 1024) continue;
+        char dir8[1024];
+        memcpy(dir8, a, (size_t)(b - a));
+        dir8[b - a] = 0;
+        wchar_t dir[1024];
+        if (!wide_from_utf8(dir, ARRAY_COUNT(dir), dir8)) continue;
+        _snwprintf_s(out, cap, _TRUNCATE, L"%s\\%s", dir, exe);
+        if (file_exists_w(out)) return true;
+        _snwprintf_s(out, cap, _TRUNCATE, L"%s\\bin\\%s", dir, exe);
+        if (file_exists_w(out)) return true;
+    }
+    out[0] = 0;
+    return false;
+}
+
+// The user's compiler folders first, then PATH.
+bool find_exe(const char* dirs, const wchar_t* exe, wchar_t* out, u32 cap) {
+    return find_in_dirs(dirs, exe, out, cap) || search_path_w(exe, out, cap);
+}
+
+bool find_llvm_exe(const char* dirs, const wchar_t* exe, wchar_t* out, u32 cap) {
+    if (find_exe(dirs, exe, out, cap)) return true;
     static const wchar_t* const FIXED[] = {
         L"C:\\Program Files\\LLVM\\bin",
         L"C:\\Program Files (x86)\\LLVM\\bin",
@@ -923,7 +955,7 @@ const char* compiler_kind_label(CompilerKind k) {
     }
 }
 
-bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format format,
+bool find_compiler(u8 backend, const char* custom_compiler, const char* search_dirs, Arch arch, Format format,
                    CompilerSpec* out, char* err, u32 err_cap) {
     *out = {};
     const bool is_pe = format == FMT_PE;
@@ -944,7 +976,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
         wide_from_utf8(wpath, ARRAY_COUNT(wpath), custom_compiler);
         if (file_exists_w(wpath)) {
             wcsncpy_s(out->path, wpath, _TRUNCATE);
-        } else if (!search_path_w(wpath, out->path, ARRAY_COUNT(out->path))) {
+        } else if (!find_exe(search_dirs, wpath, out->path, ARRAY_COUNT(out->path))) {
             snprintf(err, err_cap, "custom compiler not found: %s", custom_compiler);
             return false;
         }
@@ -954,7 +986,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     }
 
     auto try_clang = [&]() -> bool {
-        if (find_llvm_exe(L"clang.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (find_llvm_exe(search_dirs, L"clang.exe", out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_CLANG;
             strncpy_s(out->label, "clang", _TRUNCATE);
             return true;
@@ -963,7 +995,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     };
     auto try_clang_cl = [&]() -> bool {
         if (!is_pe) return false;
-        if (find_llvm_exe(L"clang-cl.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (find_llvm_exe(search_dirs, L"clang-cl.exe", out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_CLANG_CL;
             strncpy_s(out->label, "clang-cl", _TRUNCATE);
             return true;
@@ -971,7 +1003,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
         return false;
     };
     auto try_gcc = [&]() -> bool {
-        if (search_path_w(L"gcc.exe", out->path, ARRAY_COUNT(out->path))) {
+        if (find_exe(search_dirs, L"gcc.exe", out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_GCC;
             strncpy_s(out->label, "gcc", _TRUNCATE);
             return true;
@@ -980,7 +1012,7 @@ bool find_compiler(u8 backend, const char* custom_compiler, Arch arch, Format fo
     };
     auto try_cl = [&]() -> bool {
         if (!is_pe) return false;
-        if (search_path_w(L"cl.exe", out->path, ARRAY_COUNT(out->path)) ||
+        if (find_exe(search_dirs, L"cl.exe", out->path, ARRAY_COUNT(out->path)) ||
             find_vs_cl(arch, out->path, ARRAY_COUNT(out->path))) {
             out->kind = CK_CL;
             strncpy_s(out->label, "msvc-cl", _TRUNCATE);
@@ -2482,11 +2514,11 @@ void recompile_result_free(RecompileResult* r) {
     *r = {};
 }
 
-void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap) {
+void recompile_detect_summary(const char* custom_compiler, const char* search_dirs, char* buf, u32 cap) {
     if (!buf || !cap) return;
     buf[0] = 0;
 
-    char parts[512] = {};
+    char parts[2048] = {};
     u32 pos = 0;
     auto add_part = [&](const char* fmt, ...) {
         if (pos + 4 >= sizeof(parts)) return;
@@ -2501,27 +2533,26 @@ void recompile_detect_summary(const char* custom_compiler, char* buf, u32 cap) {
     if (custom_compiler && custom_compiler[0]) {
         wchar_t wp[1024] = {}, found[1024] = {};
         wide_from_utf8(wp, ARRAY_COUNT(wp), custom_compiler);
-        if (file_exists_w(wp) || search_path_w(wp, found, ARRAY_COUNT(found)))
+        if (file_exists_w(wp) || find_exe(search_dirs, wp, found, ARRAY_COUNT(found)))
             add_part("custom (%s)", custom_compiler);
         else
             add_part("custom missing (%s)", custom_compiler);
     }
 
     wchar_t p[1024] = {};
-    if (find_llvm_exe(L"clang.exe", p, ARRAY_COUNT(p))) {
-        char u[512] = {};
+    char u[1024] = {};
+    if (find_llvm_exe(search_dirs, L"clang.exe", p, ARRAY_COUNT(p))) {
         utf8_from_wide(u, sizeof(u), p);
         add_part("clang (%s)", u);
-    } else if (find_llvm_exe(L"clang-cl.exe", p, ARRAY_COUNT(p))) {
-        char u[512] = {};
+    } else if (find_llvm_exe(search_dirs, L"clang-cl.exe", p, ARRAY_COUNT(p))) {
         utf8_from_wide(u, sizeof(u), p);
         add_part("clang-cl (%s)", u);
     }
-    if (search_path_w(L"gcc.exe", p, ARRAY_COUNT(p))) add_part("gcc");
-    if (search_path_w(L"cl.exe", p, ARRAY_COUNT(p))) {
-        add_part("msvc-cl");
-    } else if (find_vs_cl(ARCH_X64, p, ARRAY_COUNT(p))) {
-        char u[512] = {};
+    if (find_exe(search_dirs, L"gcc.exe", p, ARRAY_COUNT(p))) {
+        utf8_from_wide(u, sizeof(u), p);
+        add_part("gcc (%s)", u);
+    }
+    if (find_exe(search_dirs, L"cl.exe", p, ARRAY_COUNT(p)) || find_vs_cl(ARCH_X64, p, ARRAY_COUNT(p))) {
         utf8_from_wide(u, sizeof(u), p);
         add_part("msvc-cl (%s)", u);
     }
@@ -2636,7 +2667,7 @@ struct RecompileJob {
     u32 func_idx;
     Arch arch;
     Format format;
-    RecompileOpts opts;         // custom_compiler is cleared: the path is resolved into `spec`
+    RecompileOpts opts;         // custom_compiler / search_dirs are cleared: the path is resolved into `spec`
     char orig_func_name[128];
     ParsedSourceInfo src_info;
     Vec<PreambleSym> pre_syms;
@@ -2699,12 +2730,13 @@ RecompileJob* recompile_job_prepare(const Program* prog, const Analysis* a, Data
     }
 
     // 2. Select the compiler backend.
-    if (!find_compiler(job->opts.backend, job->opts.custom_compiler, img->arch, img->format, &job->spec, out->err,
+    if (!find_compiler(job->opts.backend, job->opts.custom_compiler, job->opts.search_dirs, img->arch, img->format, &job->spec, out->err,
                        sizeof(out->err))) {
         recompile_job_free(job);
         return nullptr;
     }
     job->opts.custom_compiler = nullptr;
+    job->opts.search_dirs = nullptr;
     strncpy_s(out->backend_used, job->spec.label, _TRUNCATE);
     return job;
 }

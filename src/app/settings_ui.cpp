@@ -43,8 +43,9 @@ struct FooterRamCache {
 
 struct CompilerDetectCache {
     bool valid;
-    char last_path[512];
-    char summary[512];
+    char last_path[sizeof(Settings::compiler_path)];
+    char last_dirs[sizeof(Settings::compiler_dirs)];
+    char summary[2048];
 };
 
 }  // namespace
@@ -634,15 +635,31 @@ static void draw_tab_decompiler() {
         }
 
         ImGui::Spacing();
-        if (!s_compiler_detect.valid || strcmp(s_compiler_detect.last_path, g_settings.compiler_path) != 0) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Compiler search folders (searched before PATH, separated by ;)");
+        ImGui::SameLine();
+        if (theme_tool_button("Add folder...##compiler_dirs")) ui_request_file_dialog(FD_COMPILER_DIR);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::PushFont(ui_mono(), 0.0f);
+        if (ImGui::InputTextWithHint("##compiler_dirs", "e.g. C:\\msys64\\mingw64\\bin;D:\\LLVM",
+                                     g_settings.compiler_dirs, sizeof(g_settings.compiler_dirs)))
+            settings_dirty();
+        ImGui::PopFont();
+
+        ImGui::Spacing();
+        if (!s_compiler_detect.valid || strcmp(s_compiler_detect.last_path, g_settings.compiler_path) != 0 ||
+            strcmp(s_compiler_detect.last_dirs, g_settings.compiler_dirs) != 0) {
             strncpy_s(s_compiler_detect.last_path, g_settings.compiler_path, _TRUNCATE);
-            recompile_detect_summary(g_settings.compiler_path, s_compiler_detect.summary, sizeof(s_compiler_detect.summary));
+            strncpy_s(s_compiler_detect.last_dirs, g_settings.compiler_dirs, _TRUNCATE);
+            recompile_detect_summary(g_settings.compiler_path, g_settings.compiler_dirs, s_compiler_detect.summary,
+                                     sizeof(s_compiler_detect.summary));
             s_compiler_detect.valid = true;
         }
         ImGui::TextDisabled("Detected compilers:");
         ImGui::SameLine();
         if (theme_tool_button("Refresh##detect_compilers")) {
-            recompile_detect_summary(g_settings.compiler_path, s_compiler_detect.summary, sizeof(s_compiler_detect.summary));
+            recompile_detect_summary(g_settings.compiler_path, g_settings.compiler_dirs, s_compiler_detect.summary,
+                                     sizeof(s_compiler_detect.summary));
             s_compiler_detect.valid = true;
         }
         ImGui::PushStyleColor(ImGuiCol_Text, g_pal.on_surface_variant);

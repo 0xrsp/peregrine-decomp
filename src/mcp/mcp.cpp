@@ -1,5 +1,6 @@
 // Command table -> McpServerCore adapter and the stdio transport (the JSON-RPC envelope is zc/mcp_server.h).
 #include "mcp/mcp.h"
+#include "core/version.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -7,7 +8,7 @@
 static constexpr u32 HARD_CAP = 256 * 1024;
 
 static const char* SERVER_NAME = "peregrine";
-static const char* SERVER_VERSION = "0.4.0";
+static const char* SERVER_VERSION = PG_VERSION_STR;
 static const char* SERVER_TITLE = "Peregrine binary analysis";
 static const char* INSTRUCTIONS =
     "Peregrine: x86 / x64 binary analysis (PE, ELF, Mach-O, raw). Addresses are hex virtual addresses "

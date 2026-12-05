@@ -35,6 +35,8 @@ struct Settings {
     u8 compiler_backend;        // RecompileBackend (export/crecompile.h): 0 = RECOMP_AUTO
     char compiler_path[512];    // optional custom compiler executable path (UTF-8)
     char compiler_dirs[2048];   // extra compiler folders, ';'-separated (UTF-8), searched before PATH
+    bool check_updates;         // check GitHub releases on GUI startup (opt-out)
+    char skip_tag[64];          // release tag skipped by the user (e.g. "v0.5.0")
 };
 extern Settings g_settings;
 

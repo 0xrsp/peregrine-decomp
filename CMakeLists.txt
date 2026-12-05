@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.29)
-project(peregrine-decomp LANGUAGES C CXX RC)
+project(peregrine-decomp VERSION 0.4.0 LANGUAGES C CXX RC)
+
+# Shared version header (used by C++ and .rc VERSIONINFO resources).
+set(PG_VERSION_H "${CMAKE_BINARY_DIR}/generated/core/version.h")
+configure_file(src/core/version.h.in "${PG_VERSION_H}" @ONLY)
 
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     message(FATAL_ERROR "Build with clang-cl (see CMakePresets.json)")
@@ -62,6 +66,9 @@ set(ZCOMMS_CFG OFF CACHE BOOL "" FORCE)
 set(ZCOMMS_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
 
+# libextupdate (git submodule): GUI self-updater from GitHub releases (reuses libzcomms above).
+add_subdirectory(third_party/libextupdate EXCLUDE_FROM_ALL)
+
 # Core: everything that isn't UI (shared by GUI, CLI and tests). Each area is one directory under src/, picked up by
 # glob so parallel work on different areas never touches this file (DESIGN.md §12).
 set(PG_CORE_DIRS core fmt arch analysis dbg demangle types sig db api mcp ir decomp graph diff export search)
@@ -71,7 +78,7 @@ foreach(dir ${PG_CORE_DIRS})
 endforeach()
 file(GLOB_RECURSE PG_CORE_SRC CONFIGURE_DEPENDS ${PG_CORE_GLOBS})
 add_library(peregrine_core STATIC ${PG_CORE_SRC})
-target_include_directories(peregrine_core PUBLIC src)
+target_include_directories(peregrine_core PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(peregrine_core PUBLIC pg_flags zcomms PRIVATE pg_warnings zydis)
 
 # Extra vendored libraries / per-area build pieces: one cmake/*.cmake each (e.g. a third_party decoder linked into
@@ -81,16 +88,16 @@ foreach(f ${PG_EXTRA_CMAKE})
     include(${f})
 endforeach()
 
-# .rc files aren't dependency-scanned: rebuild when the icon changes (fonts are in PG_EMBEDDED_GUI_RC).
-set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
-set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico")
+# .rc files aren't dependency-scanned: rebuild when the icon or version header changes (fonts are in PG_EMBEDDED_GUI_RC).
+set_source_files_properties(src/app/gui.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico;${PG_VERSION_H}")
+set_source_files_properties(src/app/app.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/app/peregrine.ico;${PG_VERSION_H}")
 
 # GUI: every src/app/*.cpp except the CLI entry point.
 file(GLOB PG_GUI_SRC CONFIGURE_DEPENDS src/app/*.cpp)
 list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
 add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC} ${PG_EMBEDDED_GUI_RC})
 add_dependencies(peregrine pg_embedded_data)
-target_link_libraries(peregrine PRIVATE peregrine_core zc_ui imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
+target_link_libraries(peregrine PRIVATE peregrine_core zc_ui extupdate imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
 target_link_options(peregrine PRIVATE /MANIFEST:NO /DEPENDENTLOADFLAG:0x800)   # static imports: System32 only (zc/harden.h)
 
 # CLI (+ MCP server, M3)

@@ -91,7 +91,7 @@ list(REMOVE_ITEM PG_GUI_SRC ${CMAKE_SOURCE_DIR}/src/app/main_cli.cpp)
 add_executable(peregrine WIN32 ${PG_GUI_SRC} src/app/gui.rc ${PG_EMBEDDED_RC} ${PG_EMBEDDED_GUI_RC})
 add_dependencies(peregrine pg_embedded_data)
 target_link_libraries(peregrine PRIVATE peregrine_core zc_ui imgui pg_flags pg_warnings d3d11 dxgi dwmapi comdlg32 shell32)
-target_link_options(peregrine PRIVATE /MANIFEST:NO)
+target_link_options(peregrine PRIVATE /MANIFEST:NO /DEPENDENTLOADFLAG:0x800)   # static imports: System32 only (zc/harden.h)
 
 # CLI (+ MCP server, M3)
 add_executable(peregrine-cli
@@ -100,7 +100,7 @@ add_executable(peregrine-cli
     ${PG_EMBEDDED_RC})
 add_dependencies(peregrine-cli pg_embedded_data)
 target_link_libraries(peregrine-cli PRIVATE peregrine_core pg_flags pg_warnings)
-target_link_options(peregrine-cli PRIVATE /MANIFEST:NO)
+target_link_options(peregrine-cli PRIVATE /MANIFEST:NO /DEPENDENTLOADFLAG:0x800)   # static imports: System32 only (zc/harden.h)
 
 # ---- tests ------------------------------------------------------------------------------------------
 # Fixtures: small programs compiled with clang-cl directly (own flags; x64 and x86; /O2 and /Od), each with an

@@ -233,6 +233,7 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    pg_harden_process();
 #ifdef PG_CRASH_REPORT
     pg_crash_init("peregrine", true, nullptr, L"ui-main");
 #endif

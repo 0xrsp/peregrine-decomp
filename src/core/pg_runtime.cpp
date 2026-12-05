@@ -1,6 +1,7 @@
 #include "core/pg_runtime.h"
 #include "core/ram_budget.h"
 #include "zc/crash.h"
+#include "zc/harden.h"
 #include "zc/jobs.h"
 #include <Zydis.h>
 #include <stdio.h>
@@ -63,4 +64,9 @@ void pg_crash_init(const char* app_name, bool show_dialog, const wchar_t* dir, c
     c.show_dialog = show_dialog;
     crash_init(&c);
     if (thread_name) crash_thread_init(thread_name);
+}
+
+void pg_harden_process() {
+    harden_dll_search();
+    harden_process(HARDEN_NO_LOW_LABEL_IMAGES | HARDEN_PREFER_SYSTEM32 | HARDEN_NO_EXTENSION_POINTS | HARDEN_PROCESS_DACL);
 }

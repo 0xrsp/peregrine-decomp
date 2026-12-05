@@ -137,6 +137,7 @@ static int run_mcp(int argc, char** argv, const Globals& g) {
 }
 
 int wmain(int argc, wchar_t** wargv) {
+    pg_harden_process();
 #ifdef PG_CRASH_REPORT
     pg_crash_init("peregrine-cli", false, nullptr, L"cli-main");
 #endif

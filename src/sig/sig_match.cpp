@@ -9,7 +9,7 @@
 
 // Body hash of the binary's bytes with the signature's relocated fields zeroed (fixups sorted by offset).
 static u64 masked_hash(const u8* code, u32 n, const u32* fixes, u32 nfix) {
-    u64 h = 0xCBF29CE484222325ull;
+    u64 h = FNV1A64_BASIS;
     u32 f = 0, wild_end = 0;
     for (u32 i = 0; i < n; ++i) {
         while (f < nfix && sig_fix_offset(fixes[f]) <= i) {
@@ -17,12 +17,9 @@ static u64 masked_hash(const u8* code, u32 n, const u32* fixes, u32 nfix) {
             if (e > wild_end) wild_end = e;
             ++f;
         }
-        h = (h ^ (i < wild_end ? 0 : code[i])) * 0x100000001B3ull;
+        h = (h ^ (i < wild_end ? 0 : code[i])) * FNV1A64_PRIME;
     }
-    h ^= h >> 33;
-    h *= 0xFF51AFD7ED558CCDull;
-    h ^= h >> 33;
-    return h;
+    return sig_hash_finish(h);
 }
 
 static bool pattern_ok(const SigFunc& f, const u8* code) {

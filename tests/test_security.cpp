@@ -1131,12 +1131,13 @@ TEST(test_sec_search_db_mcp, "security: search, db & mcp") {
         program_close(&prog);
     }
 
-    // DB-02: project_load rejects UNC "path", UNC "db", and "db" escaping outside project directory.
+    // DB-02: project_load rejects UNC "path", UNC "db", "db" escaping outside project directory, "db" naming a stream.
     {
-        const struct { const char* tag; const char* json; } cases[3] = {
+        const struct { const char* tag; const char* json; } cases[4] = {
             { "unc_path", "{\"format\":\"peregrine-project\",\"version\":1,\"programs\":[{\"name\":\"a\",\"path\":\"\\\\\\\\127.0.0.1\\\\share\\\\a.exe\"}]}" },
             { "unc_db",   "{\"format\":\"peregrine-project\",\"version\":1,\"programs\":[{\"name\":\"a\",\"path\":\"a.exe\",\"db\":\"\\\\\\\\127.0.0.1\\\\share\\\\a.pgdb\"}]}" },
             { "esc_db",   "{\"format\":\"peregrine-project\",\"version\":1,\"programs\":[{\"name\":\"a\",\"path\":\"a.exe\",\"db\":\"..\\\\..\\\\escape.pgdb\"}]}" },
+            { "ads_db",   "{\"format\":\"peregrine-project\",\"version\":1,\"programs\":[{\"name\":\"a\",\"path\":\"a.exe\",\"db\":\"sub:x.pgdb\"}]}" },
         };
         for (u32 i = 0; i < ARRAY_COUNT(cases); ++i) {
             char fpath[1024] = {};

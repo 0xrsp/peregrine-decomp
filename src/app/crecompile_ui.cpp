@@ -11,6 +11,7 @@
 #include "app/ui.h"
 #include "arch/x86.h"
 #include "zc/crash.h"
+#include "zc/fnv.h"
 #include "zc/timer.h"
 #include "db/patch_vcs.h"
 #include "export/crecompile.h"
@@ -305,19 +306,13 @@ static GrowCursor grow_cursor(const Session* s, Rva* suggested_out, u32* align_o
 
 constexpr f64 CR_DEBOUNCE = 0.5;       // seconds without changes before a test compile starts
 
-static u32 hash_str(const char* s) {
-    u32 h = 2166136261u;
-    for (; *s; ++s) h = (h ^ (u8)*s) * 16777619u;
-    return h;
-}
-
 static CrKey current_key(const Session* s) {
     CrKey k = {};
     k.text_version = s_state.edit.version;
     k.db_version = s->db.version;
     k.generation = s->generation;
     k.func_rva = s_state.func_rva;
-    k.compiler_hash = hash_str(g_settings.compiler_path);
+    k.compiler_hash = fnv1a32_str(g_settings.compiler_path);
     k.backend = s_state.backend;
     k.opt_level = s_state.opt_level;
     k.prefer_in_place = s_state.prefer_in_place;

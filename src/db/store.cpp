@@ -2,6 +2,7 @@
 #include "zc/file.h"
 #include "db/db.h"
 #include "zc/appdirs.h"
+#include "zc/fnv.h"
 #include <windows.h>
 #include <atomic>
 #include <stdio.h>
@@ -60,8 +61,8 @@ static bool central_path(StoreDir kind, const char* path8, const wchar_t* ext, c
     const DWORD n = GetFullPathNameW(in, ARRAY_COUNT(full), full, nullptr);
     if (!n || n >= ARRAY_COUNT(full)) return false;
     if (!LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, full, -1, low, ARRAY_COUNT(low), nullptr, nullptr, 0)) return false;
-    u64 h = 0xCBF29CE484222325ull;          // FNV-1a over the UTF-16 units
-    for (const wchar_t* c = low; *c; ++c) h = (h ^ (u64)*c) * 0x100000001B3ull;
+    u64 h = FNV1A64_BASIS;                  // FNV-1a over whole UTF-16 units (not bytes: not fnv1a64 of the buffer)
+    for (const wchar_t* c = low; *c; ++c) h = (h ^ (u64)*c) * FNV1A64_PRIME;
     const wchar_t* slash = wcsrchr(full, L'\\');
     wchar_t path[1300];
     if (_snwprintf_s(path, ARRAY_COUNT(path), _TRUNCATE, L"%s\\%.*s-%016llx%s", dir, (int)STORE_NAME_MAX, slash ? slash + 1 : full,

@@ -106,6 +106,7 @@ extern Ui g_ui;
 Doc* ui_doc();                          // current document, or null
 Nav* ui_nav();                          // its active listing instance, or null
 Session* ui_ses();                      // current session, or null
+void ui_select_tab(u32 doc);            // makes docs[doc] the current document (its tab selected next frame)
 u64 ui_va(Rva rva);
 void nav_jump(Nav* nv, Rva rva);       // jump (history) in one listing instance
 void ui_navigate(Rva rva);              // jump (history) in the active listing
@@ -201,6 +202,8 @@ const char* java_tree_state(char* buf, u32 cap);
 void java_tree_shutdown();
 // Opens `path` with load options (container member, raw format / arch / base / entry) in a new tab.
 bool ui_open_as(const wchar_t* path, const LoadOptions* opts);
+// The same (or a switch to its tab when it is open) without the error popup: the reason goes to `err` (command hooks).
+bool ui_open_quiet(const wchar_t* path, const LoadOptions* opts, char* err, u32 err_cap);
 // Drops the current analysis and re-runs it after the image itself changed (memory map edits).
 void ui_image_changed();
 
@@ -245,6 +248,10 @@ void decomp_ui_thread_end();
 void decomp_ui_hook();                          // session detach / free hooks for the decompiler pool & find threads
 void ui_db_unlock();
 const char* decomp_ui_state();          // dev
+// The panel's cursor in the current session (command hooks, gui_hooks.cpp): shown function's start, cursor line (-1 =
+// none), its code address and text. False when nothing is shown.
+bool decomp_ui_cursor(Rva* func, i32* line, Rva* rva, char* text, u32 cap);
+void decomp_ui_reveal();                // next draw: cursor to the listing cursor's statement, even while focused
 // Output options (declarations, inlining, readability passes; persisted in the ini): the Options button + popup of the
 // Decompiler panel and the C listing, plus the reusable body embedded in Settings.
 void decomp_options_button();

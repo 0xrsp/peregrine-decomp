@@ -58,9 +58,10 @@ Built 2026-12-02 (DESIGN.md §6.18 / §6.19 / §14); verified on one AMD Zen 4 h
 
 ## Open items
 
-- **GUI**: rebindable keys; search over the decompiler output; saving moved graph nodes / views in the database;
+- **GUI**: rebindable keys; saving moved graph nodes / views in the database;
   graph node grouping; first-frame `members_view` cost (~230 ms on libcef.dll).
-- **MCP**: record a session with Claude Code as the client; `open_binary` from an agent opening a visible GUI tab.
+- **MCP**: record a session with Claude Code as the client; an end-to-end test of the GUI-attach commands over the
+  pipe (a `--keys` token that sends an MCP request would make it deterministic).
 - **Run-time imports**: no delay-load fixture (the no-CRT link has no delayimp helper).
 - **Unified ISA engine**: future `pgisa` x86/ARM encoder+decoder to replace Zydis + VIXL ([ISA_ENGINE_PLAN.md](ISA_ENGINE_PLAN.md)).
 - **Projects (GUI)**: remove a program, add files through a dialog, show `dyn_` links in the callers table with

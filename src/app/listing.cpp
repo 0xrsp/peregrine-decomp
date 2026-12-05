@@ -3,6 +3,7 @@
 #include "app/stack_names.h"
 #include "arch/arch.h"
 #include "db/db_types.h"
+#include "fmt/entropy.h"
 #include "zc/jobs.h"
 #include "zc/vec.h"
 #include "fmt/vm/isa.h"
@@ -340,17 +341,6 @@ static void add_class(const ListingIndex* ix, u32* counts, u64 off, u64 size, u8
     }
 }
 
-static f32 entropy_bits(const u32* hist, u64 n) {
-    if (!n) return 0.0f;
-    f64 h = 0.0;
-    for (u32 i = 0; i < 256; ++i) {
-        if (!hist[i]) continue;
-        const f64 p = (f64)hist[i] / (f64)n;
-        h -= p * log2(p);
-    }
-    return (f32)h;
-}
-
 // Entropy per overview bin (normalized to the maximum a bin of that many bytes can have) and per segment.
 static void build_entropy(ListingIndex* ix, const Image* img) {
     u32 bin_hist[256], seg_hist[256];
@@ -360,7 +350,7 @@ static void build_entropy(ListingIndex* ix, const Image* img) {
     auto finish_bin = [&]() {
         if (cur_bin < ix->bin_count && bin_n) {
             const f64 max = log2((f64)(bin_n < 256 ? bin_n : 256));
-            const f64 e = max > 0.0 ? entropy_bits(bin_hist, bin_n) / max : 0.0;
+            const f64 e = max > 0.0 ? byte_entropy_bits(bin_hist, bin_n) / max : 0.0;
             ix->bins[cur_bin].entropy = (u8)(e >= 1.0 ? 255 : e * 255.0);
         }
         memset(bin_hist, 0, sizeof(bin_hist));
@@ -383,7 +373,7 @@ static void build_entropy(ListingIndex* ix, const Image* img) {
             seg_n += span;
             r += (Rva)span;
         }
-        if (seg_n) ix->seg_entropy[rg.seg] = entropy_bits(seg_hist, seg_n);
+        if (seg_n) ix->seg_entropy[rg.seg] = byte_entropy_bits(seg_hist, seg_n);
     }
     finish_bin();
 }

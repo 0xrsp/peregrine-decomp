@@ -1,5 +1,7 @@
 // Program-level commands: info, segments, imports, exports, read_bytes, open_binary.
 #include "api/api.h"
+#include "api/ui_hooks.h"
+#include "fmt/entropy.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -8,10 +10,11 @@ static void segment_flags(const Segment* s, char* buf, u32 cap) {
              (s->flags & SEG_EXEC) ? 'x' : '-', (s->flags & SEG_CODE) ? " code" : "");
 }
 
-static void write_segments(CmdCtx* ctx, CmdOut* o) {
+// with_entropy: bits per byte of each segment's file-backed bytes (list_segments; `info` skips that pass).
+static void write_segments(CmdCtx* ctx, CmdOut* o, bool with_entropy) {
     const Image* img = &ctx->prog->img;
-    out_text(o, "\nSegments (%u)\n  %-8s  %-16s  %-10s  %-10s  %-10s  flags\n", img->seg_count, "name", "va", "vsize",
-             "file_off", "file_size");
+    out_text(o, "\nSegments (%u)\n  %-8s  %-16s  %-10s  %-10s  %-10s  %sflags\n", img->seg_count, "name", "va", "vsize",
+             "file_off", "file_size", with_entropy ? "entropy  " : "");
     out_list_begin(o, "segments");
     for (u32 i = 0; i < img->seg_count; ++i) {
         const Segment* s = &img->segs[i];
@@ -26,6 +29,17 @@ static void write_segments(CmdCtx* ctx, CmdOut* o) {
         out_json_u64(o, "vsize", s->vsize);
         out_json_u64(o, "file_offset", s->file_off);
         out_json_u64(o, "file_size", s->file_size);
+        if (with_entropy) {
+            const f32 e = image_segment_entropy(img, i);
+            char num[16] = "-";
+            if (e >= 0.0f) snprintf(num, sizeof(num), "%.2f", e);
+            if (!o->json) out_text(o, "%-7s  ", num);
+            else {
+                jw_key(&o->jw, "entropy");
+                if (e >= 0.0f) jw_raw(&o->jw, num, (u32)strlen(num));
+                else jw_null(&o->jw);
+            }
+        }
         out_str(o, "flags", flags);
         out_text(o, "\n");
         out_obj_end(o);
@@ -121,7 +135,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         jw_key(w, "symbols"); jw_u64(w, img->sym_count);
         jw_key(w, "function_starts"); jw_u64(w, img->func_start_count);
         info_format_details(ctx, o);
-        write_segments(ctx, o);
+        write_segments(ctx, o, false);
         return true;
     }
 
@@ -165,7 +179,7 @@ static bool cmd_info(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
         out_text(o, "passes     ");
         for (u32 i = 0; i < PASS_COUNT; ++i) out_text(o, " %s %.1f%s", analysis_pass_name(i), s.ms_pass[i], i + 1 < PASS_COUNT ? "," : "\n");
     }
-    write_segments(ctx, o);
+    write_segments(ctx, o, false);
     return true;
 }
 
@@ -174,12 +188,12 @@ static const CmdDesc s_info = { "program_info", "info", "Headers, directories, a
 CMD_REGISTER(s_info);
 
 static bool cmd_segments(CmdCtx* ctx, const CmdArgs*, CmdOut* o) {
-    write_segments(ctx, o);
+    write_segments(ctx, o, true);
     return true;
 }
 
-static const CmdDesc s_segments = { "list_segments", "segments", "Segment (section) table", CG_PROGRAM, CMD_NO_ARGS, 0,
-                                    cmd_segments };
+static const CmdDesc s_segments = { "list_segments", "segments", "Segment (section) table with entropy (bits per byte)",
+                                    CG_PROGRAM, CMD_NO_ARGS, 0, cmd_segments };
 CMD_REGISTER(s_segments);
 
 static const ArgDesc s_filter_args[] = {
@@ -335,6 +349,7 @@ static const ArgDesc s_open_args[] = {
 };
 
 static bool cmd_open(CmdCtx* ctx, const CmdArgs* args, CmdOut* o) {
+    if (ctx->ui && !ctx->owned) return gui_open_binary(ctx, args, o);     // the GUI: a new visible tab
     if (!ctx->owned && ctx->prog) return out_error(o, "this front end manages its open program itself");
     char err[512];
     // Edits are never dropped: the open program's database is saved before switching.

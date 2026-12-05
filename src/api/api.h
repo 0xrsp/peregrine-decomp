@@ -88,6 +88,8 @@ inline bool out_full(const CmdOut* o) { return o->cap && o->buf.count >= o->cap;
 
 enum CmdGroup : u8 { CG_PROGRAM, CG_LISTS, CG_CODE, CG_EDIT, CG_DATABASE, CG_PROJECT, CG_COUNT };
 
+struct CmdUi;               // api/ui_hooks.h
+
 struct CmdCtx {
     Program* prog;          // null while nothing is open
     Analysis* an;
@@ -129,6 +131,17 @@ struct CmdCtx {
     // Owned contexts: the UT_PATCH records written into the image (ctx_sync_patches restores / rewrites them).
     Vec<UserRec> patched;
     u32 patch_version;
+    // Owned contexts: the memory map edits and the patch history version the image was built with (ctx_sync_image
+    // reopens the program and replays them when they change).
+    Vec<UserRec> memmap_applied;
+    u32 vcs_version;
+    // Front-end hooks (api/ui_hooks.h): set only by the GUI, for the commands that read or drive what the user sees
+    // (cursor, navigation, tabs). Null in the CLI / MCP stdio server.
+    CmdUi* ui;
+    // Compiler settings for recompile_function (the GUI points them at its Settings; null / 0 = auto-detect).
+    const char* compiler_path;      // explicit compiler executable (UTF-8)
+    const char* compiler_dirs;      // extra compiler folders, ';'-separated
+    u8 compiler_backend;            // RecompileBackend (export/crecompile.h)
 };
 // Adds a .pgsig file for the following analyses ("none": no signatures at all). False when the list is full.
 bool ctx_add_sigs(CmdCtx* ctx, const char* path);
@@ -166,6 +179,10 @@ Workspace* ctx_workspace(CmdCtx* ctx, bool create);
 // Owned contexts: after patch edits (or their undo / redo) writes the database's patched bytes into the image and
 // re-runs the analysis. Returns true when the image changed. cmd_invoke calls it after every command.
 bool ctx_sync_patches(CmdCtx* ctx);
+// Owned contexts: after memory map edits or patch history (db->vcs) changes, or their undo / redo, reopens the program
+// and replays every image edit (db_apply_image_edits); otherwise ctx_sync_patches. Returns true when the image changed
+// (the caller re-runs the analysis). cmd_invoke calls it after every command.
+bool ctx_sync_image(CmdCtx* ctx);
 NameIndex* ctx_names(CmdCtx* ctx);
 
 // ---- commands ----
@@ -173,7 +190,7 @@ NameIndex* ctx_names(CmdCtx* ctx);
 typedef bool (*CmdFn)(CmdCtx* ctx, const CmdArgs* args, CmdOut* out);
 
 enum CmdFlags : u32 {
-    CMD_MUTATES = 1,        // edits the database (undoable); MCP readOnlyHint = false
+    CMD_MUTATES = 1,        // edits the database (undoable unless the help says otherwise); MCP readOnlyHint = false
     CMD_NO_PROGRAM = 2,     // runs without an open program (open_binary, project files); CLI takes no <file>
     CMD_SLOW = 4,
     CMD_CLI_HIDDEN = 8,     // not a CLI subcommand (MCP / GUI only)

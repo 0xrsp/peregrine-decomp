@@ -1,5 +1,5 @@
 // C function recompilation, preamble generation, external compiler / TinyCC driver, and built-in COFF / ELF
-// mini-linker for in-place patching and `.pgpatch` binary growth.
+// mini-linker for in-place patching and binary growth (code in R-X `.pgpatch`, writable data in RW- `.pgdata`).
 #include "export/crecompile.h"
 #include "export/patch.h"
 #include "export/tcc_driver.h"
@@ -2020,7 +2020,7 @@ bool is_elf_x64_got_reloc(u32 type) {
 bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
                     const char* target_func_name, const char* orig_func_name,
                     const Vec<PreambleSym>* pre_syms, ParsedObj* obj,
-                    Rva grow_alloc_rva, const RecompileOpts* opts, RecompileResult* out) {
+                    const GrowCursor* grow, const RecompileOpts* opts, RecompileResult* out) {
     const Image* img = &prog->img;
     const bool is64 = img->arch == ARCH_X64;
     const bool is_pe = img->format == FMT_PE;
@@ -2103,7 +2103,10 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
         }
     }
 
-    // 3. Lay out sections: entry_sec FIRST (offset 0), then other code, then RO data, then RW data, then COMMON, then GOT
+    // 3. Lay out two parts. The R-X part: entry_sec FIRST (offset 0), other code, read-only data, GOT slots (filled
+    //    here, never written at run time). The writable part (initialized data, BSS, COMMON) goes on its own pages
+    //    in `.pgdata`, so code never needs a writable section (DESIGN.md §6.7).
+    auto sec_rw = [](const ObjSec& s) { return s.is_write && !s.is_code; };
     Vec<u32> order = {};
     vec_push(&order, entry_sec);
     for (u32 i = 0; i < obj->secs.count; ++i)
@@ -2111,31 +2114,23 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
     for (u32 i = 0; i < obj->secs.count; ++i)
         if (i != entry_sec && !obj->secs.data[i].is_code && !obj->secs.data[i].is_write) vec_push(&order, i);
     for (u32 i = 0; i < obj->secs.count; ++i)
-        if (i != entry_sec && !obj->secs.data[i].is_code && obj->secs.data[i].is_write && !obj->secs.data[i].is_bss)
-            vec_push(&order, i);
+        if (i != entry_sec && sec_rw(obj->secs.data[i]) && !obj->secs.data[i].is_bss) vec_push(&order, i);
     for (u32 i = 0; i < obj->secs.count; ++i)
-        if (i != entry_sec && !obj->secs.data[i].is_code && obj->secs.data[i].is_write && obj->secs.data[i].is_bss)
-            vec_push(&order, i);
+        if (i != entry_sec && sec_rw(obj->secs.data[i]) && obj->secs.data[i].is_bss) vec_push(&order, i);
 
-    u64 cur = 0;
-    bool has_rw_data = false;
+    u64 rx_cur = 0, rw_cur = 0;
     for (u32 oi = 0; oi < order.count; ++oi) {
         ObjSec& s = obj->secs.data[order.data[oi]];
-        if (s.is_write) has_rw_data = true;
-        if (oi == 0) {
-            s.blob_off = 0;
-            cur = s.size;
-        } else {
-            const u32 al = s.align ? s.align : 1;
-            const u64 aligned = (cur + al - 1) & ~(u64)(al - 1);
-            if (aligned + s.size > (64 * MiB)) {
-                vec_free(&order);
-                snprintf(out->err, sizeof(out->err), "linked function exceeds 64 MiB limit");
-                return false;
-            }
-            s.blob_off = (u32)aligned;
-            cur = aligned + s.size;
+        u64* cur = sec_rw(s) ? &rw_cur : &rx_cur;
+        const u32 al = oi == 0 ? 1u : (s.align ? s.align : 1u);
+        const u64 aligned = (*cur + al - 1) & ~(u64)(al - 1);
+        if (aligned + s.size > (64 * MiB)) {
+            vec_free(&order);
+            snprintf(out->err, sizeof(out->err), "linked function exceeds 64 MiB limit");
+            return false;
         }
+        s.blob_off = (u32)aligned;
+        *cur = aligned + s.size;
     }
     vec_free(&order);
 
@@ -2143,64 +2138,72 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
     for (u32 i = 0; i < obj->syms.count; ++i) {
         ObjSym& s = obj->syms.data[i];
         if (!s.is_common) continue;
-        has_rw_data = true;
         const u32 al = obj->is_elf ? clamp_pow2_align(s.value) : 16u;
         const u64 sz = s.size ? s.size : 1;
-        cur = (cur + al - 1) & ~(u64)(al - 1);
-        if (cur + sz > (64 * MiB)) {
+        rw_cur = (rw_cur + al - 1) & ~(u64)(al - 1);
+        if (rw_cur + sz > (64 * MiB)) {
             snprintf(out->err, sizeof(out->err), "linked function COMMON area exceeds limit");
             return false;
         }
-        s.common_off = (u32)cur;
-        cur += sz;
+        s.common_off = (u32)rw_cur;
+        rw_cur += sz;
     }
 
     // Lay out synthetic GOT slots (only when ELF x64 emitted GOTPCREL* relocations)
     if (has_got_slots) {
-        cur = (cur + 7) & ~7ull;
+        rx_cur = (rx_cur + 7) & ~7ull;
         for (u32 i = 0; i < obj->syms.count; ++i) {
             ObjSym& s = obj->syms.data[i];
             if (s.got_off == 0) {
-                s.got_off = (u32)cur;
-                cur += 8;
+                s.got_off = (u32)rx_cur;
+                rx_cur += 8;
             }
         }
     }
 
-    const u32 total_blob = (u32)cur;
-    if (total_blob == 0) {
+    const u32 rx_size = (u32)rx_cur;
+    const u32 rw_size = (u32)rw_cur;
+    if (rx_size == 0) {
         snprintf(out->err, sizeof(out->err), "compiled function produced 0 bytes");
         return false;
     }
 
-    // 4. Decide in-place vs .pgpatch growth + trampoline
+    // 4. Decide in-place vs .pgpatch growth + trampoline; writable data always goes to .pgdata.
     const bool prefer_in_place = opts ? opts->prefer_in_place : true;
-    const bool can_in_place = prefer_in_place &&
-                              total_blob <= orig_span &&
-                              entry_off == 0 &&
-                              !has_rw_data &&
-                              !has_got_slots;
+    const bool can_in_place = prefer_in_place && rx_size <= orig_span && entry_off == 0;
+    const bool can_grow = grow && grow->base != RVA_NONE;
+
+    if (!can_grow && (!can_in_place || rw_size)) {
+        if (rw_size)
+            snprintf(out->err, sizeof(out->err),
+                     "compiled function defines %u bytes of writable data (statics / globals), which need a new "
+                     ".pgdata section, and binary growth is unavailable", rw_size);
+        else if (rx_size > orig_span)
+            snprintf(out->err, sizeof(out->err),
+                     "compiled function (%u bytes) exceeds original function size (%u bytes) and binary growth is unavailable",
+                     rx_size, orig_span);
+        else
+            snprintf(out->err, sizeof(out->err),
+                     "compiled function (%u bytes) requires .pgpatch placement and binary growth is unavailable",
+                     rx_size);
+        return false;
+    }
+    GrowPlace place = {};
+    if (can_grow && (!can_in_place || rw_size) && !grow_place(grow, can_in_place ? 0u : rx_size, rw_size, &place)) {
+        snprintf(out->err, sizeof(out->err), "the patch area is full");
+        return false;
+    }
+    const Rva data_rva = rw_size ? grow->base + place.rw_off : RVA_NONE;
 
     Rva alloc_rva = RVA_NONE;
-    u32 final_code_size = total_blob;
+    u32 final_code_size = rx_size;
 
     if (can_in_place) {
         out->grew = false;
         alloc_rva = func_rva;
         final_code_size = orig_span;
     } else {
-        if (grow_alloc_rva == RVA_NONE) {
-            if (total_blob > orig_span)
-                snprintf(out->err, sizeof(out->err),
-                         "compiled function (%u bytes) exceeds original function size (%u bytes) and binary growth is unavailable",
-                         total_blob, orig_span);
-            else
-                snprintf(out->err, sizeof(out->err),
-                         "compiled function (%u bytes) requires .pgpatch placement and binary growth is unavailable",
-                         total_blob);
-            return false;
-        }
-
+        const Rva grow_alloc_rva = grow->base + place.rx_off;
         const Rva tramp_target = grow_alloc_rva + entry_off;
         const i64 rel5 = (i64)tramp_target - (i64)(func_rva + 5);
         const bool need_far_x64 = is64 && (rel5 < INT32_MIN || rel5 > INT32_MAX);
@@ -2246,26 +2249,33 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
 
         out->grew = true;
         alloc_rva = grow_alloc_rva;
-        final_code_size = total_blob;
+        final_code_size = rx_size;
     }
 
     out->alloc_rva = alloc_rva;
+    out->data_rva = data_rva;
 
-    // 5. Materialize code_bytes buffer
-    if (!vec_reserve(&out->code_bytes, final_code_size)) {
+    // 5. Materialize the code and data buffers
+    if (!vec_reserve(&out->code_bytes, final_code_size) || (rw_size && !vec_reserve(&out->data_bytes, rw_size))) {
         snprintf(out->err, sizeof(out->err), "out of memory");
         return false;
     }
     memset(out->code_bytes.data, 0, final_code_size);
     out->code_bytes.count = final_code_size;
+    if (rw_size) {
+        memset(out->data_bytes.data, 0, rw_size);
+        out->data_bytes.count = rw_size;
+    }
 
+    auto sec_buf = [&](const ObjSec& s) { return sec_rw(s) ? out->data_bytes.data : out->code_bytes.data; };
+    auto sec_rva = [&](const ObjSec& s) { return (sec_rw(s) ? data_rva : alloc_rva) + s.blob_off; };
     for (u32 i = 0; i < obj->secs.count; ++i) {
         const ObjSec& s = obj->secs.data[i];
         if (s.raw_data && s.raw_size > 0)
-            memcpy(out->code_bytes.data + s.blob_off, s.raw_data, s.raw_size);
+            memcpy(sec_buf(s) + s.blob_off, s.raw_data, s.raw_size);
     }
-    if (can_in_place && final_code_size > total_blob)
-        nop_fill(out->code_bytes.data + total_blob, final_code_size - total_blob);
+    if (can_in_place && final_code_size > rx_size)
+        nop_fill(out->code_bytes.data + rx_size, final_code_size - rx_size);
 
     // Helper: compute final VA of symbol `si`
     auto sym_va_of = [&](const ObjSym& s, bool* is_abs_out) -> u64 {
@@ -2274,9 +2284,9 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
             return s.value;
         }
         *is_abs_out = false;
-        if (s.is_common) return img->base + alloc_rva + s.common_off;
+        if (s.is_common) return img->base + data_rva + s.common_off;
         if (s.is_defined && s.sec_idx != NONE)
-            return img->base + alloc_rva + obj->secs.data[s.sec_idx].blob_off + s.value;
+            return img->base + sec_rva(obj->secs.data[s.sec_idx]) + s.value;
         return img->base + s.ext_rva;
     };
 
@@ -2361,17 +2371,17 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
                      r.sec_off, width, sec.name, sec.size);
             return false;
         }
-        const u32 site_off = sec.blob_off + r.sec_off;
-        const Rva P_rva = alloc_rva + site_off;
+        u8* const site = sec_buf(sec) + sec.blob_off + r.sec_off;
+        const Rva P_rva = sec_rva(sec) + r.sec_off;
         const u64 P_va = img->base + P_rva;
 
         i64 A = r.addend;
         if (!r.has_addend) {
             if (width == 8) {
-                memcpy(&A, out->code_bytes.data + site_off, 8);
+                memcpy(&A, site, 8);
             } else {
                 i32 a32 = 0;
-                memcpy(&a32, out->code_bytes.data + site_off, 4);
+                memcpy(&a32, site, 4);
                 A = a32;
             }
         }
@@ -2403,7 +2413,7 @@ bool link_and_place(const Program* prog, const Analysis* a, Database* db, u32 fu
             return false;
         }
 
-        memcpy(out->code_bytes.data + site_off, &val, width);
+        memcpy(site, &val, width);
         if (is_abs_ptr && !is_abs && is_pe)
             vec_push(&out->base_relocs, GrowReloc{ P_rva, (u8)width });
     }
@@ -2452,6 +2462,7 @@ void recompile_result_free(RecompileResult* r) {
     if (!r) return;
     vec_free(&r->code_bytes);
     vec_free(&r->tramp_bytes);
+    vec_free(&r->data_bytes);
     vec_free(&r->base_relocs);
     *r = {};
 }
@@ -2600,10 +2611,11 @@ bool recompile_prepare_source(const Analysis* a, Database* db, u32 func_idx, con
 }
 
 bool recompile_function(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
-                        const char* edited_c, Rva grow_alloc_rva, const RecompileOpts* opts,
+                        const char* edited_c, const GrowCursor* grow, const RecompileOpts* opts,
                         RecompileResult* out) {
     if (!out) return false;
     *out = {};
+    out->data_rva = RVA_NONE;
     if (!prog || !a || func_idx >= a->func_count) {
         snprintf(out->err, sizeof(out->err), "invalid program, analysis, or function index");
         return false;
@@ -2686,7 +2698,7 @@ bool recompile_function(const Program* prog, const Analysis* a, Database* db, u3
     bool ok = false;
     if (parsed_ok) {
         ok = link_and_place(prog, a, db, func_idx, src_info.target_func, orig_func_name,
-                            &pre_syms, &parsed, grow_alloc_rva, o, out);
+                            &pre_syms, &parsed, grow, o, out);
     }
 
     parsed_obj_free(&parsed);

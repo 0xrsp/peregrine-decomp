@@ -96,10 +96,11 @@ TEST(test_patch_vcs_ops, "patch vcs: ops / effective / revert") {
     CHECK(id_asm == 2);
 
     // 3) Growth RVA allocation + C Recompile change at 0x1100.
-    CHECK(vcs_alloc_rva(&v, RVA_NONE, 32) == RVA_NONE);
-    const Rva rva1 = vcs_alloc_rva(&v, 0x3000, 35);
+    Rva rva1 = RVA_NONE, rva2 = RVA_NONE;
+    CHECK(!vcs_alloc(&v, RVA_NONE, 0x1000, 32, 0, &rva1, nullptr) && rva1 == RVA_NONE);
+    CHECK(vcs_alloc(&v, 0x3000, 0x1000, 35, 0, &rva1, nullptr));
     CHECK(rva1 == 0x3000 && v.grow_base == 0x3000 && v.grow_cursor == 48);
-    const Rva rva2 = vcs_alloc_rva(&v, 0x9000, 20);      // ignores suggested_base once initialized
+    CHECK(vcs_alloc(&v, 0x9000, 0x1000, 20, 0, &rva2, nullptr));      // ignores suggested_base once initialized
     CHECK(rva2 == 0x3030 && v.grow_cursor == 80);
 
     const u8 tramp1[5] = { 0xE9, 0xFB, 0x1E, 0x00, 0x00 };
@@ -173,7 +174,7 @@ TEST(test_patch_vcs_ops, "patch vcs: ops / effective / revert") {
     Vec<u8> grow_sec = {};
     Vec<GrowReloc> relocs = {};
     char err[256] = {};
-    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, &relocs, err, sizeof(err)));
+    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, nullptr, &relocs, err, sizeof(err)));
     CHECK(grow_rva == 0x3000);
     CHECK(grow_sec.count == (rva2 - 0x3000) + sizeof(body2));
     // Gap before rva2 must be zero-filled (v1 is disabled).
@@ -192,13 +193,13 @@ TEST(test_patch_vcs_ops, "patch vcs: ops / effective / revert") {
     // Toggle NOP off -> no longer in effective PatchSet.
     CHECK(vcs_set_enabled(&v, id_nop, false));
     CHECK(!vcs_set_enabled(&v, 9999, false));
-    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, &relocs, err, sizeof(err)));
+    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, nullptr, &relocs, err, sizeof(err)));
     CHECK(patch_read(&ps, &img, 0x1000, read_buf, 4) && !memcmp(read_buf, img_mem + 0x1000, 4));
     CHECK(vcs_set_enabled(&v, id_nop, true));
 
     // Toggle active grown change off -> grow_sec empty, grow_rva == RVA_NONE, relocs empty.
     CHECK(vcs_set_enabled(&v, id_c2, false));
-    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, &relocs, err, sizeof(err)));
+    CHECK(vcs_build_effective(&v, &img, &ps, &grow_rva, &grow_sec, nullptr, &relocs, err, sizeof(err)));
     CHECK(grow_rva == RVA_NONE && grow_sec.count == 0 && relocs.count == 0);
     CHECK(vcs_set_enabled(&v, id_c2, true));
 
@@ -274,8 +275,9 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
     in_hex.new_bytes_len = 3;
     CHECK(vcs_add_change(&db.vcs, &in_hex) == 2);
 
-    const Rva alloc1 = vcs_alloc_rva(&db.vcs, grow_base, 24);
-    const Rva alloc2 = vcs_alloc_rva(&db.vcs, grow_base, 28);
+    Rva alloc1 = RVA_NONE, alloc2 = RVA_NONE;
+    CHECK(vcs_alloc(&db.vcs, grow_base, 0x1000, 24, 0, &alloc1, nullptr));
+    CHECK(vcs_alloc(&db.vcs, grow_base, 0x1000, 28, 0, &alloc2, nullptr));
     CHECK(alloc1 == grow_base && alloc2 == grow_base + 32);
 
     const u8 tr1[5] = { 0xE9, 0x11, 0x22, 0x33, 0x00 };
@@ -319,6 +321,64 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
     in_c2.reloc_count = 2;
     CHECK(vcs_add_change(&db.vcs, &in_c2, true) == 4);
 
+    // Writable data parts: an in-place recompile with only data in .pgdata, and a grown one with code + data.
+    Rva rx3 = RVA_NONE, rw3 = RVA_NONE, rx4 = RVA_NONE, rw4 = RVA_NONE;
+    CHECK(vcs_alloc(&db.vcs, grow_base, 0x1000, 0, 12, &rx3, &rw3));
+    CHECK(rx3 == RVA_NONE && rw3 == grow_base + 0x1000 && db.vcs.grow_cursor == 0x2000);
+    CHECK(vcs_alloc(&db.vcs, grow_base, 0x1000, 20, 8, &rx4, &rw4));
+    CHECK(rx4 == grow_base + 0x2000 && rw4 == grow_base + 0x3000 && db.vcs.grow_cursor == 0x4000);
+    const u8 data3[12] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const u8 inplace3[4] = { 0x31, 0xC0, 0xC3, 0x90 };
+    PatchChangeInput in_d3 = {};
+    in_d3.kind = PCHG_CRECOMPILE;
+    in_d3.rva = 0x1020;
+    in_d3.alloc_rva = rw3;
+    in_d3.has_rw = true;
+    in_d3.rw_off = 0;
+    in_d3.title = "in-place + data";
+    in_d3.orig_bytes = p.img.mem + 0x1020;
+    in_d3.orig_bytes_len = 4;
+    in_d3.new_bytes = inplace3;
+    in_d3.new_bytes_len = 4;
+    in_d3.alloc_bytes = data3;
+    in_d3.alloc_bytes_len = sizeof(data3);
+    CHECK(vcs_add_change(&db.vcs, &in_d3, true) == 5);
+    u8* alloc4 = (u8*)calloc(0x1008, 1);
+    alloc4[0] = 0xC3;
+    alloc4[0x1000] = 0xAB;
+    PatchChangeInput in_d4 = in_d3;
+    in_d4.rva = 0x1030;
+    in_d4.alloc_rva = rx4;
+    in_d4.grew = true;
+    in_d4.rw_off = rw4 - rx4;
+    in_d4.title = "grown + data";
+    in_d4.orig_bytes = p.img.mem + 0x1030;
+    in_d4.new_bytes = tr2;
+    in_d4.orig_bytes_len = in_d4.new_bytes_len = 5;
+    in_d4.alloc_bytes = alloc4;
+    in_d4.alloc_bytes_len = 0x1008;
+    CHECK(vcs_add_change(&db.vcs, &in_d4, true) == 6);
+    free(alloc4);
+    {
+        PatchSet ps = {};
+        Rva gr = RVA_NONE;
+        Vec<u8> gs = {};
+        Vec<GrowSpan> rw = {};
+        CHECK(vcs_build_effective(&db.vcs, &p.img, &ps, &gr, &gs, &rw, nullptr, err, sizeof(err)));
+        CHECK(gr == grow_base && gs.count == 0x4000);
+        CHECK(rw.count == 2 && rw.data[0].off == 0x1000 && rw.data[0].size == 0x1000 &&
+              rw.data[1].off == 0x3000 && rw.data[1].size == 0x1000);
+        CHECK(gs.count == 0x4000 && !memcmp(gs.data + 0x1000, data3, sizeof(data3)) && gs.data[0x2000] == 0xC3 &&
+              gs.data[0x3000] == 0xAB);
+        CHECK(vcs_set_enabled(&db.vcs, 6, false));
+        CHECK(vcs_build_effective(&db.vcs, &p.img, &ps, &gr, &gs, &rw, nullptr, err, sizeof(err)));
+        CHECK(rw.count == 1 && gs.count == 0x2000);
+        CHECK(vcs_set_enabled(&db.vcs, 6, true));
+        patch_free(&ps);
+        vec_free(&gs);
+        vec_free(&rw);
+    }
+
     // Save and reload.
     char path[512];
     vcs_temp_file("patch_vcs_roundtrip.pgdb", path, sizeof(path));
@@ -332,6 +392,7 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
     CHECK(!strcmp(back.vcs.output_path, db.vcs.output_path));
     CHECK(back.vcs.grow_base == db.vcs.grow_base);
     CHECK(back.vcs.grow_cursor == db.vcs.grow_cursor);
+    CHECK(back.vcs.grow_align == 0x1000 && db.vcs.grow_align == 0x1000);
     CHECK(back.vcs.next_id == db.vcs.next_id);
     CHECK(back.vcs.changes.count == db.vcs.changes.count);
     CHECK(back.vcs.relocs.count == db.vcs.relocs.count);
@@ -341,6 +402,7 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
         CHECK(a.id == b.id && a.time == b.time && a.rva == b.rva && a.orig_size == b.orig_size);
         CHECK(a.alloc_rva == b.alloc_rva && a.alloc_size == b.alloc_size);
         CHECK(a.kind == b.kind && a.enabled == b.enabled && a.grew == b.grew);
+        CHECK(a.flags == b.flags && a.rw_off == b.rw_off);
         CHECK(!strcmp(vcs_str(&db.vcs, a.title_off), vcs_str(&back.vcs, b.title_off)));
         CHECK(!strcmp(vcs_str(&db.vcs, a.src_orig_off), vcs_str(&back.vcs, b.src_orig_off)));
         CHECK(!strcmp(vcs_str(&db.vcs, a.src_new_off), vcs_str(&back.vcs, b.src_new_off)));
@@ -356,9 +418,13 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
     Rva gr1 = RVA_NONE, gr2 = RVA_NONE;
     Vec<u8> gs1 = {}, gs2 = {};
     Vec<GrowReloc> rl1 = {}, rl2 = {};
-    CHECK(vcs_build_effective(&db.vcs, &p.img, &ps1, &gr1, &gs1, &rl1, err, sizeof(err)));
-    CHECK(vcs_build_effective(&back.vcs, &p.img, &ps2, &gr2, &gs2, &rl2, err, sizeof(err)));
+    Vec<GrowSpan> sp1 = {}, sp2 = {};
+    CHECK(vcs_build_effective(&db.vcs, &p.img, &ps1, &gr1, &gs1, &sp1, &rl1, err, sizeof(err)));
+    CHECK(vcs_build_effective(&back.vcs, &p.img, &ps2, &gr2, &gs2, &sp2, &rl2, err, sizeof(err)));
     CHECK(gr1 == gr2 && gs1.count == gs2.count && !memcmp(gs1.data, gs2.data, gs1.count));
+    CHECK(sp1.count == 2 && sp1.count == sp2.count && !memcmp(sp1.data, sp2.data, sp1.count * sizeof(GrowSpan)));
+    vec_free(&sp1);
+    vec_free(&sp2);
     CHECK(rl1.count == rl2.count && !memcmp(rl1.data, rl2.data, rl1.count * sizeof(GrowReloc)));
     CHECK(ps1.patches.count == ps2.patches.count);
     patch_free(&ps1);
@@ -440,7 +506,7 @@ TEST(test_patch_vcs_pgdb, "patch vcs: pgdb roundtrip + fuzz") {
                 Rva tgr = RVA_NONE;
                 Vec<u8> tgs = {};
                 Vec<GrowReloc> trl = {};
-                (void)vcs_build_effective(&t.vcs, &p.img, &tps, &tgr, &tgs, &trl, err, sizeof(err));
+                (void)vcs_build_effective(&t.vcs, &p.img, &tps, &tgr, &tgs, nullptr, &trl, err, sizeof(err));
                 patch_free(&tps);
                 vec_free(&tgs);
                 vec_free(&trl);

@@ -1,5 +1,5 @@
-// Binary growth for PE (x64 / x86) and ELF (x64 / x86): appends a new `.pgpatch` section / PT_LOAD segment
-// so patched or recompiled code and data can live cleanly in the binary.
+// Binary growth for PE (x64 / x86) and ELF (x64 / x86): appends the grown area as R-X `.pgpatch` and RW-
+// `.pgdata` sections / PT_LOAD segments so patched or recompiled code and its data can live in the binary.
 #include "export/grow.h"
 #include "core/arena.h"
 #include <windows.h>
@@ -13,12 +13,15 @@ namespace {
 constexpr u32 PE_MAX_IMAGE_SIZE = 1u << 31;
 constexpr u32 PE_MAX_SECTIONS = 1024;
 constexpr u64 IMAGE_MAX_SPAN = 0xFFFFF000ull;
-constexpr u32 PE_SCN_PGPATCH = IMAGE_SCN_CNT_CODE | IMAGE_SCN_CNT_INITIALIZED_DATA |
-                               IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE; // 0xE0000060
+constexpr u32 PE_SCN_PGPATCH = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ;          // 0x60000020
+constexpr u32 PE_SCN_PGDATA = IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE; // 0xC0000040
+constexpr u32 GROW_MAX_RUNS = 256;
 
 constexpr u32 ELF_PT_LOAD = 1;
 constexpr u32 ELF_PT_PHDR = 6;
-constexpr u32 ELF_PF_RWX = 1 | 2 | 4;
+constexpr u32 ELF_PF_X = 1;
+constexpr u32 ELF_PF_W = 2;
+constexpr u32 ELF_PF_R = 4;
 constexpr u16 ELF_ET_EXEC = 2;
 constexpr u16 ELF_ET_DYN = 3;
 constexpr u32 ELF_SHT_PROGBITS = 1;
@@ -129,6 +132,69 @@ bool append_zeroed(Vec<u8>* v, u32 n) {
     return true;
 }
 
+u32 align_or_page(u32 align) { return align && (align & (align - 1)) == 0 ? align : 0x1000u; }
+
+struct GrowRun {        // one section / segment of the grown area
+    u32 off;
+    u32 size;
+    bool rw;
+};
+
+// `rw` must be sorted, disjoint, aligned to `align` and inside [0, size).
+bool check_spans(u32 size, const GrowSpan* rw, u32 n, u32 align, char* err, u32 err_cap) {
+    if (n && !rw) {
+        set_err(err, err_cap, "null writable span array");
+        return false;
+    }
+    u64 prev_end = 0;
+    for (u32 i = 0; i < n; ++i) {
+        const GrowSpan& s = rw[i];
+        if (!s.size || s.off % align || s.size % align || s.off < prev_end || (u64)s.off + s.size > size) {
+            set_err(err, err_cap, "invalid writable span 0x%X+0x%X in a 0x%X byte patch area", s.off, s.size, size);
+            return false;
+        }
+        prev_end = (u64)s.off + s.size;
+    }
+    return true;
+}
+
+// Splits [0, size) into alternating R-X / RW- runs (adjacent writable spans merge).
+bool build_runs(u32 size, const GrowSpan* rw, u32 n, Vec<GrowRun>* out, char* err, u32 err_cap) {
+    out->count = 0;
+    u32 at = 0;
+    bool ok = true;
+    for (u32 i = 0; i < n && ok; ++i) {
+        if (rw[i].off > at) ok = vec_push(out, GrowRun{ at, rw[i].off - at, false });
+        else if (out->count && out->data[out->count - 1].rw) {
+            out->data[out->count - 1].size += rw[i].size;
+            at = rw[i].off + rw[i].size;
+            continue;
+        }
+        if (ok) ok = vec_push(out, GrowRun{ rw[i].off, rw[i].size, true });
+        at = rw[i].off + rw[i].size;
+    }
+    if (ok && at < size) ok = vec_push(out, GrowRun{ at, size - at, false });
+    if (!ok) set_err(err, err_cap, "out of memory");
+    else if (out->count > GROW_MAX_RUNS) {
+        set_err(err, err_cap, "patch area has too many code / data runs (%u)", out->count);
+        ok = false;
+    }
+    return ok;
+}
+
+// Places `tail_size` bytes of loader metadata (PE relocations, ELF program headers) after the payload in an R-X
+// run: appended to the last run when it is R-X, else a run of its own. Returns the tail's offset.
+u64 add_tail_run(u32 size, u64 tail_size, Vec<GrowRun>* runs, bool* ok) {
+    const bool last_rw = runs->count && runs->data[runs->count - 1].rw;
+    const u64 off = last_rw ? size : align_up_u64(size, 16);
+    const u64 end = off + tail_size;
+    *ok = end <= UINT32_MAX;
+    if (!*ok) return off;
+    if (!runs->count || last_rw) *ok = vec_push(runs, GrowRun{ (u32)off, (u32)tail_size, false });
+    else runs->data[runs->count - 1].size = (u32)(end - runs->data[runs->count - 1].off);
+    return off;
+}
+
 bool build_pe_relocs(const Image* img, Rva old_rva, u32 old_size, const GrowReloc* relocs, u32 reloc_count,
                      Vec<u8>* out_blob, char* err, u32 err_cap) {
     // 1. Copy any existing valid IMAGE_BASE_RELOCATION blocks.
@@ -204,8 +270,8 @@ bool build_pe_relocs(const Image* img, Rva old_rva, u32 old_size, const GrowRelo
     return true;
 }
 
-bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, const GrowReloc* relocs, u32 reloc_count,
-             Vec<u8>* out_file, char* err, u32 err_cap, char* warn, u32 warn_cap) {
+bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, Vec<GrowRun>* runs,
+             const GrowReloc* relocs, u32 reloc_count, Vec<u8>* out_file, char* err, u32 err_cap, char* warn, u32 warn_cap) {
     const u64 orig_size = out_file->count;
     PeHdr hdr = {};
     if (!parse_pe_hdr(out_file->data, orig_size, &hdr)) {
@@ -214,10 +280,6 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
     }
     if (!hdr.sect_align || !hdr.file_align) {
         set_err(err, err_cap, "invalid PE alignment (SectionAlignment=0x%X, FileAlignment=0x%X)", hdr.sect_align, hdr.file_align);
-        return false;
-    }
-    if (hdr.num_sections >= PE_MAX_SECTIONS) {
-        set_err(err, err_cap, "PE section limit reached (%u sections)", (unsigned)hdr.num_sections);
         return false;
     }
 
@@ -250,7 +312,16 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
         }
     }
 
-    const u64 reloc_off_in_sec = align_up_u64(sec_size, 16);
+    u64 reloc_off_in_sec = 0;
+    if (reloc_blob.count) {
+        bool ok = false;
+        reloc_off_in_sec = add_tail_run(sec_size, reloc_blob.count, runs, &ok);
+        if (!ok) {
+            vec_free(&reloc_blob);
+            set_err(err, err_cap, "grown PE exceeds size limits");
+            return false;
+        }
+    }
     const u64 total_sec_size = reloc_blob.count ? reloc_off_in_sec + reloc_blob.count : (u64)sec_size;
     if (total_sec_size == 0) {
         if (stripped_sig) {
@@ -260,13 +331,19 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
         vec_free(&reloc_blob);
         return true;
     }
+    const u32 nrun = runs->count;
+    if (hdr.num_sections + nrun > PE_MAX_SECTIONS) {
+        vec_free(&reloc_blob);
+        set_err(err, err_cap, "PE section limit reached (%u sections + %u new)", (unsigned)hdr.num_sections, nrun);
+        return false;
+    }
 
-    // Verify room for the new 40-byte IMAGE_SECTION_HEADER without overlapping section data.
+    // Verify room for the new IMAGE_SECTION_HEADERs without overlapping section data.
     const u64 new_hdr_off = hdr.sec_table_off + (u64)hdr.num_sections * sizeof(IMAGE_SECTION_HEADER);
-    const u64 new_hdr_end = new_hdr_off + sizeof(IMAGE_SECTION_HEADER);
+    const u64 new_hdr_end = new_hdr_off + (u64)nrun * sizeof(IMAGE_SECTION_HEADER);
     if (new_hdr_end > orig_size || new_hdr_end > hdr.size_of_headers) {
         vec_free(&reloc_blob);
-        set_err(err, err_cap, "not enough PE header space for a new section header");
+        set_err(err, err_cap, "not enough PE header space for %u new section header%s", nrun, nrun == 1 ? "" : "s");
         return false;
     }
     if (sec_rva < hdr.size_of_headers || (sec_rva % hdr.sect_align) != 0) {
@@ -286,7 +363,7 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
         memcpy(&sh, out_file->data + sh_off, sizeof(sh));
         if (sh.SizeOfRawData && sh.PointerToRawData && new_hdr_end > sh.PointerToRawData) {
             vec_free(&reloc_blob);
-            set_err(err, err_cap, "new PE section header would overlap first section raw data at 0x%X", sh.PointerToRawData);
+            set_err(err, err_cap, "new PE section headers would overlap first section raw data at 0x%X", sh.PointerToRawData);
             return false;
         }
         const u64 sh_vs = sh.Misc.VirtualSize ? sh.Misc.VirtualSize : sh.SizeOfRawData;
@@ -294,6 +371,14 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
         if (sh_vs && (u64)sec_rva < sh_end && (u64)sec_rva + total_sec_size > sh.VirtualAddress) {
             vec_free(&reloc_blob);
             set_err(err, err_cap, "new section RVA 0x%X overlaps existing PE section", sec_rva);
+            return false;
+        }
+    }
+    // Runs after the first start on section-aligned RVAs; their raw data must be file-aligned too.
+    for (u32 i = 1; i < nrun; ++i) {
+        if (runs->data[i].off % hdr.sect_align || runs->data[i].off % hdr.file_align) {
+            vec_free(&reloc_blob);
+            set_err(err, err_cap, "patch area run at +0x%X is not section / file aligned", runs->data[i].off);
             return false;
         }
     }
@@ -329,18 +414,22 @@ bool grow_pe(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, co
     memset(out_file->data + orig_size, 0, (size_t)(new_file_size - orig_size));
     out_file->count = new_file_size;
 
-    // Write the new IMAGE_SECTION_HEADER.
-    IMAGE_SECTION_HEADER pg = {};
-    memcpy(pg.Name, ".pgpatch", 8);
-    pg.Misc.VirtualSize = (u32)total_sec_size;
-    pg.VirtualAddress = sec_rva;
-    pg.SizeOfRawData = (u32)raw_size;
-    pg.PointerToRawData = (u32)raw_off;
-    pg.Characteristics = PE_SCN_PGPATCH;
-    memcpy(out_file->data + new_hdr_off, &pg, sizeof(pg));
+    // One IMAGE_SECTION_HEADER per run: R-X `.pgpatch` or RW- `.pgdata`, contiguous in memory and on disk.
+    for (u32 i = 0; i < nrun; ++i) {
+        const GrowRun& run = runs->data[i];
+        const bool last = i + 1 == nrun;
+        IMAGE_SECTION_HEADER pg = {};
+        memcpy(pg.Name, run.rw ? ".pgdata" : ".pgpatch", run.rw ? 7 : 8);
+        pg.Misc.VirtualSize = run.size;
+        pg.VirtualAddress = sec_rva + run.off;
+        pg.SizeOfRawData = last ? (u32)(raw_size - run.off) : run.size;
+        pg.PointerToRawData = (u32)(raw_off + run.off);
+        pg.Characteristics = run.rw ? PE_SCN_PGDATA : PE_SCN_PGPATCH;
+        memcpy(out_file->data + new_hdr_off + (u64)i * sizeof(IMAGE_SECTION_HEADER), &pg, sizeof(pg));
+    }
 
     // Update PE FileHeader / OptionalHeader fields.
-    wr16(out_file->data + hdr.nt_off + 6, (u16)(hdr.num_sections + 1u));
+    wr16(out_file->data + hdr.nt_off + 6, (u16)(hdr.num_sections + nrun));
     wr32(out_file->data + hdr.opt_off + 56, (u32)new_size_of_image);
     if (reloc_blob.count) {
         const u64 rel_dir_off = hdr.dirs_off + (u64)IMAGE_DIRECTORY_ENTRY_BASERELOC * 8u;
@@ -409,7 +498,7 @@ void write_elf_shdr(u8* dst, bool is64, u32 name, u32 type, u64 flags, u64 addr,
     }
 }
 
-bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
+bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size, Vec<GrowRun>* runs,
               Vec<u8>* out_file, char* err, u32 err_cap) {
     if (sec_size == 0) return true;
     const u64 orig_size = out_file->count;
@@ -466,9 +555,24 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
         return false;
     }
     const u64 seg_file_off = page_base + (seg_vaddr & 0xFFFull);
-    const u64 ph_off_in_seg = align_up_u64(sec_size, 16);
-    const u32 new_phnum = (u32)e_phnum + 1u;
+
+    // The section headers describe the payload runs; the program header table moves to the end of the grown area
+    // (a PT_LOAD of its own after a writable run, so the R-X / RW- split is kept) and lists one PT_LOAD per run.
+    const u32 nsec = runs->count;
+    const bool tail_own_run = runs->data[nsec - 1].rw;
+    const u32 nseg = nsec + (tail_own_run ? 1u : 0u);
+    const u32 new_phnum = (u32)e_phnum + nseg;
+    if (new_phnum >= ELF_MAX_PHDRS) {
+        set_err(err, err_cap, "ELF program header limit reached");
+        return false;
+    }
     const u64 new_ph_bytes = (u64)new_phnum * e_phentsize;
+    bool tail_ok = false;
+    const u64 ph_off_in_seg = add_tail_run(sec_size, new_ph_bytes, runs, &tail_ok);
+    if (!tail_ok || runs->count != nseg) {
+        set_err(err, err_cap, "grown ELF segment overflows virtual address space");
+        return false;
+    }
     const u64 new_load_size = ph_off_in_seg + new_ph_bytes;
     const u64 new_ph_file_off = seg_file_off + ph_off_in_seg;
     const u64 new_ph_vaddr = seg_vaddr + ph_off_in_seg;
@@ -478,7 +582,8 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
         return false;
     }
 
-    // Check if we can cleanly extend the section header table with a `.pgpatch` section entry.
+    // Check if we can cleanly extend the section header table with `.pgpatch` / `.pgdata` entries.
+    static const char PG_NAMES[] = ".pgpatch\0.pgdata";   // name offsets 0 and 9
     const u32 sh_min = is64 ? 64u : 40u;
     bool extend_shdrs = false;
     u64 old_shstr_off = 0, old_shstr_size = 0;
@@ -486,7 +591,7 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
     u64 new_sh_off = 0;
     u64 final_size = seg_file_off + new_load_size;
 
-    if (e_shoff && e_shnum > 0 && e_shnum < 0xFF00u && e_shentsize >= sh_min &&
+    if (e_shoff && e_shnum > 0 && (u32)e_shnum + nsec < 0xFF00u && e_shentsize >= sh_min &&
         e_shstrndx > 0 && e_shstrndx < e_shnum) {
         const u64 old_sh_bytes = (u64)e_shnum * e_shentsize;
         if (e_shoff <= orig_size && old_sh_bytes <= orig_size - e_shoff) {
@@ -496,12 +601,12 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
             const u64 shstr_off = is64 ? rd64(shstr_hdr + 24) : (u64)rd32(shstr_hdr + 16);
             const u64 shstr_sz = is64 ? rd64(shstr_hdr + 32) : (u64)rd32(shstr_hdr + 20);
             if (shstr_type == ELF_SHT_STRTAB && (shstr_flags & ELF_SHF_ALLOC) == 0 &&
-                shstr_off <= orig_size && shstr_sz <= orig_size - shstr_off && shstr_sz <= UINT32_MAX - 16u) {
+                shstr_off <= orig_size && shstr_sz <= orig_size - shstr_off && shstr_sz <= UINT32_MAX - 32u) {
                 const u64 pad_nul = (shstr_sz > 0 && out_file->data[shstr_off + shstr_sz - 1] != 0) ? 1u : 0u;
                 const u64 tail_off = align_up_u64(seg_file_off + new_load_size, 16);
-                const u64 shstr_end = tail_off + shstr_sz + pad_nul + 9u; // + ".pgpatch\0"
+                const u64 shstr_end = tail_off + shstr_sz + pad_nul + sizeof(PG_NAMES);
                 const u64 sh_off = align_up_u64(shstr_end, 8);
-                const u64 sh_total = (u64)(e_shnum + 1u) * e_shentsize;
+                const u64 sh_total = (u64)(e_shnum + nsec) * e_shentsize;
                 if (tail_off != UINT64_MAX && sh_off != UINT64_MAX && sh_off <= UINT32_MAX &&
                     sh_total <= UINT32_MAX - sh_off) {
                     extend_shdrs = true;
@@ -509,7 +614,7 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
                     old_shstr_size = shstr_sz;
                     new_shstr_off = tail_off;
                     pg_name_off = shstr_sz + pad_nul;
-                    new_shstr_size = pg_name_off + 9u;
+                    new_shstr_size = pg_name_off + sizeof(PG_NAMES);
                     new_sh_off = sh_off;
                     final_size = sh_off + sh_total;
                 }
@@ -529,10 +634,10 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
     memset(out_file->data + orig_size, 0, (size_t)(final_size - orig_size));
     out_file->count = (u32)final_size;
 
-    // 1. Write `.pgpatch` payload at the start of the new PT_LOAD segment.
+    // 1. Write the payload at the start of the grown area.
     memcpy(out_file->data + seg_file_off, sec_data, sec_size);
 
-    // 2. Relocate the program header table into the new PT_LOAD right after `sec_data`, updating PT_PHDR if present.
+    // 2. Relocate the program header table to the end of the grown area, updating PT_PHDR if present.
     memcpy(out_file->data + new_ph_file_off, out_file->data + e_phoff, (size_t)old_ph_bytes);
     for (u32 i = 0; i < e_phnum; ++i) {
         u8* ph = out_file->data + new_ph_file_off + (u64)i * e_phentsize;
@@ -544,20 +649,23 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
         }
     }
 
-    // 3. Append the new PT_LOAD program header covering `.pgpatch` + relocated Phdr table.
-    u8* new_load = out_file->data + new_ph_file_off + (u64)e_phnum * e_phentsize;
-    write_elf_phdr(new_load, is64, ELF_PT_LOAD, ELF_PF_RWX, seg_file_off, seg_vaddr, seg_vaddr,
-                   new_load_size, new_load_size, 0x1000);
+    // 3. Append one PT_LOAD per run (R-X or RW-).
+    for (u32 i = 0; i < nseg; ++i) {
+        const GrowRun& run = runs->data[i];
+        u8* load = out_file->data + new_ph_file_off + (u64)(e_phnum + i) * e_phentsize;
+        write_elf_phdr(load, is64, ELF_PT_LOAD, run.rw ? (ELF_PF_R | ELF_PF_W) : (ELF_PF_R | ELF_PF_X),
+                       seg_file_off + run.off, seg_vaddr + run.off, seg_vaddr + run.off, run.size, run.size, 0x1000);
+    }
 
     // 4. Update ELF header e_phoff / e_phnum.
     if (is64) wr64(out_file->data + 32, new_ph_file_off);
     else wr32(out_file->data + 28, (u32)new_ph_file_off);
     wr16(out_file->data + hb + 2, (u16)new_phnum);
 
-    // 5. Optionally relocate and extend the section header table with `.pgpatch`.
+    // 5. Optionally relocate and extend the section header table with one `.pgpatch` / `.pgdata` per payload run.
     if (extend_shdrs) {
         if (old_shstr_size) memcpy(out_file->data + new_shstr_off, out_file->data + old_shstr_off, (size_t)old_shstr_size);
-        memcpy(out_file->data + new_shstr_off + pg_name_off, ".pgpatch", 9);
+        memcpy(out_file->data + new_shstr_off + pg_name_off, PG_NAMES, sizeof(PG_NAMES));
 
         const u64 old_sh_bytes = (u64)e_shnum * e_shentsize;
         memcpy(out_file->data + new_sh_off, out_file->data + e_shoff, (size_t)old_sh_bytes);
@@ -571,14 +679,18 @@ bool grow_elf(const Image* img, Rva sec_rva, const u8* sec_data, u32 sec_size,
             wr32(shstr_hdr + 20, (u32)new_shstr_size);
         }
 
-        u8* pg_shdr = out_file->data + new_sh_off + (u64)e_shnum * e_shentsize;
-        write_elf_shdr(pg_shdr, is64, (u32)pg_name_off, ELF_SHT_PROGBITS,
-                       ELF_SHF_ALLOC | ELF_SHF_WRITE | ELF_SHF_EXECINSTR,
-                       seg_vaddr, seg_file_off, sec_size, 0, 0, 16, 0);
+        for (u32 i = 0; i < nsec; ++i) {
+            const GrowRun& run = runs->data[i];
+            const u32 size = run.off + run.size <= sec_size ? run.size : sec_size - run.off;
+            u8* pg_shdr = out_file->data + new_sh_off + (u64)(e_shnum + i) * e_shentsize;
+            write_elf_shdr(pg_shdr, is64, (u32)pg_name_off + (run.rw ? 9u : 0u), ELF_SHT_PROGBITS,
+                           ELF_SHF_ALLOC | (run.rw ? ELF_SHF_WRITE : ELF_SHF_EXECINSTR),
+                           seg_vaddr + run.off, seg_file_off + run.off, size, 0, 0, 16, 0);
+        }
 
         if (is64) wr64(out_file->data + 40, new_sh_off);
         else wr32(out_file->data + 32, (u32)new_sh_off);
-        wr16(out_file->data + hb + 6, (u16)(e_shnum + 1u));
+        wr16(out_file->data + hb + 6, (u16)(e_shnum + nsec));
     }
 
     return true;
@@ -623,7 +735,43 @@ Rva grow_section_rva(const Image* img, const u8* file, u64 file_size) {
     return (Rva)rva;
 }
 
-bool grow_apply_to_image(Image* img, Arena* arena, Rva sec_rva, const u8* sec_data, u32 sec_size, char* err, u32 err_cap) {
+u32 grow_align(const Image* img, const u8* file, u64 file_size) {
+    PeHdr hdr = {};
+    if (img && img->format == FMT_PE && file && file_size && parse_pe_hdr(file, file_size, &hdr) &&
+        hdr.sect_align > 0x1000u && hdr.sect_align <= 0x10000000u && (hdr.sect_align & (hdr.sect_align - 1)) == 0)
+        return hdr.sect_align;
+    return 0x1000u;
+}
+
+bool grow_place(const GrowCursor* g, u32 rx_size, u32 rw_size, GrowPlace* out) {
+    *out = {};
+    if (!g || g->base == RVA_NONE) return false;
+    const u64 align = align_or_page(g->align);
+    u64 at = g->cursor;
+    if (rx_size) {
+        at = align_up_u64(at, 16);
+        out->rx_off = (u32)at;
+        at += rx_size;
+    }
+    if (rw_size) {
+        at = align_up_u64(at, align);
+        if (at > 0x7FFFFFFFull) return false;
+        out->rw_off = (u32)at;
+        at = align_up_u64(at + rw_size, align);
+    } else {
+        at = align_up_u64(at, 16);
+    }
+    if (at > 0x7FFFFFFFull || (u64)g->base + at >= (u64)RVA_NONE) return false;
+    out->end = (u32)at;
+    return true;
+}
+
+static bool is_grown_seg(const Segment* s) {
+    return strcmp(s->name, ".pgpatch") == 0 || strcmp(s->name, ".pgdata") == 0;
+}
+
+bool grow_apply_to_image(Image* img, Arena* arena, Rva sec_rva, const u8* sec_data, u32 sec_size,
+                         const GrowSpan* rw, u32 rw_count, char* err, u32 err_cap) {
     if (err && err_cap) err[0] = 0;
     if (!img || !arena) {
         set_err(err, err_cap, "invalid image or arena");
@@ -648,28 +796,28 @@ bool grow_apply_to_image(Image* img, Arena* arena, Rva sec_rva, const u8* sec_da
         set_err(err, err_cap, "grown image span 0x%llX exceeds limits", (unsigned long long)new_mem_size);
         return false;
     }
-
-    u32 existing = 0xFFFFFFFFu;
-    for (u32 i = 0; i < img->seg_count; ++i) {
-        if (img->segs[i].rva == sec_rva && strcmp(img->segs[i].name, ".pgpatch") == 0) {
-            existing = i;
-            break;
-        }
+    if (!check_spans(sec_size, rw, rw_count, 0x1000, err, err_cap)) return false;
+    Vec<GrowRun> runs = {};
+    if (!build_runs(sec_size, rw, rw_count, &runs, err, err_cap)) {
+        vec_free(&runs);
+        return false;
     }
 
-    Segment* new_segs = nullptr;
-    if (existing == 0xFFFFFFFFu) {
-        new_segs = arena_push_array<Segment>(arena, (u64)img->seg_count + 1u);
-        if (!new_segs) {
-            set_err(err, err_cap, "out of memory for segment table");
-            return false;
-        }
+    // Drop segments of an earlier growth (their bytes are cleared below), then insert one segment per run.
+    u32 kept = 0;
+    for (u32 i = 0; i < img->seg_count; ++i) if (!is_grown_seg(&img->segs[i])) ++kept;
+    Segment* new_segs = arena_push_array<Segment>(arena, (u64)kept + runs.count);
+    if (!new_segs) {
+        vec_free(&runs);
+        set_err(err, err_cap, "out of memory for segment table");
+        return false;
     }
 
     // `img->mem` is always owned via VirtualAlloc / VirtualFree (see pe.cpp, elf.cpp, memmap.cpp, image_free).
     if (!img->mem || new_mem_size > img->mem_size) {
         u8* mem = (u8*)VirtualAlloc(nullptr, (SIZE_T)new_mem_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         if (!mem) {
+            vec_free(&runs);
             set_err(err, err_cap, "out of memory for a 0x%llX byte image", (unsigned long long)new_mem_size);
             return false;
         }
@@ -681,41 +829,46 @@ bool grow_apply_to_image(Image* img, Arena* arena, Rva sec_rva, const u8* sec_da
         img->mem_size = (u32)new_mem_size;
     }
 
-    if (existing != 0xFFFFFFFFu) {
-        const u32 old_vsize = img->segs[existing].vsize;
-        if (old_vsize && sec_rva < img->mem_size) {
-            const u32 clear_len = old_vsize <= img->mem_size - sec_rva ? old_vsize : img->mem_size - sec_rva;
-            memset(img->mem + sec_rva, 0, clear_len);
+    u32 n = 0;
+    bool inserted = false;
+    auto insert_runs = [&]() {
+        for (u32 r = 0; r < runs.count; ++r) {
+            const GrowRun& run = runs.data[r];
+            const bool last = r + 1 == runs.count;
+            Segment s = {};
+            s.rva = sec_rva + run.off;
+            s.vsize = last ? (u32)(vsize - run.off) : run.size;
+            s.file_size = run.size;
+            s.flags = run.rw ? (SEG_READ | SEG_WRITE | SEG_IDATA) : (SEG_READ | SEG_EXEC | SEG_CODE);
+            memcpy(s.name, run.rw ? ".pgdata" : ".pgpatch", run.rw ? 8 : 9);
+            new_segs[n++] = s;
         }
-        img->segs[existing].vsize = (u32)vsize;
-        img->segs[existing].file_size = sec_size;
-    } else {
-        Segment s = {};
-        s.rva = sec_rva;
-        s.vsize = (u32)vsize;
-        s.file_off = 0;
-        s.file_size = sec_size;
-        s.flags = SEG_READ | SEG_WRITE | SEG_EXEC | SEG_CODE | SEG_IDATA;
-        memcpy(s.name, ".pgpatch", 9);
-        s.long_name = nullptr;
-
-        u32 at = 0;
-        while (at < img->seg_count && img->segs[at].rva < s.rva) ++at;
-        if (at) memcpy(new_segs, img->segs, (size_t)at * sizeof(Segment));
-        new_segs[at] = s;
-        if (img->seg_count > at) {
-            memcpy(new_segs + at + 1, img->segs + at, (size_t)(img->seg_count - at) * sizeof(Segment));
+        inserted = true;
+    };
+    for (u32 i = 0; i < img->seg_count; ++i) {
+        const Segment& s = img->segs[i];
+        if (is_grown_seg(&s)) {
+            if (s.rva < img->mem_size) {
+                const u32 clear_len = s.vsize <= img->mem_size - s.rva ? s.vsize : img->mem_size - s.rva;
+                memset(img->mem + s.rva, 0, clear_len);
+            }
+            continue;
         }
-        img->segs = new_segs;
-        img->seg_count++;
+        if (!inserted && s.rva > sec_rva) insert_runs();
+        new_segs[n++] = s;
     }
+    if (!inserted) insert_runs();
+    img->segs = new_segs;
+    img->seg_count = n;
+    vec_free(&runs);
 
     memcpy(img->mem + sec_rva, sec_data, sec_size);
     return true;
 }
 
 bool grow_apply_file(const PatchSet* ps, const Image* img, const u8* file, u64 file_size, Rva sec_rva,
-                     const u8* sec_data, u32 sec_size, const GrowReloc* relocs, u32 reloc_count,
+                     const u8* sec_data, u32 sec_size, const GrowSpan* rw, u32 rw_count,
+                     const GrowReloc* relocs, u32 reloc_count,
                      Vec<u8>* out_file, char* err, u32 err_cap, char* warn, u32 warn_cap) {
     if (err && err_cap) err[0] = 0;
     if (warn && warn_cap) warn[0] = 0;
@@ -755,15 +908,21 @@ bool grow_apply_file(const PatchSet* ps, const Image* img, const u8* file, u64 f
         set_err(err, err_cap, "null relocation array");
         return false;
     }
-
-    if (img->format == FMT_PE) {
-        return grow_pe(img, sec_rva, sec_data, sec_size, relocs, reloc_count, out_file, err, err_cap, warn, warn_cap);
+    if (!check_spans(sec_size, rw, rw_count, grow_align(img, file, file_size), err, err_cap)) return false;
+    Vec<GrowRun> runs = {};
+    bool ok = build_runs(sec_size, rw, rw_count, &runs, err, err_cap);
+    if (ok) {
+        ok = img->format == FMT_PE
+                 ? grow_pe(img, sec_rva, sec_data, sec_size, &runs, relocs, reloc_count, out_file, err, err_cap, warn, warn_cap)
+                 : grow_elf(img, sec_rva, sec_data, sec_size, &runs, out_file, err, err_cap);
     }
-    return grow_elf(img, sec_rva, sec_data, sec_size, out_file, err, err_cap);
+    vec_free(&runs);
+    return ok;
 }
 
 bool grow_write_file(const PatchSet* ps, const Image* img, const u8* file, u64 file_size, Rva sec_rva,
-                     const u8* sec_data, u32 sec_size, const GrowReloc* relocs, u32 reloc_count,
+                     const u8* sec_data, u32 sec_size, const GrowSpan* rw, u32 rw_count,
+                     const GrowReloc* relocs, u32 reloc_count,
                      const wchar_t* path, char* err, u32 err_cap, char* warn, u32 warn_cap) {
     if (err && err_cap) err[0] = 0;
     if (warn && warn_cap) warn[0] = 0;
@@ -773,7 +932,7 @@ bool grow_write_file(const PatchSet* ps, const Image* img, const u8* file, u64 f
     }
 
     Vec<u8> out = {};
-    bool ok = grow_apply_file(ps, img, file, file_size, sec_rva, sec_data, sec_size, relocs, reloc_count,
+    bool ok = grow_apply_file(ps, img, file, file_size, sec_rva, sec_data, sec_size, rw, rw_count, relocs, reloc_count,
                               &out, err, err_cap, warn, warn_cap);
     if (ok) {
         wchar_t tmp[1100];

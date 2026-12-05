@@ -178,13 +178,19 @@ static void draw_disasm_diff(const Session* s, const PatchVcs& vcs, const PatchC
         ImGui::TextDisabled("No instruction bytes recorded for this change.");
     }
 
-    if (ch.grew && ch.alloc_bytes_len > 0 && ch.alloc_rva != RVA_NONE) {
+    if (vcs_has_alloc(ch)) {
         const u8* payload = vcs_bytes(&vcs, ch.alloc_bytes_off, ch.alloc_bytes_len);
-        ImGui::Spacing();
-        ImGui::TextDisabled("Grown payload in .pgpatch @ 0x%llX (%u bytes):",
-                            (unsigned long long)ui_va(ch.alloc_rva), ch.alloc_bytes_len);
-        if (payload) {
-            draw_disasm_block(s, payload, ch.alloc_bytes_len, ui_va(ch.alloc_rva), '+', g_pal.ok, 200u);
+        const u32 code_len = (ch.flags & PCF_RW) ? ch.rw_off : ch.alloc_bytes_len;
+        if (code_len) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Grown payload in .pgpatch @ 0x%llX (%u bytes):",
+                                (unsigned long long)ui_va(ch.alloc_rva), code_len);
+            if (payload) draw_disasm_block(s, payload, code_len, ui_va(ch.alloc_rva), '+', g_pal.ok, 200u);
+        }
+        if (ch.flags & PCF_RW) {
+            ImGui::Spacing();
+            ImGui::TextDisabled("Writable data in .pgdata @ 0x%llX (%u bytes)",
+                                (unsigned long long)ui_va(ch.alloc_rva + ch.rw_off), ch.alloc_bytes_len - ch.rw_off);
         }
     }
 
@@ -251,10 +257,10 @@ static void draw_hex_diff(const PatchVcs& vcs, const PatchChange& ch) {
         draw_hex_block(repl, ch.new_bytes_len, ui_va(ch.rva), '+', g_pal.ok, 4096u);
     }
 
-    if (ch.grew && ch.alloc_bytes_len > 0 && ch.alloc_rva != RVA_NONE) {
+    if (vcs_has_alloc(ch)) {
         const u8* payload = vcs_bytes(&vcs, ch.alloc_bytes_off, ch.alloc_bytes_len);
         ImGui::Spacing();
-        ImGui::TextDisabled("Grown payload in .pgpatch @ 0x%llX (%u bytes):",
+        ImGui::TextDisabled("Grown payload in the patch area @ 0x%llX (%u bytes):",
                             (unsigned long long)ui_va(ch.alloc_rva), ch.alloc_bytes_len);
         if (payload) {
             draw_hex_block(payload, ch.alloc_bytes_len, ui_va(ch.alloc_rva), '+', g_pal.ok, 4096u);
@@ -502,7 +508,7 @@ void changes_view_draw() {
     ImGui::Text("%u/%u active (%u B%s", active, vcs.changes.count, in_b, grow_b ? "" : ")");
     if (grow_b) {
         ImGui::SameLine(0.0f, 0.0f);
-        ImGui::Text(", +%u B .pgpatch)", grow_b);
+        ImGui::Text(", +%u B patch area)", grow_b);
     }
     ImGui::SameLine();
     if (vcs.binary_dirty) {
@@ -633,6 +639,9 @@ void changes_view_draw() {
             if (ch.grew) {
                 if (!enabled) ImGui::TextDisabled("%u B tramp -> +%u B .pgpatch", ch.new_bytes_len, ch.alloc_bytes_len);
                 else ImGui::Text("%u B tramp -> +%u B .pgpatch", ch.new_bytes_len, ch.alloc_bytes_len);
+            } else if (vcs_has_alloc(ch)) {
+                if (!enabled) ImGui::TextDisabled("%u B in-place + %u B .pgdata", ch.new_bytes_len, ch.alloc_bytes_len);
+                else ImGui::Text("%u B in-place + %u B .pgdata", ch.new_bytes_len, ch.alloc_bytes_len);
             } else {
                 if (!enabled) ImGui::TextDisabled("%u B in-place", ch.new_bytes_len);
                 else ImGui::Text("%u B in-place", ch.new_bytes_len);
@@ -685,10 +694,11 @@ void changes_view_draw() {
     const char* sel_title = vcs_str(&vcs, sel.title_off);
     ImGui::Text("#%u  %s", sel.id, (sel_title && sel_title[0]) ? sel_title : patch_change_kind_name(sel.kind));
     ImGui::SameLine();
-    if (sel.grew && sel.alloc_rva != RVA_NONE) {
-        ImGui::TextDisabled("@ 0x%llX -> .pgpatch 0x%llX (+%u B)  [%s]",
-                            (unsigned long long)ui_va(sel.rva), (unsigned long long)ui_va(sel.alloc_rva),
-                            sel.alloc_bytes_len, sel.enabled ? "Active" : "Disabled");
+    if (vcs_has_alloc(sel)) {
+        ImGui::TextDisabled("@ 0x%llX -> %s 0x%llX (+%u B)  [%s]",
+                            (unsigned long long)ui_va(sel.rva), sel.grew ? ".pgpatch" : ".pgdata",
+                            (unsigned long long)ui_va(sel.alloc_rva), sel.alloc_bytes_len,
+                            sel.enabled ? "Active" : "Disabled");
     } else {
         ImGui::TextDisabled("@ 0x%llX (%u B)  [%s]",
                             (unsigned long long)ui_va(sel.rva), sel.new_bytes_len,

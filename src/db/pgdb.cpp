@@ -192,6 +192,7 @@ bool db_save(Database* db, const char* path, char* err, u32 err_cap) {
             PatchVcsMeta pmeta = {};
             pmeta.grow_base = db->vcs.grow_base;
             pmeta.grow_cursor = db->vcs.grow_cursor;
+            pmeta.grow_align = db->vcs.grow_align;
             pmeta.next_id = db->vcs.next_id ? db->vcs.next_id : 1;
             if (path_len > 0) {
                 pmeta.output_path_off = blobs_copy.count;
@@ -440,6 +441,7 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
             memcpy(&pmeta, r.data + p_mt->offset, sizeof(pmeta));
             tmp.vcs.grow_base = pmeta.grow_base;
             tmp.vcs.grow_cursor = pmeta.grow_cursor;
+            tmp.vcs.grow_align = pmeta.grow_align;
             tmp.vcs.next_id = pmeta.next_id ? pmeta.next_id : 1;
             if (pmeta.output_path_off != 0) {
                 if (pmeta.output_path_off < tmp.vcs.blobs.count &&
@@ -484,11 +486,13 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
                             str_len_ok(ch.src_orig_off, ch.src_orig_len) &&
                             str_len_ok(ch.src_new_off, ch.src_new_len) &&
                             (ch.reloc_count == 0 || (ch.reloc_first <= rsz && ch.reloc_count <= rsz - ch.reloc_first));
-                if (good && ch.grew && ch.alloc_rva != RVA_NONE) {
+                if (good && ch.alloc_rva != RVA_NONE) {
                     if (tmp.vcs.grow_base == RVA_NONE || ch.alloc_rva < tmp.vcs.grow_base ||
                         (u64)(ch.alloc_rva - tmp.vcs.grow_base) + ch.alloc_bytes_len > 0x10000000ull)
                         good = false;
                 }
+                if (good && (ch.flags & PCF_RW) && (ch.alloc_rva == RVA_NONE || ch.rw_off >= ch.alloc_bytes_len))
+                    good = false;
                 if (good && ch.reloc_count > 0) {
                     for (u32 k = 0; k < ch.reloc_count && good; ++k) {
                         const u8 w = tmp.vcs.relocs.data[ch.reloc_first + k].width;
@@ -498,6 +502,8 @@ bool db_load(Database* db, const Program* p, const char* path, char* err, u32 er
                 if (!good) continue;
                 ch.enabled = ch.enabled ? 1 : 0;
                 ch.grew = ch.grew ? 1 : 0;
+                ch.flags &= PCF_RW;
+                if (!(ch.flags & PCF_RW)) ch.rw_off = 0;
                 if (ch.id < 0xFFFFFFFFu && ch.id >= tmp.vcs.next_id) tmp.vcs.next_id = ch.id + 1;
                 if (ch.title_off) note_blob(ch.title_off, (u32)strlen((const char*)(bdata + ch.title_off)) + 1u);
                 note_blob(ch.orig_bytes_off, ch.orig_bytes_len);

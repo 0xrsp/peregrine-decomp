@@ -165,6 +165,9 @@ static void build_preview_asm(const Session* s, const RecompileResult* res, Vec<
                    (unsigned long long)ui_va(res->func_rva), res->code_bytes.count);
         append_disasm_block(s, res->code_bytes.data, res->code_bytes.count, ui_va(res->func_rva), out);
     }
+    if (res->data_bytes.count)
+        append_fmt(out, "\n; Writable data in .pgdata at 0x%llX (%u B)\n",
+                   (unsigned long long)ui_va(res->data_rva), res->data_bytes.count);
 }
 
 static void run_compile(Session* s, bool commit) {
@@ -182,8 +185,8 @@ static void run_compile(Session* s, bool commit) {
     s_state.func_idx = func_idx;
 
     const Rva suggested = grow_section_rva(&s->prog.img, s->prog.file.data, s->prog.file.size);
-    const Rva base = s->db.vcs.grow_base != RVA_NONE ? s->db.vcs.grow_base : suggested;
-    const Rva next_rva = base != RVA_NONE ? base + ((s->db.vcs.grow_cursor + 15u) & ~15u) : RVA_NONE;
+    const u32 align = grow_align(&s->prog.img, s->prog.file.data, s->prog.file.size);
+    const GrowCursor grow = vcs_grow_cursor(&s->db.vcs, suggested, align);
 
     RecompileOpts opts = {};
     opts.backend = s_state.backend < RECOMP_BACKEND_COUNT ? s_state.backend : (u8)RECOMP_AUTO;
@@ -193,7 +196,7 @@ static void run_compile(Session* s, bool commit) {
 
     const char* src = code_edit_text(&s_state.edit);
     RecompileResult res = {};
-    if (!recompile_function(&s->prog, s->an, &s->db, func_idx, src, next_rva, &opts, &res) || !res.ok) {
+    if (!recompile_function(&s->prog, s->an, &s->db, func_idx, src, &grow, &opts, &res) || !res.ok) {
         strncpy_s(s_state.err, res.err[0] ? res.err : "Compilation failed.", _TRUNCATE);
         recompile_result_free(&res);
         return;
@@ -218,6 +221,11 @@ static void run_compile(Session* s, bool commit) {
                      res.backend_used, res.code_bytes.count, (unsigned long long)ui_va(res.func_rva),
                      res.orig_func_size);
         }
+        if (res.data_bytes.count) {
+            const size_t n = strlen(s_state.preview_status);
+            snprintf(s_state.preview_status + n, sizeof(s_state.preview_status) - n, ", %u B data -> .pgdata @ 0x%llX",
+                     res.data_bytes.count, (unsigned long long)ui_va(res.data_rva));
+        }
         build_preview_asm(s, &res, &s_state.preview_asm);
         recompile_result_free(&res);
         return;
@@ -241,14 +249,28 @@ static void run_compile(Session* s, bool commit) {
         }
     }
 
-    if (res.grew) {
-        const Rva committed_rva = vcs_alloc_rva(&s->db.vcs, suggested, res.code_bytes.count);
-        if (committed_rva == RVA_NONE) {
-            snprintf(s_state.err, sizeof(s_state.err), "Failed to allocate space in .pgpatch.");
+    // The grown-area allocation: code (if it moved) then writable data on its own pages, as the linker placed them.
+    Vec<u8> alloc = {};
+    Rva alloc_rva = RVA_NONE;
+    u32 rw_off = 0;
+    if (res.grew || res.data_bytes.count) {
+        Rva rx_rva = RVA_NONE, rw_rva = RVA_NONE;
+        const u32 rx_len = res.grew ? res.code_bytes.count : 0u;
+        const bool placed = vcs_alloc(&s->db.vcs, suggested, align, rx_len, res.data_bytes.count, &rx_rva, &rw_rva) &&
+                            (!rx_len || rx_rva == res.alloc_rva) && (!res.data_bytes.count || rw_rva == res.data_rva);
+        alloc_rva = rx_len ? rx_rva : rw_rva;
+        rw_off = res.data_bytes.count ? rw_rva - alloc_rva : 0u;
+        const u32 alloc_len = rw_off + (res.data_bytes.count ? res.data_bytes.count : rx_len);
+        if (!placed || !vec_reserve(&alloc, alloc_len)) {
+            snprintf(s_state.err, sizeof(s_state.err), "Failed to allocate space in the patch area.");
             vec_free(&orig);
             recompile_result_free(&res);
             return;
         }
+        memset(alloc.data, 0, alloc_len);
+        alloc.count = alloc_len;
+        if (rx_len) memcpy(alloc.data, res.code_bytes.data, rx_len);
+        if (res.data_bytes.count) memcpy(alloc.data + rw_off, res.data_bytes.data, res.data_bytes.count);
     }
 
     Vec<PatchRelocRec> reloc_recs = {};
@@ -256,6 +278,7 @@ static void run_compile(Session* s, bool commit) {
         if (!vec_reserve(&reloc_recs, res.base_relocs.count)) {
             snprintf(s_state.err, sizeof(s_state.err), "Out of memory copying relocation records.");
             vec_free(&orig);
+            vec_free(&alloc);
             recompile_result_free(&res);
             return;
         }
@@ -273,15 +296,17 @@ static void run_compile(Session* s, bool commit) {
     PatchChangeInput in = {};
     in.kind = PCHG_CRECOMPILE;
     in.rva = s_state.func_rva;
-    in.alloc_rva = res.grew ? res.alloc_rva : RVA_NONE;
+    in.alloc_rva = alloc_rva;
     in.grew = res.grew;
+    in.has_rw = res.data_bytes.count > 0;
+    in.rw_off = rw_off;
     in.title = title;
     in.orig_bytes = orig.count ? orig.data : nullptr;
     in.orig_bytes_len = patch_len;
     in.new_bytes = res.grew ? res.tramp_bytes.data : res.code_bytes.data;
     in.new_bytes_len = patch_len;
-    in.alloc_bytes = res.grew ? res.code_bytes.data : nullptr;
-    in.alloc_bytes_len = res.grew ? res.code_bytes.count : 0u;
+    in.alloc_bytes = alloc.count ? alloc.data : nullptr;
+    in.alloc_bytes_len = alloc.count;
     in.src_orig = s_state.orig_src.data ? s_state.orig_src.data : "";
     in.src_new = src;
     in.relocs = reloc_recs.count ? reloc_recs.data : nullptr;
@@ -290,6 +315,7 @@ static void run_compile(Session* s, bool commit) {
     const u32 change_id = vcs_add_change(&s->db.vcs, &in, /*replace_same_func=*/true);
     vec_free(&reloc_recs);
     vec_free(&orig);
+    vec_free(&alloc);
 
     if (!change_id) {
         snprintf(s_state.err, sizeof(s_state.err), "Failed to record change in patch history (out of memory).");
@@ -460,7 +486,7 @@ void crecompile_ui_draw() {
 
     ImGui::SameLine();
     ImGui::Checkbox("Prefer in-place", &s_state.prefer_in_place);
-    theme_help("Patch directly over the original function bytes when the compiled code fits without extra writable data; otherwise place the new body in .pgpatch with a trampoline JMP.");
+    theme_help("Patch directly over the original function bytes when the compiled code fits; otherwise place the new body in .pgpatch (read + execute) with a trampoline JMP. New writable data always goes to .pgdata (read + write).");
 
     ImGui::TextDisabled("Toolchains: %s", s_state.toolchain_summary);
     ImGui::Separator();

@@ -1,5 +1,5 @@
 // Edits of the image itself kept in the database: memory map edits (UT_MEMMAP, replayed in order), byte patches
-// (UT_PATCH), and structured patch VCS edits (Database.vcs, including grown `.pgpatch` sections). Front ends call
+// (UT_PATCH), and structured patch VCS edits (Database.vcs, including the grown `.pgpatch` / `.pgdata` area). Front ends call
 // db_apply_image_edits right after opening the program and before the analysis.
 #include "db/db.h"
 #include "core/file.h"
@@ -99,14 +99,16 @@ u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_ca
         PatchSet ps = {};
         Rva grow_rva = RVA_NONE;
         Vec<u8> grow_sec = {};
+        Vec<GrowSpan> grow_rw = {};
         Vec<GrowReloc> relocs = {};
         char err[200] = {};
-        if (!vcs_build_effective(&db->vcs, &p->img, &ps, &grow_rva, &grow_sec, &relocs, err, sizeof(err))) {
+        if (!vcs_build_effective(&db->vcs, &p->img, &ps, &grow_rva, &grow_sec, &grow_rw, &relocs, err, sizeof(err))) {
             if (!failed && warn && warn_cap) snprintf(warn, warn_cap, "patch history: %s", err);
             ++failed;
         } else {
             if (grow_sec.count > 0 && grow_rva != RVA_NONE) {
-                if (!grow_apply_to_image(&p->img, &p->arena, grow_rva, grow_sec.data, grow_sec.count, err, sizeof(err))) {
+                if (!grow_apply_to_image(&p->img, &p->arena, grow_rva, grow_sec.data, grow_sec.count, grow_rw.data, grow_rw.count,
+                                         err, sizeof(err))) {
                     if (!failed && warn && warn_cap) snprintf(warn, warn_cap, "patch section: %s", err);
                     ++failed;
                 }
@@ -119,6 +121,7 @@ u32 db_apply_image_edits(const Database* db, Program* p, char* warn, u32 warn_ca
         }
         patch_free(&ps);
         vec_free(&grow_sec);
+        vec_free(&grow_rw);
         vec_free(&relocs);
     }
     return failed;

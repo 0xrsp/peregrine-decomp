@@ -118,10 +118,10 @@ void run_elf_grow_test(const char* fixture, const wchar_t* tag, bool expect_name
 
     // Also test in-memory grow_apply_to_image before file export.
     char err[256] = {}, warn[256] = {};
-    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, payload, sizeof(payload), err, sizeof(err)), "%s: %s", fixture, err);
+    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, payload, sizeof(payload), nullptr, 0, err, sizeof(err)), "%s: %s", fixture, err);
     const Segment* inmem_seg = image_segment_at(&p.img, sec_rva);
     CHECK(inmem_seg != nullptr && strcmp(inmem_seg->name, ".pgpatch") == 0);
-    CHECK(inmem_seg && (inmem_seg->flags & (SEG_READ | SEG_WRITE | SEG_EXEC)) == (SEG_READ | SEG_WRITE | SEG_EXEC));
+    CHECK(inmem_seg && (inmem_seg->flags & (SEG_READ | SEG_WRITE | SEG_EXEC)) == (SEG_READ | SEG_EXEC));
     CHECK(memcmp(p.img.mem + sec_rva, payload, sizeof(payload)) == 0);
 
     // Add an in-place patch at the entry point.
@@ -131,7 +131,7 @@ void run_elf_grow_test(const char* fixture, const wchar_t* tag, bool expect_name
 
     wchar_t out_path[MAX_PATH];
     make_temp_path(out_path, MAX_PATH, tag);
-    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, sizeof(payload),
+    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, sizeof(payload), nullptr, 0,
                            nullptr, 0, out_path, err, sizeof(err), warn, sizeof(warn)),
            "%s: %s", fixture, err);
 
@@ -153,7 +153,7 @@ void run_elf_grow_test(const char* fixture, const wchar_t* tag, bool expect_name
         if (seg) {
             CHECK((seg->flags & SEG_EXEC) != 0);
             CHECK((seg->flags & SEG_READ) != 0);
-            CHECK((seg->flags & SEG_WRITE) != 0);
+            CHECK((seg->flags & SEG_WRITE) == 0);
             if (expect_named_section) {
                 CHECKF(strcmp(seg->name, ".pgpatch") == 0, "%s: got seg name '%s'", fixture, seg->name);
                 const ElfSection* es = elf_find_section(q.img.elf, ".pgpatch");
@@ -167,6 +167,98 @@ void run_elf_grow_test(const char* fixture, const wchar_t* tag, bool expect_name
     DeleteFileW(out_path);
     patch_free(&ps);
     program_close(&p);
+}
+
+// Flags of the PT_LOAD covering `vaddr` (0 if none); counts loads with both W and X at or above `from`.
+u32 elf_load_flags(const u8* file, u64 size, bool is64, u64 vaddr, u64 from, u32* rwx_count) {
+    const u64 phoff = is64 ? rd64(file + 32) : (u64)rd32(file + 28);
+    const u32 hb = is64 ? 54u : 42u;
+    const u16 phent = rd16(file + hb);
+    const u16 phnum = rd16(file + hb + 2);
+    u32 flags = 0;
+    *rwx_count = 0;
+    for (u32 i = 0; i < phnum && phoff + (u64)(i + 1) * phent <= size; ++i) {
+        const u8* ph = file + phoff + (u64)i * phent;
+        if (rd32(ph) != 1) continue;
+        const u32 pf = is64 ? rd32(ph + 4) : rd32(ph + 24);
+        const u64 pv = is64 ? rd64(ph + 16) : (u64)rd32(ph + 8);
+        const u64 pm = is64 ? rd64(ph + 40) : (u64)rd32(ph + 20);
+        if (pv >= from && (pf & 3u) == 3u) ++*rwx_count;
+        if (vaddr >= pv && vaddr < pv + pm) flags = pf;
+    }
+    return flags;
+}
+
+// Grown area with a writable run at the end: R-X `.pgpatch` + RW- `.pgdata` loads, program headers in an R-X load
+// of their own after the data, never a load that is both writable and executable.
+void run_elf_split_test(const char* fixture, const wchar_t* tag, bool expect_named_section, bool is64) {
+    Program p = {};
+    if (!open_fx(&p, fixture)) return;
+    const Rva sec_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
+    CHECK(sec_rva != RVA_NONE && grow_align(&p.img, p.file.data, p.file.size) == 0x1000);
+
+    const u32 size = 0x2000;
+    u8* payload = (u8*)calloc(size, 1);
+    const u8 code[] = { 0x90, 0xC3 };
+    memcpy(payload, code, sizeof(code));
+    for (u32 i = 0x1000; i < 0x1100; ++i) payload[i] = (u8)i;
+    const GrowSpan rw[] = { { 0x1000, 0x1000 } };
+
+    char err[256] = {}, warn[256] = {};
+    const GrowSpan bad[] = { { 0x800, 0x1000 } };
+    Vec<u8> out = {};
+    CHECK(!grow_apply_file(nullptr, &p.img, p.file.data, p.file.size, sec_rva, payload, size, bad, 1, nullptr, 0,
+                           &out, err, sizeof(err), warn, sizeof(warn)));
+    vec_free(&out);
+
+    wchar_t out_path[MAX_PATH];
+    make_temp_path(out_path, MAX_PATH, tag);
+    CHECKF(grow_write_file(nullptr, &p.img, p.file.data, p.file.size, sec_rva, payload, size, rw, 1, nullptr, 0,
+                           out_path, err, sizeof(err), warn, sizeof(warn)), "%s: %s", fixture, err);
+    Program q = {};
+    const bool reopened = program_open(&q, out_path, err, sizeof(err));
+    CHECKF(reopened, "%s reload failed: %s", fixture, err);
+    if (reopened) {
+        CHECKF(q.img.warnings[0] == 0, "%s reload warnings: %s", fixture, q.img.warnings);
+        CHECK(memcmp(q.img.mem + sec_rva, payload, size) == 0);
+        u32 rwx = 0;
+        const u64 va = q.img.base + sec_rva;
+        CHECK(elf_load_flags(q.file.data, q.file.size, is64, va, va, &rwx) == 5);           // R-X
+        CHECK(elf_load_flags(q.file.data, q.file.size, is64, va + 0x1000, va, &rwx) == 6);  // RW-
+        CHECK(elf_load_flags(q.file.data, q.file.size, is64, va + size, va, &rwx) == 5);    // phdrs, R-X
+        CHECK(rwx == 0);
+        const Segment* code_seg = image_segment_at(&q.img, sec_rva);
+        const Segment* data_seg = image_segment_at(&q.img, sec_rva + 0x1000);
+        CHECK(code_seg && (code_seg->flags & (SEG_WRITE | SEG_EXEC)) == SEG_EXEC);
+        CHECK(data_seg && (data_seg->flags & (SEG_WRITE | SEG_EXEC)) == SEG_WRITE);
+        if (expect_named_section) {
+            const ElfSection* es = elf_find_section(q.img.elf, ".pgdata");
+            CHECK(es != nullptr && es->rva == sec_rva + 0x1000 && es->size == 0x1000);
+            CHECK(code_seg && strcmp(code_seg->name, ".pgpatch") == 0);
+            CHECK(data_seg && strcmp(data_seg->name, ".pgdata") == 0);
+        }
+        verify_elf_phdr_consistency(q.file.data, q.file.size, is64);
+        program_close(&q);
+    }
+    DeleteFileW(out_path);
+    free(payload);
+    program_close(&p);
+}
+
+// Characteristics of the PE section starting at `rva` (0 if none); `name` receives its name.
+u32 pe_section_chars(const u8* file, u64 size, Rva rva, char* name) {
+    const u64 nt = rd32(file + 0x3C);
+    const u16 nsec = rd16(file + nt + 6);
+    const u64 sec_tab = nt + 24 + rd16(file + nt + 20);
+    for (u32 i = 0; i < nsec && sec_tab + (u64)(i + 1) * 40 <= size; ++i) {
+        const u8* sh = file + sec_tab + (u64)i * 40;
+        if (rd32(sh + 12) != rva) continue;
+        memcpy(name, sh, 8);
+        name[8] = 0;
+        return rd32(sh + 36);
+    }
+    name[0] = 0;
+    return 0;
 }
 
 }  // namespace
@@ -209,7 +301,7 @@ TEST(test_grow_names_survive, "grow: names survive the image reallocation") {
     const Rva sec_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     const u8 code[] = { 0x90, 0xC3 };
     char err[256] = {};
-    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, code, sizeof(code), err, sizeof(err)), "%s", err);
+    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, code, sizeof(code), nullptr, 0, err, sizeof(err)), "%s", err);
     CHECK(p.img.mem != lo);     // moved: the old block is released
     bool found = false;
     for (u32 i = 0; i < p.img.export_count; ++i)
@@ -240,7 +332,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
     // Test grow_apply_to_image: initial add, then grow larger (same segment reused, no duplicate).
     char err[256] = {}, warn[256] = {};
     const u8 small_buf[32] = { 0x90, 0xC3 };
-    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, small_buf, sizeof(small_buf), err, sizeof(err)), "%s", err);
+    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, small_buf, sizeof(small_buf), nullptr, 0, err, sizeof(err)), "%s", err);
     CHECK(p.img.seg_count == orig_seg_count + 1);
     const Segment* s1 = image_segment_at(&p.img, sec_rva);
     CHECK(s1 != nullptr && strcmp(s1->name, ".pgpatch") == 0 && s1->vsize == 0x1000 && s1->file_size == sizeof(small_buf));
@@ -250,7 +342,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
     u8* payload = (u8*)malloc(payload_size);
     CHECK(payload != nullptr);
     for (u32 i = 0; i < payload_size; ++i) payload[i] = (u8)((i * 131u + 17u) & 0xFFu);
-    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, payload, payload_size, err, sizeof(err)), "%s", err);
+    CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, payload, payload_size, nullptr, 0, err, sizeof(err)), "%s", err);
     CHECK(p.img.seg_count == orig_seg_count + 1); // reused existing .pgpatch
     const Segment* s2 = image_segment_at(&p.img, sec_rva);
     CHECK(s2 != nullptr && strcmp(s2->name, ".pgpatch") == 0 && s2->vsize == 0x2000 && s2->file_size == payload_size);
@@ -268,7 +360,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
     {
         Vec<u8> empty_grow = {};
         u8* plain_patch = (u8*)malloc((size_t)p.file.size);
-        CHECKF(grow_apply_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, nullptr, 0, nullptr, 0,
+        CHECKF(grow_apply_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, nullptr, 0, nullptr, 0, nullptr, 0,
                                &empty_grow, err, sizeof(err), warn, sizeof(warn)), "%s", err);
         CHECK(patch_apply(&ps, &p.img, p.file.data, p.file.size, plain_patch, err, sizeof(err), warn, sizeof(warn)));
         CHECK(empty_grow.count == p.file.size && memcmp(empty_grow.data, plain_patch, (size_t)p.file.size) == 0);
@@ -286,7 +378,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
 
     wchar_t out_path[MAX_PATH];
     make_temp_path(out_path, MAX_PATH, L"pe64");
-    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, payload_size,
+    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, payload_size, nullptr, 0,
                            relocs, ARRAY_COUNT(relocs), out_path, err, sizeof(err), warn, sizeof(warn)),
            "%s", err);
 
@@ -299,8 +391,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
         CHECK(q.img.seg_count == orig_seg_count + 1);
         const Segment* seg = image_segment_at(&q.img, sec_rva);
         CHECK(seg != nullptr && strcmp(seg->name, ".pgpatch") == 0);
-        CHECK(seg && (seg->flags & (SEG_READ | SEG_WRITE | SEG_EXEC | SEG_CODE | SEG_IDATA)) ==
-                     (SEG_READ | SEG_WRITE | SEG_EXEC | SEG_CODE | SEG_IDATA));
+        CHECK(seg && (seg->flags & (SEG_READ | SEG_WRITE | SEG_EXEC | SEG_CODE)) == (SEG_READ | SEG_EXEC | SEG_CODE));
         CHECK(memcmp(q.img.mem + sec_rva, payload, payload_size) == 0);
         CHECK(memcmp(q.img.mem + orig_entry, tramp, sizeof(tramp)) == 0);
 
@@ -335,7 +426,7 @@ TEST(test_grow_pe_x64, "grow: PE x64 + relocs + checksum + image") {
         memcpy(signed_copy + sec_dir + 4, &fake_sz, 4);
         Vec<u8> grown = {};
         char w2[256] = {};
-        CHECKF(grow_apply_file(nullptr, &p.img, signed_copy, p.file.size, sec_rva, small_buf, sizeof(small_buf),
+        CHECKF(grow_apply_file(nullptr, &p.img, signed_copy, p.file.size, sec_rva, small_buf, sizeof(small_buf), nullptr, 0,
                                nullptr, 0, &grown, err, sizeof(err), w2, sizeof(w2)), "%s", err);
         CHECK(rd32(grown.data + sec_dir) == 0 && rd32(grown.data + sec_dir + 4) == 0);
         CHECKF(strstr(w2, "Authenticode signature stripped/invalidated") != nullptr, "warn='%s'", w2);
@@ -383,7 +474,7 @@ TEST(test_grow_pe_x86, "grow: PE x86 + HIGHLOW relocs + checksum") {
 
     wchar_t out_path[MAX_PATH];
     make_temp_path(out_path, MAX_PATH, L"pe32");
-    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, sizeof(payload),
+    CHECKF(grow_write_file(&ps, &p.img, p.file.data, p.file.size, sec_rva, payload, sizeof(payload), nullptr, 0,
                            relocs, ARRAY_COUNT(relocs), out_path, err, sizeof(err), warn, sizeof(warn)),
            "%s", err);
 
@@ -426,10 +517,66 @@ TEST(test_grow_elf_x64, "grow: ELF x64 (static, PIE, stripped sections)") {
     run_elf_grow_test("elf_basic_x64.elf", L"elf64_static", true, true);
     run_elf_grow_test("elf_dyn_x64.elf", L"elf64_pie", true, true);
     run_elf_grow_test("elf_dyn_x64_nosec.elf", L"elf64_nosec", false, true);
+    run_elf_split_test("elf_dyn_x64.elf", L"elf64_split", true, true);
+    run_elf_split_test("elf_dyn_x64_nosec.elf", L"elf64_split_nosec", false, true);
 }
 
 TEST(test_grow_elf_x86, "grow: ELF x86 (static, PIE, stripped sections)") {
     run_elf_grow_test("elf_basic_x86.elf", L"elf32_static", true, false);
     run_elf_grow_test("elf_dyn_x86.elf", L"elf32_pie", true, false);
     run_elf_grow_test("elf_dyn_x86_nosec.elf", L"elf32_nosec", false, false);
+    run_elf_split_test("elf_basic_x86.elf", L"elf32_split", true, false);
+}
+
+// Code / data / code runs: three sections (R-X, RW-, R-X), the relocation table appended to the last R-X one; with
+// data last, the relocation table gets an R-X section of its own. The in-memory image gets the same segments.
+TEST(test_grow_pe_split, "grow: PE split .pgpatch / .pgdata runs") {
+    const char* fixtures[2] = { "basic_x64_o2.exe", "basic_x86_o2.exe" };
+    for (u32 fi = 0; fi < 2; ++fi) {
+        Program p = {};
+        if (!open_fx(&p, fixtures[fi])) continue;
+        const bool data_last = fi == 1;
+        const u32 orig_seg_count = p.img.seg_count;
+        const Rva sec_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
+        const u32 align = grow_align(&p.img, p.file.data, p.file.size);
+        CHECK(sec_rva != RVA_NONE && align == 0x1000);
+
+        const u32 size = data_last ? 0x2000 : 0x2800;
+        u8* payload = (u8*)calloc(size, 1);
+        for (u32 i = 0; i < size; ++i) payload[i] = (u8)(i * 7u + 1u);
+        const GrowSpan rw[] = { { 0x1000, 0x1000 } };
+        const u8 width = p.img.arch == ARCH_X64 ? 8 : 4;
+        const GrowReloc relocs[] = { { sec_rva + 0x10u, width }, { sec_rva + 0x1008u, width } };
+
+        char err[256] = {}, warn[256] = {}, name[9];
+        CHECKF(grow_apply_to_image(&p.img, &p.arena, sec_rva, payload, size, rw, 1, err, sizeof(err)), "%s", err);
+        CHECK(p.img.seg_count == orig_seg_count + (data_last ? 2u : 3u));
+        const Segment* d = image_segment_at(&p.img, sec_rva + 0x1000);
+        CHECK(d && !strcmp(d->name, ".pgdata") && d->vsize == 0x1000 && (d->flags & (SEG_WRITE | SEG_EXEC)) == SEG_WRITE);
+        CHECK(memcmp(p.img.mem + sec_rva, payload, size) == 0);
+
+        wchar_t out_path[MAX_PATH];
+        make_temp_path(out_path, MAX_PATH, data_last ? L"pe_split_dl" : L"pe_split");
+        CHECKF(grow_write_file(nullptr, &p.img, p.file.data, p.file.size, sec_rva, payload, size, rw, 1,
+                               relocs, ARRAY_COUNT(relocs), out_path, err, sizeof(err), warn, sizeof(warn)), "%s", err);
+        Program q = {};
+        const bool reopened = program_open(&q, out_path, err, sizeof(err));
+        CHECKF(reopened, "%s reload failed: %s", fixtures[fi], err);
+        if (reopened) {
+            CHECKF(q.img.warnings[0] == 0, "%s reload warnings: %s", fixtures[fi], q.img.warnings);
+            CHECK(q.img.seg_count == orig_seg_count + 3u);
+            CHECK(pe_section_chars(q.file.data, q.file.size, sec_rva, name) == 0x60000020u && !strcmp(name, ".pgpatch"));
+            CHECK(pe_section_chars(q.file.data, q.file.size, sec_rva + 0x1000, name) == 0xC0000040u && !strcmp(name, ".pgdata"));
+            CHECK(pe_section_chars(q.file.data, q.file.size, sec_rva + 0x2000, name) == 0x60000020u && !strcmp(name, ".pgpatch"));
+            CHECK(memcmp(q.img.mem + sec_rva, payload, size) == 0);
+            CHECK(has_reloc(&q.img, sec_rva + 0x10u) && has_reloc(&q.img, sec_rva + 0x1008u));
+            u64 ck = 0;
+            CHECK(pe_checksum_offset(q.file.data, q.file.size, &ck));
+            CHECK(rd32(q.file.data + ck) == pe_checksum(q.file.data, q.file.size, ck));
+            program_close(&q);
+        }
+        DeleteFileW(out_path);
+        free(payload);
+        program_close(&p);
+    }
 }

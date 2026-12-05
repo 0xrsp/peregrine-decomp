@@ -65,7 +65,7 @@ bool export_ui_save(u8 kind, const wchar_t* path) {
             vcs_stats(&s->db.vcs, &active, &inplace_bytes, &grow_bytes);
             const u32 total = active + (s->db.tables[UT_PATCH].count ? 1u : 0u);
             if (grow_bytes > 0)
-                ui_status("Patched file written (%u change%s, +%u bytes in .pgpatch)%s%s",
+                ui_status("Patched file written (%u change%s, +%u bytes in the patch area)%s%s",
                           total, total == 1 ? "" : "s", grow_bytes, warn[0] ? ": " : "", warn);
             else
                 ui_status("Patched file written (%u change%s)%s%s",

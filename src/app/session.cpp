@@ -188,6 +188,7 @@ static void reap_item(ReapNode* n, bool signal_save_done) {
         vec_free(&s->expanded);
         patch_free(&s->vcs_applied);
         vec_free(&s->vcs_grow_sec);
+        vec_free(&s->vcs_grow_rw);
         vec_free(&s->vcs_relocs);
         if (s->loaded) {
             ctx_free(&s->ctx);
@@ -396,16 +397,18 @@ static u64 vcs_effective_fingerprint(const PatchVcs* v) {
         const PatchChange& ch = v->changes.data[i];
         if (!ch.enabled) continue;
         ++enabled_count;
-        if (ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0) any_grew = true;
+        if (vcs_has_alloc(ch)) any_grew = true;
         h = fnv1a_bytes(h, &ch.id, sizeof(ch.id));
         h = fnv1a_bytes(h, &ch.rva, sizeof(ch.rva));
         h = fnv1a_bytes(h, &ch.grew, sizeof(ch.grew));
+        h = fnv1a_bytes(h, &ch.flags, sizeof(ch.flags));
+        h = fnv1a_bytes(h, &ch.rw_off, sizeof(ch.rw_off));
         h = fnv1a_bytes(h, &ch.alloc_rva, sizeof(ch.alloc_rva));
         h = fnv1a_bytes(h, &ch.new_bytes_len, sizeof(ch.new_bytes_len));
         if (const u8* nb = vcs_bytes(v, ch.new_bytes_off, ch.new_bytes_len))
             h = fnv1a_bytes(h, nb, ch.new_bytes_len);
         h = fnv1a_bytes(h, &ch.alloc_bytes_len, sizeof(ch.alloc_bytes_len));
-        if (ch.grew) {
+        if (vcs_has_alloc(ch)) {
             if (const u8* ab = vcs_bytes(v, ch.alloc_bytes_off, ch.alloc_bytes_len))
                 h = fnv1a_bytes(h, ab, ch.alloc_bytes_len);
         }
@@ -414,11 +417,14 @@ static u64 vcs_effective_fingerprint(const PatchVcs* v) {
             h = fnv1a_bytes(h, v->relocs.data + ch.reloc_first, (size_t)ch.reloc_count * sizeof(PatchRelocRec));
     }
     h = fnv1a_bytes(h, &enabled_count, sizeof(enabled_count));
-    if (any_grew) h = fnv1a_bytes(h, &v->grow_base, sizeof(v->grow_base));
+    if (any_grew) {
+        h = fnv1a_bytes(h, &v->grow_base, sizeof(v->grow_base));
+        h = fnv1a_bytes(h, &v->grow_align, sizeof(v->grow_align));
+    }
     return h;
 }
 
-// Restores bytes modified by PatchVcs and removes any appended `.pgpatch` segment. No worker / generation may exist.
+// Restores bytes modified by PatchVcs and removes any appended `.pgpatch` / `.pgdata` segments. No worker / generation may exist.
 static void unapply_vcs_from_image(Session* s) {
     Image* img = &s->prog.img;
     for (u32 i = 0; i < s->vcs_applied.patches.count; ++i) {
@@ -429,7 +435,7 @@ static void unapply_vcs_from_image(Session* s) {
     if (s->vcs_has_growth) {
         u32 keep = 0;
         for (u32 i = 0; i < img->seg_count; ++i) {
-            if (strcmp(img->segs[i].name, ".pgpatch") != 0) {
+            if (strcmp(img->segs[i].name, ".pgpatch") != 0 && strcmp(img->segs[i].name, ".pgdata") != 0) {
                 if (keep != i) img->segs[keep] = img->segs[i];
                 ++keep;
             }
@@ -439,6 +445,7 @@ static void unapply_vcs_from_image(Session* s) {
     }
     patch_free(&s->vcs_applied);
     s->vcs_grow_sec.count = 0;
+    s->vcs_grow_rw.count = 0;
     s->vcs_relocs.count = 0;
     s->vcs_grow_rva = RVA_NONE;
     s->vcs_has_growth = false;
@@ -451,9 +458,10 @@ static bool apply_vcs_to_image(Session* s, char* err, u32 err_cap) {
     s->vcs_version = s->db.vcs.version;
     s->vcs_effective_hash = vcs_effective_fingerprint(&s->db.vcs);
     if (!vcs_build_effective(&s->db.vcs, &s->prog.img, &s->vcs_applied, &s->vcs_grow_rva,
-                             &s->vcs_grow_sec, &s->vcs_relocs, err, err_cap)) {
+                             &s->vcs_grow_sec, &s->vcs_grow_rw, &s->vcs_relocs, err, err_cap)) {
         patch_free(&s->vcs_applied);
         s->vcs_grow_sec.count = 0;
+        s->vcs_grow_rw.count = 0;
         s->vcs_relocs.count = 0;
         s->vcs_grow_rva = RVA_NONE;
         s->vcs_has_growth = false;
@@ -461,9 +469,11 @@ static bool apply_vcs_to_image(Session* s, char* err, u32 err_cap) {
     }
     if (s->vcs_grow_sec.count > 0 && s->vcs_grow_rva != RVA_NONE) {
         if (!grow_apply_to_image(&s->prog.img, &s->prog.arena, s->vcs_grow_rva,
-                                 s->vcs_grow_sec.data, s->vcs_grow_sec.count, err, err_cap)) {
+                                 s->vcs_grow_sec.data, s->vcs_grow_sec.count,
+                                 s->vcs_grow_rw.data, s->vcs_grow_rw.count, err, err_cap)) {
             patch_free(&s->vcs_applied);
             s->vcs_grow_sec.count = 0;
+            s->vcs_grow_rw.count = 0;
             s->vcs_relocs.count = 0;
             s->vcs_grow_rva = RVA_NONE;
             s->vcs_has_growth = false;
@@ -484,6 +494,7 @@ static bool apply_vcs_to_image(Session* s, char* err, u32 err_cap) {
 static void apply_image_edits(Session* s) {
     patch_free(&s->vcs_applied);
     s->vcs_grow_sec.count = 0;
+    s->vcs_grow_rw.count = 0;
     s->vcs_relocs.count = 0;
     s->vcs_grow_rva = RVA_NONE;
     s->vcs_has_growth = false;
@@ -710,7 +721,7 @@ bool session_export_patched_binary(const Session* s, const wchar_t* path, char* 
     if (legacy.count == 0) {
         return grow_write_file(&s->vcs_applied, &s->prog.img, s->prog.file.data, s->prog.file.size,
                                s->vcs_grow_rva, s->vcs_grow_sec.data, s->vcs_grow_sec.count,
-                               s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
+                               s->vcs_grow_rw.data, s->vcs_grow_rw.count, s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
     }
 
     // Merge legacy UT_PATCH records with s->vcs_applied (VCS takes precedence on overlapping RVAs)
@@ -753,7 +764,7 @@ bool session_export_patched_binary(const Session* s, const wchar_t* path, char* 
     }
     ok = grow_write_file(&merged, &s->prog.img, s->prog.file.data, s->prog.file.size,
                          s->vcs_grow_rva, s->vcs_grow_sec.data, s->vcs_grow_sec.count,
-                         s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
+                         s->vcs_grow_rw.data, s->vcs_grow_rw.count, s->vcs_relocs.data, s->vcs_relocs.count, path, err, err_cap, warn, warn_cap);
     patch_free(&merged);
     return ok;
 }
@@ -832,6 +843,7 @@ void session_close(Session* s) {
     vec_free(&s->expanded);
     patch_free(&s->vcs_applied);
     vec_free(&s->vcs_grow_sec);
+    vec_free(&s->vcs_grow_rw);
     vec_free(&s->vcs_relocs);
     s->patch_version = 0;
     s->vcs_version = 0;

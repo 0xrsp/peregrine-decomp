@@ -36,12 +36,13 @@ struct Session {
     Vec<UserRec> memmap_applied;        // memory map edits the image was built with
     u32 patch_version;                  // db.version the patches were synced at
     u32 vcs_version;                    // db.vcs.version the VCS patches were synced at
-    u32 vcs_orig_mem_size;              // prog.img.mem_size before any .pgpatch growth
-    bool vcs_has_growth;                // .pgpatch segment is currently appended to prog.img
+    u32 vcs_orig_mem_size;              // prog.img.mem_size before any patch area growth
+    bool vcs_has_growth;                // patch area segments are currently appended to prog.img
     u64 vcs_effective_hash;             // fingerprint of enabled VCS changes currently applied
     PatchSet vcs_applied;               // effective in-place/trampoline patches over unmodified original bytes
     Rva vcs_grow_rva;                   // RVA_NONE if no active growth
-    Vec<u8> vcs_grow_sec;               // effective .pgpatch section payload
+    Vec<u8> vcs_grow_sec;               // effective grown area payload (.pgpatch / .pgdata)
+    Vec<GrowSpan> vcs_grow_rw;          // its writable (.pgdata) spans
     Vec<GrowReloc> vcs_relocs;          // effective PE ASLR base relocations
     Vec<Rva> expanded;                  // typed data items whose fields the listing shows (lix->expanded)
     AnalysisProgress progress;

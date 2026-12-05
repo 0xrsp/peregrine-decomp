@@ -106,7 +106,7 @@ static bool write_patch(Rva rva, const u8* data, u32 len, u8 chg_kind, const cha
     const u32 lim = s->vcs_orig_mem_size ? s->vcs_orig_mem_size : s->prog.img.mem_size;
     if ((u64)rva + len > lim) {
         ui_status(rva >= lim && rva < s->prog.img.mem_size
-                      ? "Can't raw-patch inside .pgpatch; edit the function's C source instead."
+                      ? "Can't raw-patch inside the patch area; edit the function's C source instead."
                       : "Can't patch there.");
         return false;
     }
@@ -139,7 +139,7 @@ bool patch_ui_write_byte(Rva rva, u8 value) {
     const u32 lim = s->vcs_orig_mem_size ? s->vcs_orig_mem_size : s->prog.img.mem_size;
     if (rva >= lim) {
         ui_status(rva < s->prog.img.mem_size
-                      ? "Can't raw-patch inside .pgpatch; edit the function's C source instead."
+                      ? "Can't raw-patch inside the patch area; edit the function's C source instead."
                       : "Can't patch there.");
         return false;
     }
@@ -320,8 +320,7 @@ static bool has_patch_at(const Session* s, Rva rva) {
         if (!ch.enabled) continue;
         const u32 n = ch.new_bytes_len ? ch.new_bytes_len : (ch.orig_size ? ch.orig_size : 1u);
         if (rva >= ch.rva && rva - ch.rva < n) return true;
-        if (ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0 &&
-            rva >= ch.alloc_rva && rva - ch.alloc_rva < ch.alloc_bytes_len) return true;
+        if (vcs_has_alloc(ch) && rva >= ch.alloc_rva && rva - ch.alloc_rva < ch.alloc_bytes_len) return true;
     }
     return false;
 }
@@ -336,8 +335,7 @@ static bool func_has_patch(const Session* s, u32 func_idx) {
         if (!ch.enabled) continue;
         const u32 n = ch.new_bytes_len ? ch.new_bytes_len : (ch.orig_size ? ch.orig_size : 1u);
         if ((u64)ch.rva < fn_end && (u64)fn.start < (u64)ch.rva + n) return true;
-        if (ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0 &&
-            (u64)ch.alloc_rva < fn_end && (u64)fn.start < (u64)ch.alloc_rva + ch.alloc_bytes_len) return true;
+        if (vcs_has_alloc(ch) && (u64)ch.alloc_rva < fn_end && (u64)fn.start < (u64)ch.alloc_rva + ch.alloc_bytes_len) return true;
     }
     const u32 lb = db_lower_bound(&s->db, UT_PATCH, fn.start);
     if (lb < s->db.tables[UT_PATCH].count && (u64)s->db.tables[UT_PATCH].data[lb].rva < fn_end) return true;

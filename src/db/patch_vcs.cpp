@@ -2,6 +2,7 @@
 #include "db/patch_vcs.h"
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static constexpr u32 VCS_NONE = 0xFFFFFFFFu;
@@ -52,17 +53,34 @@ void vcs_set_output_path(PatchVcs* v, const char* path8) {
     ++v->version;
 }
 
-Rva vcs_alloc_rva(PatchVcs* v, Rva suggested_base, u32 size) {
-    if (!v) return RVA_NONE;
-    if (v->grow_base == RVA_NONE) v->grow_base = suggested_base;
-    if (v->grow_base == RVA_NONE) return RVA_NONE;
-    const u64 cur = ((u64)v->grow_cursor + 15ull) & ~15ull;
-    const u64 sz = ((u64)size + 15ull) & ~15ull;
-    if (cur + sz > 0x7FFFFFFFull || (u64)v->grow_base + cur + sz >= (u64)RVA_NONE) return RVA_NONE;
-    const Rva res = v->grow_base + (u32)cur;
-    v->grow_cursor = (u32)(cur + sz);
+static u32 vcs_align(const PatchVcs* v) {
+    const u32 a = v->grow_align;
+    return a >= 0x1000u && (a & (a - 1)) == 0 ? a : 0x1000u;
+}
+
+GrowCursor vcs_grow_cursor(const PatchVcs* v, Rva suggested_base, u32 suggested_align) {
+    GrowCursor g = {};
+    g.base = v && v->grow_base != RVA_NONE ? v->grow_base : suggested_base;
+    g.cursor = v ? v->grow_cursor : 0;
+    g.align = v && v->grow_align ? v->grow_align : suggested_align;
+    return g;
+}
+
+bool vcs_alloc(PatchVcs* v, Rva suggested_base, u32 suggested_align, u32 rx_size, u32 rw_size,
+               Rva* rx_rva, Rva* rw_rva) {
+    if (rx_rva) *rx_rva = RVA_NONE;
+    if (rw_rva) *rw_rva = RVA_NONE;
+    if (!v) return false;
+    const GrowCursor g = vcs_grow_cursor(v, suggested_base, suggested_align);
+    GrowPlace pl = {};
+    if (!grow_place(&g, rx_size, rw_size, &pl)) return false;
+    v->grow_base = g.base;
+    v->grow_align = g.align;
+    v->grow_cursor = pl.end;
+    if (rx_rva && rx_size) *rx_rva = g.base + pl.rx_off;
+    if (rw_rva && rw_size) *rw_rva = g.base + pl.rw_off;
     ++v->version;
-    return res;
+    return true;
 }
 
 static bool ensure_blob_base(PatchVcs* v) {
@@ -124,11 +142,16 @@ u32 vcs_add_change(PatchVcs* v, const PatchChangeInput* in, bool replace_same_fu
     GetSystemTimeAsFileTime(&ft);
     ch.time = ((u64)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
     ch.rva = in->rva;
-    ch.alloc_rva = in->grew ? in->alloc_rva : RVA_NONE;
-    ch.alloc_size = in->grew ? in->alloc_bytes_len : 0;
+    const bool has_alloc = in->alloc_rva != RVA_NONE && in->alloc_bytes && in->alloc_bytes_len > 0;
+    ch.alloc_rva = has_alloc ? in->alloc_rva : RVA_NONE;
+    ch.alloc_size = has_alloc ? in->alloc_bytes_len : 0;
     ch.kind = in->kind;
     ch.enabled = 1;
     ch.grew = in->grew ? 1 : 0;
+    if (has_alloc && in->has_rw && in->rw_off < in->alloc_bytes_len) {
+        ch.flags = PCF_RW;
+        ch.rw_off = in->rw_off;
+    }
 
     ch.title_off = append_str(v, in->title, nullptr, &ok);
 
@@ -157,7 +180,7 @@ u32 vcs_add_change(PatchVcs* v, const PatchChangeInput* in, bool replace_same_fu
     }
     ch.orig_size = ch.orig_bytes_len ? ch.orig_bytes_len : ch.new_bytes_len;
 
-    if (in->grew && in->alloc_bytes && in->alloc_bytes_len > 0) {
+    if (has_alloc) {
         ch.alloc_bytes_off = append_bytes(v, in->alloc_bytes, in->alloc_bytes_len, &ok);
         ch.alloc_bytes_len = ok ? in->alloc_bytes_len : 0;
     }
@@ -199,10 +222,11 @@ u32 vcs_add_change(PatchVcs* v, const PatchChangeInput* in, bool replace_same_fu
         }
     }
 
-    if (ch.grew && ch.alloc_rva != RVA_NONE) {
+    if (vcs_has_alloc(ch)) {
         if (v->grow_base == RVA_NONE) v->grow_base = ch.alloc_rva;
         if (ch.alloc_rva >= v->grow_base) {
-            const u64 end_off = ((u64)(ch.alloc_rva - v->grow_base) + ch.alloc_bytes_len + 15ull) & ~15ull;
+            const u64 align = (ch.flags & PCF_RW) ? vcs_align(v) : 16u;
+            const u64 end_off = ((u64)(ch.alloc_rva - v->grow_base) + ch.alloc_bytes_len + align - 1) & ~(align - 1);
             if (end_off <= 0x7FFFFFFFull && (u32)end_off > v->grow_cursor) v->grow_cursor = (u32)end_off;
         }
     }
@@ -275,7 +299,7 @@ u32 vcs_remove_range(PatchVcs* v, Rva rva, u32 len) {
         const PatchChange& ch = v->changes.data[i];
         const u32 ch_len = ch.new_bytes_len ? ch.new_bytes_len : (ch.orig_size ? ch.orig_size : 1u);
         bool hit = ranges_overlap(ch.rva, ch_len, rva, len);
-        if (!hit && ch.grew && ch.alloc_rva != RVA_NONE && ch.alloc_bytes_len > 0)
+        if (!hit && vcs_has_alloc(ch))
             hit = ranges_overlap(ch.alloc_rva, ch.alloc_bytes_len, rva, len);
         if (hit) ++removed;
         else v->changes.data[kept++] = ch;
@@ -296,12 +320,13 @@ void vcs_revert_all(PatchVcs* v) {
     vec_push(&v->blobs, (u8)0);
     v->grow_base = RVA_NONE;
     v->grow_cursor = 0;
+    v->grow_align = 0;
     ++v->version;
     v->binary_dirty = true;
 }
 
 bool vcs_build_effective(const PatchVcs* v, const Image* orig_img, PatchSet* out_ps,
-                         Rva* out_grow_rva, Vec<u8>* out_grow_sec, Vec<GrowReloc>* out_relocs,
+                         Rva* out_grow_rva, Vec<u8>* out_grow_sec, Vec<GrowSpan>* out_rw, Vec<GrowReloc>* out_relocs,
                          char* err, u32 err_cap) {
     char local_err[128];
     char* eb = (err && err_cap) ? err : local_err;
@@ -311,17 +336,20 @@ bool vcs_build_effective(const PatchVcs* v, const Image* orig_img, PatchSet* out
     if (out_ps) patch_free(out_ps);
     if (out_grow_rva) *out_grow_rva = RVA_NONE;
     if (out_grow_sec) out_grow_sec->count = 0;
+    if (out_rw) out_rw->count = 0;
     if (out_relocs) out_relocs->count = 0;
     if (!v || !orig_img) {
         snprintf(eb, ec, "invalid arguments");
         return false;
     }
 
-    // Pass 1: size and assemble the effective `.pgpatch` section from all enabled grown changes.
+    // Pass 1: size and assemble the effective grown area from all enabled changes that allocated in it. Writable
+    // parts become whole aligned spans (allocations never share a page between code and data, see grow_place).
+    const u32 align = vcs_align(v);
     u64 max_grow = 0;
     for (u32 i = 0; i < v->changes.count; ++i) {
         const PatchChange& ch = v->changes.data[i];
-        if (!ch.enabled || !ch.grew || ch.alloc_rva == RVA_NONE || ch.alloc_bytes_len == 0) continue;
+        if (!ch.enabled || !vcs_has_alloc(ch)) continue;
         if (v->grow_base == RVA_NONE || ch.alloc_rva < v->grow_base) {
             snprintf(eb, ec, "patch #%u has invalid growth RVA 0x%X", ch.id, ch.alloc_rva);
             return false;
@@ -330,12 +358,38 @@ bool vcs_build_effective(const PatchVcs* v, const Image* orig_img, PatchSet* out
             snprintf(eb, ec, "patch #%u has corrupt payload bytes", ch.id);
             return false;
         }
-        const u64 end_off = (u64)(ch.alloc_rva - v->grow_base) + ch.alloc_bytes_len;
+        const u64 off = ch.alloc_rva - v->grow_base;
+        u64 end_off = off + ch.alloc_bytes_len;
+        if (ch.flags & PCF_RW) {
+            const u64 rw_start = off + ch.rw_off;
+            end_off = (end_off + align - 1) & ~(u64)(align - 1);
+            if (ch.rw_off >= ch.alloc_bytes_len || rw_start % align) {
+                snprintf(eb, ec, "patch #%u has a misaligned data part", ch.id);
+                return false;
+            }
+            if (end_off <= 0x7FFFFFFFull && out_rw &&
+                !vec_push(out_rw, GrowSpan{ (u32)rw_start, (u32)(end_off - rw_start) })) {
+                snprintf(eb, ec, "out of memory");
+                return false;
+            }
+        }
         if (end_off > 0x7FFFFFFFull) {
             snprintf(eb, ec, "patch section exceeds maximum size");
             return false;
         }
         if (end_off > max_grow) max_grow = end_off;
+    }
+    if (out_rw && out_rw->count > 1) {
+        qsort(out_rw->data, out_rw->count, sizeof(GrowSpan), [](const void* a, const void* b) {
+            const u32 x = ((const GrowSpan*)a)->off, y = ((const GrowSpan*)b)->off;
+            return x < y ? -1 : x > y;
+        });
+        for (u32 i = 1; i < out_rw->count; ++i) {
+            if (out_rw->data[i].off < out_rw->data[i - 1].off + out_rw->data[i - 1].size) {
+                snprintf(eb, ec, "patches have overlapping data parts");
+                return false;
+            }
+        }
     }
 
     if (max_grow > 0) {
@@ -348,7 +402,7 @@ bool vcs_build_effective(const PatchVcs* v, const Image* orig_img, PatchSet* out
             out_grow_sec->count = (u32)max_grow;
             for (u32 i = 0; i < v->changes.count; ++i) {
                 const PatchChange& ch = v->changes.data[i];
-                if (!ch.enabled || !ch.grew || ch.alloc_rva == RVA_NONE || ch.alloc_bytes_len == 0) continue;
+                if (!ch.enabled || !vcs_has_alloc(ch)) continue;
                 const u8* payload = vcs_bytes(v, ch.alloc_bytes_off, ch.alloc_bytes_len);
                 memcpy(out_grow_sec->data + (ch.alloc_rva - v->grow_base), payload, ch.alloc_bytes_len);
             }
@@ -393,7 +447,7 @@ void vcs_stats(const PatchVcs* v, u32* active_count, u32* inplace_bytes, u32* gr
             if (!ch.enabled) continue;
             ++active;
             inplace += ch.new_bytes_len;
-            if (ch.grew) grow += ch.alloc_bytes_len;
+            if (vcs_has_alloc(ch)) grow += ch.alloc_bytes_len;
         }
     }
     if (active_count) *active_count = active;

@@ -741,6 +741,13 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   editor marks: squiggle under the token, a gutter dot, the message on hover; marks below an edit move with their
   line. While the tab is in front, the panels docked below it (dock rects of the frame it came to the front) are not
   submitted, so their dock nodes collapse and the editor gets the height; asking for one of them shows it again.
+  Placement (`export/crecompile.cpp`, `export/grow.cpp`): the code (with read-only data and GOT slots) goes over the
+  original function when it fits and its entry is first, else into the grown area with a `jmp` at the old entry
+  (callers, jump tables and data pointers keep pointing there). New writable data (statics, globals, BSS) always goes
+  to whole pages of its own. The grown area is written as alternating sections / PT_LOADs: R-X `.pgpatch`, RW-
+  `.pgdata` (never RWX); writable runs start and end on `grow_align` (max(SectionAlignment, 0x1000)), so the RVAs
+  `grow_place` hands out stay fixed as the area grows. The PE relocation table / ELF program headers go after the
+  payload in an R-X run. A patch-history change records the writable part as `PCF_RW` + `rw_off` in its allocation.
 - **Hex**: virtualized, current item highlighted, synced.
 - **Tables**: Functions (filter, sort by address / size / name / xref count), Names, Imports, Exports,
   Strings, Segments, Xrefs (to / from current), Search results, Bookmarks.
@@ -3262,6 +3269,13 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   its own lock) runs off the UI thread; preparing the source and linking read the program, analysis and database, so
   they stay on the UI thread rather than snapshotting those or locking against edits. Compile & Patch stays
   synchronous (it waits for a running test compile first).
+- 2026-12-04 — The patch area is no longer one RWX `.pgpatch`: code lives in R-X `.pgpatch` runs, new writable data
+  in RW- `.pgdata` runs on pages of its own. RWX sections stop drivers loading under HVCI, get flagged by AV / EDR,
+  draw `ld` warnings and SELinux / PaX denials. One cursor with page-aligned data runs (instead of two regions) keeps
+  every handed-out address stable without reserving space; it costs up to a page per change with data. Writable data
+  no longer forces growth: code that fits stays in place with only its data in `.pgdata`. `.pgdb` records keep their
+  size (`PatchChange.flags` / `rw_off` in former padding, `grow_align` in the meta reserve); older records have no
+  writable part and load as all R-X.
 
 ## 13. Open questions
 

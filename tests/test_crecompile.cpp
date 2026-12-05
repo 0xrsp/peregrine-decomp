@@ -6,6 +6,7 @@
 #include "arch/x86.h"
 #include "core/file.h"
 #include "db/db.h"
+#include "db/patch_vcs.h"
 #include "test.h"
 #include <windows.h>
 #include <stdio.h>
@@ -203,7 +204,7 @@ TEST(test_crecompile_helpers, "crecompile: span, prepare, detect, errors") {
             RecompileOpts opts = {};
             opts.backend = backends[bi];
             RecompileResult res = {};
-            const bool ok = recompile_function(&p, &a, &db, fn, bad_c, RVA_NONE, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, bad_c, nullptr, &opts, &res);
             CHECKF(!ok && !res.ok, "expected syntax error failure for backend %s", recompile_backend_name(backends[bi]));
             CHECKF(res.err[0] != 0 && strstr(res.err, "line 3") != nullptr,
                    "expected remapped 'line 3' in error (%s): %s", recompile_backend_name(backends[bi]), res.err);
@@ -218,7 +219,7 @@ TEST(test_crecompile_helpers, "crecompile: span, prepare, detect, errors") {
             const char* undef_c =
                 "extern int totally_missing_symbol_xyz(int);\n"
                 "int fx_recursive(int n) { return totally_missing_symbol_xyz(n); }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, undef_c, RVA_NONE, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, undef_c, nullptr, &opts, &res);
             CHECK(!ok && strstr(res.err, "unresolved external symbol") != nullptr);
             recompile_result_free(&res);
         }
@@ -230,7 +231,7 @@ TEST(test_crecompile_helpers, "crecompile: span, prepare, detect, errors") {
             opts.prefer_in_place = false;
             RecompileResult res = {};
             const char* tiny_c = "int fx_recursive(int n) { return n + 1; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, tiny_c, RVA_NONE, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, tiny_c, nullptr, &opts, &res);
             CHECK(!ok && strstr(res.err, "unavailable") != nullptr);
             recompile_result_free(&res);
         }
@@ -255,6 +256,7 @@ TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)"
     const Rva loop_rva = a.funcs[fn_loop].start;
     Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
 
     CHECKF(tcc_available(ARCH_X64, FMT_PE), "TinyCC x64 PE DLL should be available");
     const u8 backends[2] = { RECOMP_CLANG, RECOMP_TCC };
@@ -271,7 +273,7 @@ TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)"
             opts.prefer_in_place = true;
             RecompileResult res = {};
             const char* small_c = "int fx_recursive(int n) { return n + 7; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, small_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, small_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "PE x64 %s in-place failed: %s", bname, res.err);
             if (ok) {
                 CHECKF(!res.grew, "PE x64 %s small function unexpectedly grew", bname);
@@ -292,7 +294,7 @@ TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)"
             opts.prefer_in_place = false;
             RecompileResult res = {};
             const char* forced_c = "int fx_recursive(int n) { return n * 3 + 1; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, forced_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, forced_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "PE x64 %s forced grow failed: %s", bname, res.err);
             if (ok) {
                 CHECK(res.grew);
@@ -326,7 +328,7 @@ TEST(test_crecompile_pe_x64, "crecompile: PE x64 (clang + tcc, in-place + grow)"
                 "    }\n"
                 "    return acc + n;\n"
                 "}\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, big_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, big_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "PE x64 %s complex function failed: %s", bname, res.err);
             if (ok) {
                 CHECK(res.grew);
@@ -363,6 +365,7 @@ TEST(test_crecompile_pe_x86, "crecompile: PE x86 (clang + tcc, in-place + grow +
     const Rva loop_rva = a.funcs[fn_loop].start;
     Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
 
     CHECKF(tcc_available(ARCH_X86, FMT_PE), "TinyCC x86 PE DLL should be available");
     const u8 backends[2] = { RECOMP_CLANG, RECOMP_TCC };
@@ -379,7 +382,7 @@ TEST(test_crecompile_pe_x86, "crecompile: PE x86 (clang + tcc, in-place + grow +
             opts.prefer_in_place = true;
             RecompileResult res = {};
             const char* small_c = "int fx_recursive(int n) { return n + 9; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, small_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, small_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "PE x86 %s in-place failed: %s", bname, res.err);
             if (ok) {
                 CHECK(!res.grew);
@@ -405,7 +408,7 @@ TEST(test_crecompile_pe_x86, "crecompile: PE x86 (clang + tcc, in-place + grow +
                 "    if (n == -123456) ExitProcess(2);\n"
                 "    return h + n * 5;\n"
                 "}\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, big_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, big_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "PE x86 %s grow failed: %s", bname, res.err);
             if (ok) {
                 CHECK(res.grew);
@@ -448,6 +451,7 @@ TEST(test_crecompile_elf_x64, "crecompile: ELF x64 (clang + tcc, in-place + grow
     const Rva strlen_rva = a.funcs[fn_strlen].start;
     Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
 
     CHECKF(tcc_available(ARCH_X64, FMT_ELF), "TinyCC x64 ELF DLL should be available");
     const u8 backends[2] = { RECOMP_CLANG, RECOMP_TCC };
@@ -464,7 +468,7 @@ TEST(test_crecompile_elf_x64, "crecompile: ELF x64 (clang + tcc, in-place + grow
             opts.prefer_in_place = true;
             RecompileResult res = {};
             const char* small_c = "int fx_recursive(int n) { return n * 2 + 3; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, small_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, small_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "ELF x64 %s in-place failed: %s", bname, res.err);
             if (ok) {
                 CHECK(!res.grew);
@@ -488,7 +492,7 @@ TEST(test_crecompile_elf_x64, "crecompile: ELF x64 (clang + tcc, in-place + grow
                 "    const char* s = \"elf x64 recompiled string!\";\n"
                 "    return (int)fx_strlen(s) + n * 4;\n"
                 "}\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, grow_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, grow_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "ELF x64 %s grow failed: %s", bname, res.err);
             if (ok) {
                 CHECK(res.grew);
@@ -522,6 +526,7 @@ TEST(test_crecompile_elf_x86, "crecompile: ELF x86 (clang + tcc, in-place + grow
     const Rva strlen_rva = a.funcs[fn_strlen].start;
     Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
 
     CHECKF(tcc_available(ARCH_X86, FMT_ELF), "TinyCC x86 ELF DLL should be available");
     const u8 backends[2] = { RECOMP_CLANG, RECOMP_TCC };
@@ -538,7 +543,7 @@ TEST(test_crecompile_elf_x86, "crecompile: ELF x86 (clang + tcc, in-place + grow
             opts.prefer_in_place = true;
             RecompileResult res = {};
             const char* small_c = "int fx_recursive(int n) { return n + 11; }\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, small_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, small_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "ELF x86 %s in-place failed: %s", bname, res.err);
             if (ok) {
                 CHECK(!res.grew);
@@ -561,7 +566,7 @@ TEST(test_crecompile_elf_x86, "crecompile: ELF x86 (clang + tcc, in-place + grow
                 "    const char* s = \"elf x86 recompiled string!\";\n"
                 "    return (int)fx_strlen(s) + n;\n"
                 "}\n";
-            const bool ok = recompile_function(&p, &a, &db, fn, grow_c, grow_rva, &opts, &res);
+            const bool ok = recompile_function(&p, &a, &db, fn, grow_c, &grow, &opts, &res);
             CHECKF(ok && res.ok, "ELF x86 %s grow failed: %s", bname, res.err);
             if (ok) {
                 CHECK(res.grew);
@@ -578,6 +583,104 @@ TEST(test_crecompile_elf_x86, "crecompile: ELF x86 (clang + tcc, in-place + grow
     }
 
     close_fx(&p, &a, &db);
+}
+
+// New writable data (statics) never lands in executable memory: it goes to its own `.pgdata` pages, the code stays
+// in place when it fits (else `.pgpatch`), and vcs_alloc with the same sizes hands out the same RVAs.
+TEST(test_crecompile_pgdata, "crecompile: writable data goes to .pgdata (PE x64 / x86, clang + tcc)") {
+    const char* fixtures[2] = { "basic_x64_o2.exe", "basic_x86_o2.exe" };
+    for (u32 fi = 0; fi < 2; ++fi) {
+        Program p = {};
+        Analysis a = {};
+        Database db = {};
+        if (!open_fx(&p, &a, &db, fixtures[fi])) continue;
+        const u32 fn = find_func_by_name(&p, &a, "fx_recursive");
+        CHECK(fn != NONE);
+        if (fn == NONE) { close_fx(&p, &a, &db); continue; }
+        const Rva fn_rva = a.funcs[fn].start;
+        const Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
+        const u32 align = grow_align(&p.img, p.file.data, p.file.size);
+        CHECK(grow_rva != RVA_NONE && align == 0x1000);
+        const GrowCursor grow = { grow_rva, 0x24, align };      // mid-page cursor: data still gets a page of its own
+
+        const u8 backends[2] = { RECOMP_CLANG, RECOMP_TCC };
+        for (u32 bi = 0; bi < 2; ++bi) {
+            const u8 backend = backends[bi];
+            if (backend == RECOMP_TCC && !tcc_available(p.img.arch, FMT_PE)) continue;
+            const char* bname = recompile_backend_name(backend);
+            RecompileOpts opts = {};
+            opts.backend = backend;
+
+            // 1. Uninitialized static: code in place (if it fits), the counter on the next page boundary.
+            {
+                RecompileResult res = {};
+                const char* bss_c = "static int calls;\nint fx_recursive(int n) { calls += n; return calls; }\n";
+                const bool ok = recompile_function(&p, &a, &db, fn, bss_c, &grow, &opts, &res);
+                CHECKF(ok && res.ok, "%s %s static failed: %s", fixtures[fi], bname, res.err);
+                if (ok) {
+                    CHECK(res.data_rva != RVA_NONE && res.data_rva % align == 0 && res.data_bytes.count >= 4);
+                    if (!res.grew) CHECK(res.alloc_rva == fn_rva && res.data_rva == grow_rva + 0x1000);
+                    const Rva code_rva = res.grew ? res.alloc_rva : fn_rva;
+                    const WalkStats st = verify_code_bfs(&p.img, code_rva, &res.code_bytes, RVA_NONE, res.data_rva);
+                    // x86 may use `mov eax, [moffs32]`, which has no decoded memory target: look for the address.
+                    bool abs_ref = false;
+                    const u32 data_va32 = (u32)(p.img.base + res.data_rva);
+                    for (u32 i = 0; p.img.arch == ARCH_X86 && i + 4 <= res.code_bytes.count; ++i)
+                        if (!memcmp(res.code_bytes.data + i, &data_va32, 4)) abs_ref = true;
+                    CHECKF(st.invalid == 0 && (st.hit_iat_ref || abs_ref), "%s %s: code doesn't reference .pgdata 0x%X",
+                           fixtures[fi], bname, res.data_rva);
+                }
+                recompile_result_free(&res);
+            }
+
+            // 2. Initialized static with growth forced: code at the cursor, data on the following page.
+            {
+                opts.prefer_in_place = false;
+                RecompileResult res = {};
+                const char* data_c =
+                    "static int table[4] = { 0x11223344, 0x55667788, 0x0A0B0C0D, 0x01020304 };\n"
+                    "int fx_recursive(int n) { table[n & 3] += n; return table[(n + 1) & 3]; }\n";
+                const bool ok = recompile_function(&p, &a, &db, fn, data_c, &grow, &opts, &res);
+                CHECKF(ok && res.ok, "%s %s initialized static failed: %s", fixtures[fi], bname, res.err);
+                if (ok) {
+                    CHECK(res.grew && res.alloc_rva == grow_rva + 0x30);
+                    CHECK(res.data_rva == grow_rva + 0x1000);
+                    const u8 init[8] = { 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55 };
+                    bool found = false;
+                    for (u32 i = 0; i + sizeof(init) <= res.data_bytes.count; ++i)
+                        if (!memcmp(res.data_bytes.data + i, init, sizeof(init))) found = true;
+                    CHECKF(found, "%s %s: initializer not in .pgdata bytes", fixtures[fi], bname);
+                    CHECK(!bytes_contain_str(&res.code_bytes, "\x44\x33\x22\x11\x88\x77\x66\x55"));
+                    for (u32 i = 0; i < res.base_relocs.count; ++i) {
+                        const Rva r = res.base_relocs.data[i].rva;
+                        CHECK((r >= res.alloc_rva && r < res.alloc_rva + res.code_bytes.count) ||
+                              (r >= res.data_rva && r < res.data_rva + res.data_bytes.count));
+                    }
+
+                    PatchVcs v = {};
+                    vcs_init(&v);
+                    v.grow_cursor = grow.cursor;
+                    Rva rx = RVA_NONE, rw = RVA_NONE;
+                    CHECK(vcs_alloc(&v, grow_rva, align, res.code_bytes.count, res.data_bytes.count, &rx, &rw));
+                    CHECK(rx == res.alloc_rva && rw == res.data_rva);
+                    CHECK(v.grow_cursor == 0x2000 && v.grow_align == align);
+                    vcs_free(&v);
+                }
+                recompile_result_free(&res);
+                opts.prefer_in_place = true;
+            }
+
+            // 3. Writable data without growth fails clearly.
+            {
+                RecompileResult res = {};
+                const char* bss_c = "static int calls;\nint fx_recursive(int n) { calls += n; return calls; }\n";
+                const bool ok = recompile_function(&p, &a, &db, fn, bss_c, nullptr, &opts, &res);
+                CHECK(!ok && strstr(res.err, ".pgdata") != nullptr);
+                recompile_result_free(&res);
+            }
+        }
+        close_fx(&p, &a, &db);
+    }
 }
 
 namespace {
@@ -606,12 +709,13 @@ TEST(test_crecompile_job_thread, "crecompile: job API, compile on a worker threa
     if (fn == NONE || !tcc_available(ARCH_X64, FMT_PE)) { close_fx(&p, &a, &db); return; }
     Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
     if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
 
     RecompileOpts opts = {};
     opts.backend = RECOMP_TCC;
     const char* src = "int fx_recursive(int n) { return n * 5 + 3; }\n";
     RecompileResult direct = {};
-    const bool direct_ok = recompile_function(&p, &a, &db, fn, src, grow_rva, &opts, &direct);
+    const bool direct_ok = recompile_function(&p, &a, &db, fn, src, &grow, &opts, &direct);
     CHECKF(direct_ok, "direct compile failed: %s", direct.err);
 
     RecompileResult res = {};
@@ -626,7 +730,7 @@ TEST(test_crecompile_job_thread, "crecompile: job API, compile on a worker threa
             CloseHandle(th);
         }
         CHECKF(t.ok, "worker compile failed: %s", res.err);
-        const bool linked = t.ok && recompile_job_link(job, &p, &a, &db, grow_rva, &res);
+        const bool linked = t.ok && recompile_job_link(job, &p, &a, &db, &grow, &res);
         CHECKF(linked && res.ok, "link failed: %s", res.err);
         if (linked && direct_ok) {
             CHECK(res.grew == direct.grew && res.alloc_rva == direct.alloc_rva);
@@ -644,7 +748,7 @@ TEST(test_crecompile_job_thread, "crecompile: job API, compile on a worker threa
     if (job) {
         CHECK(!recompile_job_compile(job, &res));
         CHECKF(strstr(res.err, "line 2") != nullptr, "expected 'line 2' in: %s", res.err);
-        CHECK(!recompile_job_link(job, &p, &a, &db, grow_rva, &res));
+        CHECK(!recompile_job_link(job, &p, &a, &db, &grow, &res));
         recompile_job_free(job);
     }
     recompile_result_free(&res);

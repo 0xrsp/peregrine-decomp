@@ -737,7 +737,11 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   A test compile runs by itself 0.5 s after the last change (text, compiler, options, database version or a new
   analysis): `recompile_job_prepare` builds the translation unit on the UI thread, `recompile_job_compile` runs the
   compiler on a worker (it touches only the job), `recompile_job_link` places the object back on the UI thread, and a
-  result whose inputs changed meanwhile is dropped. Diagnostics (`line L:C: ...` after `remap_diagnostics`) become
+  result whose inputs changed meanwhile is dropped. External compilers are found with libzcomms' safe search
+  (`proc_find_exe`, `PROC_SEARCH_SAFE`: absolute PATH entries, then the fixed LLVM folders; a custom compiler is an
+  absolute path or a name on PATH), never in the current or the exe's folder; the source / object go to
+  `%TEMP%\pg_recomp_<32 random hex>.c / .obj`, both created with `CREATE_NEW` before the compiler starts.
+  Diagnostics (`line L:C: ...` after `remap_diagnostics`) become
   editor marks: squiggle under the token, a gutter dot, the message on hover; marks below an edit move with their
   line. While the tab is in front, the panels docked below it (dock rects of the frame it came to the front) are not
   submitted, so their dock nodes collapse and the editor gets the height; asking for one of them shows it again.
@@ -3289,6 +3293,22 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   validation; `mcp --attach` only accepts `\\.\pipe\` names and relays bytes exactly; the GUI's MCP pipe carries
   an integrity label at the GUI's own level, so an elevated GUI no longer takes requests from non-elevated
   processes (`PIPE_SERVER_NO_INTEGRITY_LABEL` would restore that; kept off on purpose).
+- 2026-12-05 — **Security pass** (libzcomms `9ef6e97`: JSON caps `JSON_MAX_DEPTH` 64 / `JSON_MAX_NODES` 4M, so a
+  hostile asar / node_pkg / apk / project JSON can't grow the node table without bound; hash-map slots seeded per
+  process, so keys taken from an untrusted binary can't be precomputed to collide; children get
+  `NoDefaultCurrentDirectoryInExePath=1`). Recompiler: compilers only through the safe program search (§6.7; was
+  `SearchPathW(nullptr, ...)`, which tries the exe's and the current folder first, and a relative custom path checked
+  against the current folder), temp files with random names created `CREATE_NEW` (were `pg_recomp_<pid>_<seq>` with
+  `CREATE_ALWAYS`, which follows a planted link). Both mains start with `pg_harden_process` (`core/pg_runtime.*`):
+  `harden_dll_search` (run-time DLL loads from System32 only; static imports the same via `/DEPENDENTLOADFLAG:0x800`)
+  and the image-load (no low-label DLLs, System32 first), extension-point (no AppInit DLLs, legacy hooks / IMEs,
+  LSPs) and process-DACL (same-user processes get query / synchronize / terminate only: no memory access, no remote
+  threads; a debugger must start peregrine or run elevated) mitigations. Not applied: the thread DACL (the profiler
+  and the crash reporter suspend and read their own threads through `NtGetNextThread`, which it denies) and "no
+  remote images" (the TinyCC DLLs load on demand from the exe's folder, which may be a share). User-chosen exports
+  that wrote with `CREATE_ALWAYS` (`oplog` export / merge, `emu_dump`, `extract_members`, `typelib_export --out`, `.pgsig` files) use
+  `file_write_atomic_ex` like the other exports: a link at the target is replaced, not written through, and a failed
+  write keeps the old file. A project's custom database path may no longer name an alternate data stream.
 
 ## 13. Open questions
 

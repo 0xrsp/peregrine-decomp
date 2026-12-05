@@ -3,7 +3,7 @@
 // relocation, the initial thread state, exception delivery, stack growth, NLS views and the scheduler / clock.
 #include "test.h"
 #include "arch/asm.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/win/boot.h"
 #include "emu/win/process_int.h"

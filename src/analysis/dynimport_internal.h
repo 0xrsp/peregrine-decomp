@@ -2,7 +2,7 @@
 // Between the dynimports pass (dynimports.cpp), export followers (dynhash.cpp), syscalls (syscalls.cpp),
 // and emulator-assisted dynamic import resolution (dynemu.cpp).
 #include "analysis/dynimport.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 // The result of the call at instruction `call` followed forwards through registers, stack slots and globals: the
 // first indirect call / jump through it (`use`) and the first global it is stored in (`slot`), RVA_NONE when none.

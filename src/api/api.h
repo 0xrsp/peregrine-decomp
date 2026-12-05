@@ -10,7 +10,7 @@
 // Output goes through CmdOut: the out_* field writers render text (CLI, MCP default) and JSON (--json) from one code
 // path; list commands page with Pager (cursor / limit, size cap).
 #include "analysis/names.h"
-#include "core/json.h"
+#include "zc/json.h"
 #include "db/db.h"
 #include "db/project.h"
 #include "db/workspace.h"

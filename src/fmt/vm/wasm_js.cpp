@@ -4,7 +4,7 @@
 // are the decoded modules (CE_VM: they open as wasm programs, `--member wasm_0.wasm`); a JS member of another container
 // (asar, pkg, Bun ...) nests the same way ("app.asar!dist/app.js!wasm_0.wasm").
 #include "fmt/vm/wasm.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/ct.h"
 #include <stdio.h>
 #include <string.h>

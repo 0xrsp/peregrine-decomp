@@ -2,7 +2,7 @@
 // protobuf reader and checked against the analysis), symbol-map import.
 #include "export/export.h"
 #include "export/symmap.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "test.h"
 #include <stdio.h>
 #include <stdlib.h>

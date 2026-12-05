@@ -5,7 +5,7 @@
 #include "analysis/internal.h"
 #include "analysis/nativeaot.h"
 #include "arch/zyd.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

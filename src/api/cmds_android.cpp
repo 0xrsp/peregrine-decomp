@@ -4,8 +4,8 @@
 #include "api/api.h"
 #include "fmt/android/apk.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

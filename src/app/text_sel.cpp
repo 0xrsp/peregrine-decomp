@@ -1,7 +1,7 @@
 // Text selection shared by the code panels (text_sel.h).
 #include "app/text_sel.h"
 #include "app/ui.h"
-#include "core/json.h"
+#include "zc/json.h"
 #include "imgui.h"
 #include <math.h>
 

@@ -2,8 +2,8 @@
 // File: CorpusHeader, CorpusProg[prog_count], CorpusEntry[entry_count], names[names_size] (little-endian POD).
 #include "diff/corpus.h"
 #include "diff/internal.h"
-#include "core/file.h"
-#include "core/sort.h"
+#include "zc/file.h"
+#include "zc/sort.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

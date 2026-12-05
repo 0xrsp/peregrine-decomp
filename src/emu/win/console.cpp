@@ -8,7 +8,7 @@
 // descriptor }, output buffer 0 = the descriptor written back; further inputs carry data (WriteConsole text), further
 // outputs receive data (ReadConsole). API numbers are (layer << 24) | index (conhost's conmsgl1.h / l2 / l3).
 #include "emu/win/console.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "emu/win/sys.h"
 #include <stdlib.h>
 #include <string.h>

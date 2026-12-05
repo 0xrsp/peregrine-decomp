@@ -10,7 +10,7 @@
 // Untrusted input: every size is checked against the remaining bytes, recursion is capped (PY_MARSHAL_MAX_DEPTH),
 // a reference to an object still being read (cycles) is allowed in the table and every consumer caps its own
 // recursion. A malformed stream stops the read with an error; objects read so far stay valid.
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/types.h"
 
 constexpr u32 PY_NO_OBJ = 0xFFFFFFFFu;

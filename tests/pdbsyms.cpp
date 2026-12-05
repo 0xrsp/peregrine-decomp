@@ -4,7 +4,7 @@
 //   "         type = ..., flags = noreturn | opt debuginfo"
 // addr is section:offset in decimal. Our own PDB reader (M4) replaces this.
 #include "test.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

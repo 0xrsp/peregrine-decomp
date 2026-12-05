@@ -3,7 +3,7 @@
 #include "fmt/dotnet/cli_res.h"
 #include "fmt/dotnet/cli_meta.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

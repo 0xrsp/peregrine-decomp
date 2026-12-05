@@ -5,7 +5,7 @@
 // skips to the next declaration. Integer constant expressions (array sizes, bitfields, enumerators, #if, #define
 // constants) are evaluated here as well.
 #include "types/pp.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>

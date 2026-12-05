@@ -55,6 +55,12 @@ target_compile_definitions(imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_D
 target_compile_options(imgui PRIVATE /W0)
 target_link_libraries(imgui PRIVATE pg_flags)
 
+# libzcomms (git submodule): the shared C-style core / os / net / ui code of our Win32 apps. Uses the imgui target
+# above. No /guard:cf: peregrine doesn't link with CFG, and its sort / hash callbacks are hot.
+set(ZCOMMS_CFG OFF CACHE BOOL "" FORCE)
+set(ZCOMMS_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
+
 # Core: everything that isn't UI (shared by GUI, CLI and tests). Each area is one directory under src/, picked up by
 # glob so parallel work on different areas never touches this file (DESIGN.md §12).
 set(PG_CORE_DIRS core fmt arch analysis dbg demangle types sig db api mcp ir decomp graph diff export search)
@@ -65,7 +71,7 @@ endforeach()
 file(GLOB_RECURSE PG_CORE_SRC CONFIGURE_DEPENDS ${PG_CORE_GLOBS})
 add_library(peregrine_core STATIC ${PG_CORE_SRC})
 target_include_directories(peregrine_core PUBLIC src)
-target_link_libraries(peregrine_core PUBLIC pg_flags PRIVATE pg_warnings zydis)
+target_link_libraries(peregrine_core PUBLIC pg_flags zc_core PRIVATE pg_warnings zydis)
 
 # Extra vendored libraries / per-area build pieces: one cmake/*.cmake each (e.g. a third_party decoder linked into
 # peregrine_core), so areas don't edit this file.

@@ -10,7 +10,7 @@
 //
 // Everything parsed lives in the program arena; WasmInfo hangs off VmModule.user. Function ids: the wasm function
 // index space (imports first); a defined function's VmMethod id is `func index - func_imports`.
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/vm/module.h"
 
 struct Arena;

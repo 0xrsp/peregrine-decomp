@@ -1,9 +1,9 @@
 // Core containers (string pool, hash map, JSON), the database (user tables, undo log, .pgdb files, re-analysis
 // with user edits) and project files.
 #include "test.h"
-#include "core/hashmap.h"
-#include "core/json.h"
-#include "core/strpool.h"
+#include "zc/hashmap.h"
+#include "zc/json.h"
+#include "zc/strpool.h"
 #include "db/db.h"
 #include "db/project.h"
 #include <windows.h>

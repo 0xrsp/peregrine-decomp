@@ -2,7 +2,7 @@
 // pushed with a TOK_END_MACRO marker below it that re-enables the macro once its tokens are consumed, and an
 // identifier naming a disabled macro is painted TOKF_NOEXPAND for good (C99 6.10.3.4 in practice).
 #include "types/pp.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>

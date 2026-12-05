@@ -2,8 +2,8 @@
 // through a hash of (parent, upper-cased name), host-backed files / folders that are only ever read (lazily), and a
 // change log of everything the guest created, wrote, renamed or deleted.
 #include "emu/win/vfs.h"
-#include "core/hashmap.h"
-#include "core/vec.h"
+#include "zc/hashmap.h"
+#include "zc/vec.h"
 #include "db/db.h"
 #include "emu/win/sys.h"
 #include <windows.h>

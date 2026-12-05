@@ -4,7 +4,7 @@
 #include "fmt/uefi.h"
 #include "fmt/raw.h"
 #include "fmt/ldutil.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

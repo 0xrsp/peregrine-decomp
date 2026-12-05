@@ -3,7 +3,7 @@
 // as field / value rows, so a new layout version needs no change here.
 #include "fmt/installer/inno.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

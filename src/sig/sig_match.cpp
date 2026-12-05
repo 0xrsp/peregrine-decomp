@@ -1,7 +1,7 @@
 // Signature matching (one function start at a time) and the process-wide cache of opened sets.
 #include "sig/internal.h"
 #include "core/embedded.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

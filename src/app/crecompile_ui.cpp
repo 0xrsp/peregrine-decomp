@@ -11,7 +11,7 @@
 #include "app/ui.h"
 #include "arch/x86.h"
 #include "core/crash.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "db/patch_vcs.h"
 #include "export/crecompile.h"
 #include "export/grow.h"

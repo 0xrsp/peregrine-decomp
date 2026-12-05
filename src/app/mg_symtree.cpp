@@ -3,7 +3,7 @@
 #include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "decomp/class_fmt.h"
 #include "fmt/vm/module.h"
 #include "imgui.h"

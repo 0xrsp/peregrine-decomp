@@ -4,7 +4,7 @@
 //   pg-decomp <file> --all [--filter S] [--slow N] [--print]   decompile every function, report timings / crashes
 //   options for both: --decls top|scope, --inline none|auto|small, --fold <list>, --no-fold
 #include "decomp/decomp.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

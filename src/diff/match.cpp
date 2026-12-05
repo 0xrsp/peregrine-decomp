@@ -2,8 +2,8 @@
 // call-graph propagation from matched pairs, then a fuzzy remainder over MinHash LSH candidates.
 // Every round only looks at functions that are still unmatched; ties are broken by function id (deterministic).
 #include "diff/internal.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdlib.h>
 #include <string.h>
 

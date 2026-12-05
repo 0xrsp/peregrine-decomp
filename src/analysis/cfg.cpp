@@ -5,8 +5,8 @@
 #include "arch/arm64.h"
 #include "arch/zyd.h"
 #include "core/jobs.h"
-#include "core/timer.h"
-#include "core/sort.h"
+#include "zc/timer.h"
+#include "zc/sort.h"
 #include <stdio.h>
 
 // Imports that never return. Calls to them end a block; a function whose every path ends in one is noreturn.

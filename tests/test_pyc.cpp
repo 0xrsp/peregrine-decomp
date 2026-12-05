@@ -6,7 +6,7 @@
 // Every comparison is exact; the first difference of each file is printed.
 #include "test.h"
 #include "managed_fixtures.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/python/pyc_internal.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/module.h"

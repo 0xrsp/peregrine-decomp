@@ -1,6 +1,6 @@
 // Separate debug file lookup (see debugfile.h).
 #include "dbg/dwarf/debugfile.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <string.h>
 

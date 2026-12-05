@@ -1,6 +1,6 @@
 // Debug-section lookup in ELF / Mach-O / PE files (see elf_sections.h). Standalone: no dependency on fmt/.
 #include "dbg/dwarf/elf_sections.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

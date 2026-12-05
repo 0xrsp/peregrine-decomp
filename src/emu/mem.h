@@ -8,7 +8,7 @@
 // Every guest address and size is untrusted: all functions bounds-check and fail with a status or an EmuFault, never
 // crash. Nothing here touches host memory outside the frame pool. Not thread-safe: one emulator thread owns it.
 #include "core/types.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <string.h>
 
 constexpr u64 EMU_PAGE = 4096;

@@ -1,7 +1,7 @@
 // File > Export (listing text, project JSON, BinExport2, the patched file) and File > Import symbols (a `.map`,
 // `nm` output or `address name` list applied as user names in one undo step).
 #include "app/ui.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "export/export.h"
 #include "export/symmap.h"
 #include <stdio.h>

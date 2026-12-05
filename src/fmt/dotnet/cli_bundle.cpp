@@ -4,7 +4,7 @@
 // size, compressed size (version 6+, 0 = stored; deflate since .NET 6), type, relative path. Members open as programs
 // (assemblies as .NET images, native DLLs as PE).
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include "search/search.h"
 #include <stdio.h>

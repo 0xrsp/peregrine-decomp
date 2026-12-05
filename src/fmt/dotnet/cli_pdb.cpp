@@ -3,8 +3,8 @@
 // sequence point decoding (`cli_line_at`), and auto-loading external `<stem>.pdb` beside a PE image.
 #include "fmt/dotnet/cli_module.h"
 #include "fmt/dotnet/cli_sig.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <string.h>
 

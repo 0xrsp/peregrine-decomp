@@ -2,8 +2,8 @@
 // code objects -> VmMethods (nested code objects are child methods), string constants -> literals, imports ->
 // VmRefs, and the per-file tables the ISA row needs (pending EXTENDED_ARG values, line starts, import operands).
 #include "fmt/python/pyc_internal.h"
-#include "core/hashmap.h"
-#include "core/vec.h"
+#include "zc/hashmap.h"
+#include "zc/vec.h"
 #include "fmt/vm/module.h"
 #include "fmt/vm/vm_format.h"
 #include <stdio.h>

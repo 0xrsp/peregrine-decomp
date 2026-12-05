@@ -1,7 +1,7 @@
 // Type table: creation, interning, hash-consing, name indices and lookups.
 #include "types/types.h"
 #include "types/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdlib.h>
 #include <string.h>
 

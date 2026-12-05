@@ -6,7 +6,7 @@
 #include "test.h"
 #include "arch/asm.h"
 #include "arch/x86.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/func.h"
 #include <windows.h>

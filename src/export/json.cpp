@@ -1,9 +1,9 @@
 
-// Project JSON export on the core JSON writer (core/json.h: escaping, invalid UTF-8 → U+FFFD), through keyed
+// Project JSON export on the core JSON writer (zc/json.h: escaping, invalid UTF-8 → U+FFFD), through keyed
 // helpers: a null key writes a list element.
 #include "export/export.h"
-#include "core/json.h"
-#include "core/sort.h"
+#include "zc/json.h"
+#include "zc/sort.h"
 #include <stdio.h>
 #include <string.h>
 

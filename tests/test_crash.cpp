@@ -3,7 +3,7 @@
 // report, latest.txt copy, and .dmp minidump.
 #include "test.h"
 #include "core/crash.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <windows.h>
 #ifdef _DEBUG
 #include <crtdbg.h>

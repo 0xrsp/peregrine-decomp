@@ -8,10 +8,10 @@
 // Hard-capped per binary (MAX_EMU_PROBES = 256, wall <= 500 ms) so analysis never stalls.
 #include "analysis/dynimport_internal.h"
 #include "analysis/lowlevel.h"
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/timer.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/timer.h"
+#include "zc/vec.h"
 #include "emu/emu.h"
 #include "emu/func.h"
 #include <windows.h>

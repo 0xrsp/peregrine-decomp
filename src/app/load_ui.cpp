@@ -2,7 +2,7 @@
 // guesses) and the memory map editor. The Members panel is members_view.cpp.
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "fmt/memmap.h"
 #include "fmt/raw.h"
 #include "imgui.h"

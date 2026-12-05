@@ -3,7 +3,7 @@
 // comes when profiling says so.
 #include "analysis/internal.h"
 #include "core/jobs.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 
 static constexpr u32 MIN_CHARS = 4;
 static constexpr u32 MIN_CHARS_REFERENCED = 2;

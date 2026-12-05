@@ -9,7 +9,7 @@
 #include "fmt/dotnet/cli_module.h"
 #include "fmt/dotnet/cli_res.h"
 #include "fmt/dotnet/cli_sig.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/bcrypt_util.h"
 #include "types/convert.h"
 #include "types/types.h"

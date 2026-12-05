@@ -1,7 +1,7 @@
 // Shared plumbing of the analysis-depth passes: builder state cleanup, label sorting and the read-only queries
 // over the published tables (depth.h).
 #include "analysis/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdio.h>
 #include <string.h>
 

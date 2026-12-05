@@ -8,7 +8,7 @@
 // Forks change the cookie magic: when it is missing, the cookie is searched by shape at the end of the overlay.
 #include "fmt/python/wrap.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/bcrypt_util.h"
 #include <stdio.h>
 #include <string.h>

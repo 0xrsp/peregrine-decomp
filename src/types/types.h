@@ -5,7 +5,7 @@
 // by name. Sizes, alignments and member offsets are computed for the table's ABI (types/layout.cpp).
 // Independent of the analysis: the database, listing and decompiler refer to types by id.
 #include "core/types.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "fmt/image.h"      // Abi
 
 enum TypeKind : u8 {

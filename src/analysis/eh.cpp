@@ -10,7 +10,7 @@
 //             recorded with their parent, flagged FN_EH and named <parent>$<kind>$<n>.
 // Every metadata word is bounds-checked; a table that doesn't validate is ignored.
 #include "analysis/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdio.h>
 
 static constexpr u32 MAX_RECORDS = 256;

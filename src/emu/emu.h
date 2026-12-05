@@ -13,8 +13,8 @@
 // they become EmuException records, delivered to the exception hook (the OS personality) or reported as a stop.
 // The instruction counter is the clock (rdtsc and OS timers derive from it), so runs are deterministic.
 // Public API: no Zydis types here (handler authors include emu/emu_ops.h).
-#include "core/arena.h"
-#include "core/hashmap.h"
+#include "zc/arena.h"
+#include "zc/hashmap.h"
 #include "emu/cpu.h"
 #include "emu/mem.h"
 #include <atomic>

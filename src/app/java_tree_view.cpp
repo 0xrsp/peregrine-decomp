@@ -9,7 +9,7 @@
 #include "app/mg_ui.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "decomp/class_fmt.h"
 #include "decomp/java_tree.h"
 #include "fmt/java/jvm_module.h"

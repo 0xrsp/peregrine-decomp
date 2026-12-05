@@ -1,9 +1,9 @@
 // .eh_frame / .debug_frame / .eh_frame_hdr parser, CFA rule interpreter and .gcc_except_table (LSDA) parser.
 #include "dbg/dwarf/cfi.h"
 #include "dbg/dwarf/cursor.h"
-#include "core/sort.h"
-#include "core/timer.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

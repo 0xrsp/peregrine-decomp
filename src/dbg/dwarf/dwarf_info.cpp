@@ -2,8 +2,8 @@
 // (dwarf.h). One pass over the DIEs; references are collected as fix-ups and resolved at the end.
 #include "dbg/dwarf/internal.h"
 #include "dbg/dwarf/consts.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>

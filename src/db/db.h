@@ -4,8 +4,8 @@
 // Every edit is an Op in an undo log with its source (GUI / CLI / agent), so agent edits are reviewable and
 // undoable. Not thread-safe: the owner serializes access (the GUI runs MCP commands on its UI thread).
 #include "analysis/analysis.h"
-#include "core/strpool.h"
-#include "core/vec.h"
+#include "zc/strpool.h"
+#include "zc/vec.h"
 #include "db/patch_vcs.h"
 
 enum UserTableId : u8 { UT_NAME, UT_COMMENT, UT_BOOKMARK, UT_TAG, UT_FUNC, UT_DEFINE, UT_PROTO, UT_PATCH, UT_MEMMAP,

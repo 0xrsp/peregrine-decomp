@@ -2,7 +2,7 @@
 // parsing, a bounded marshal reader, zlib and classification helpers.
 #include "fmt/python/wrap.h"
 #include "fmt/vm/vm_format.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <string.h>

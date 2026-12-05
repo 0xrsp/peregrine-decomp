@@ -6,7 +6,7 @@
 // The text is one UTF-8 buffer with byte offsets for cursor and selection; lines are re-indexed after each change
 // (function-sized sources, so a full pass is cheap). Diagnostic marks (compiler errors / warnings) are drawn as
 // squiggles with a gutter dot and show their message on hover; edits above a mark move it with its line.
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct CeUndo {
     u32 pos;                    // where the change starts

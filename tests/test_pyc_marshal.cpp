@@ -3,7 +3,7 @@
 // malformed input (truncation, bad references, recursion) and the pyc header / magic API.
 #include "test.h"
 #include "managed_fixtures.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/python/pyc_internal.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -5,9 +5,10 @@
 // `Class_TypeInfo`, `Method$...`), field offsets and prototypes for the type table (il2_types.cpp).
 // Written from the format description (Unity's libil2cpp headers per version); every offset / count read from the
 // metadata file or the image is bounds-checked, malformed input leaves the native analysis as it was plus a warning.
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/vec.h"
+#include "core/types.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/vec.h"
 
 struct Image;
 struct Program;

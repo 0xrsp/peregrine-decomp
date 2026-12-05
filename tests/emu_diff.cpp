@@ -2,7 +2,7 @@
 #include "emu_diff.h"
 #include "test.h"
 #include "arch/asm.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "emu/cpuid.h"
 #include "emu/emu.h"
 #include <windows.h>

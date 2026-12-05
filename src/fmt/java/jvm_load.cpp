@@ -9,8 +9,8 @@
 #include "fmt/vm/java_desc.h"
 #include "fmt/vm/reader.h"
 #include "fmt/vm/vm_format.h"
-#include "core/arena.h"
-#include "core/hashmap.h"
+#include "zc/arena.h"
+#include "zc/hashmap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

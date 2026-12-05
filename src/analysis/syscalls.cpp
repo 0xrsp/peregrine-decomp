@@ -8,10 +8,10 @@
 #include "analysis/dynimport_internal.h"
 #include "arch/arm32.h"
 #include "arch/arm64.h"
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

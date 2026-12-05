@@ -5,7 +5,7 @@
 // --preprocessed takes `clang -E -dD` output (macros are kept as #define lines, code is already expanded);
 // --source parses a header with the own preprocessor.
 #include "types/types.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

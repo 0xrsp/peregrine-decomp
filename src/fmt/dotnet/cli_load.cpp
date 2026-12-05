@@ -7,10 +7,10 @@
 #include "fmt/dotnet/cli_sig.h"
 #include "fmt/vm/vm_format.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
-#include "core/vec.h"
-#include "core/file.h"
+#include "zc/vec.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

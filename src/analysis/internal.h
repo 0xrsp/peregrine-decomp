@@ -4,8 +4,8 @@
 #include "analysis/analysis.h"
 #include "analysis/depth_internal.h"
 #include "analysis/lowlevel.h"
-#include "core/hashmap.h"
-#include "core/vec.h"
+#include "zc/hashmap.h"
+#include "zc/vec.h"
 #include "sig/sig.h"
 
 struct Seed {

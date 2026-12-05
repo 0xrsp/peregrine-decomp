@@ -9,7 +9,7 @@
 // the last-entry flag). Nuitka standalone builds (no onefile) are native code: only the manifest notes them.
 #include "fmt/python/wrap.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/decompress.h"
 #include <stdio.h>
 #include <string.h>

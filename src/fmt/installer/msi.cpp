@@ -2,7 +2,7 @@
 #include "fmt/installer/msi.h"
 #include "fmt/installer/installer_util.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>

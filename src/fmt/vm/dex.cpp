@@ -10,8 +10,8 @@
 #include "fmt/vm/reader.h"
 #include "fmt/ldutil.h"
 #include "fmt/android/apk.h"
-#include "core/arena.h"
-#include "core/hashmap.h"
+#include "zc/arena.h"
+#include "zc/hashmap.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

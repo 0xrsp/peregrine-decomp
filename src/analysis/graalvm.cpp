@@ -5,9 +5,9 @@
 // and verified on GraalVM CE 21 / 25 fixtures. Nothing is taken from version tables: each step is derived from
 // and verified on the heap itself, so unrecognized layouts degrade cleanly with a warning.
 #include "analysis/graalvm.h"
-#include "core/arena.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include "fmt/elf.h"
 #include "fmt/image.h"
 #include "types/convert.h"

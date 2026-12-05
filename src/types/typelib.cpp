@@ -2,7 +2,7 @@
 // (typelibs/), in the source tree (data/typelibs), or embedded in RT_RCDATA resources, chosen by ABI.
 #include "types/types.h"
 #include "core/embedded.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>

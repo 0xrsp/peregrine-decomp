@@ -5,7 +5,7 @@
 #include "app/listing.h"
 #include "app/theme.h"
 #include "app/ui.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "demangle/demangle.h"
 #include "imgui.h"
 #include "imgui_internal.h"

@@ -7,8 +7,8 @@
 // Layout (flat, Rva = file offset) + a ".memory" segment with linear memory 0 (active data segments with constant
 // offsets), a ".globals" segment (defined globals with their constant initial values) — see fmt/vm/wasm.h.
 #include "fmt/vm/wasm.h"
-#include "core/arena.h"
-#include "core/sort.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
 #include "dbg/dwarf/elf_sections.h"
 #include "demangle/demangle.h"
 #include "fmt/vm/reader.h"

@@ -1,7 +1,7 @@
 // lld-link /MAP reader: "Publics by Value" and "Static symbols" lines look like
 //   " 0001:00000010       main                       0000000140001010     t-fa9a8b.obj"
 #include "test.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

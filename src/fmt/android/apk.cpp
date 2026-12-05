@@ -6,9 +6,9 @@
 #include "fmt/ct.h"
 #include "fmt/mf.h"
 #include "fmt/vm/dex.h"
-#include "core/arena.h"
-#include "core/file.h"
-#include "core/json.h"
+#include "zc/arena.h"
+#include "zc/file.h"
+#include "zc/json.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

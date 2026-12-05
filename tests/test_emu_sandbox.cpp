@@ -4,7 +4,7 @@
 // (only read). Skipped when the host DLL folder has no ntdll.dll.
 #include "test.h"
 #include "api/emu_report.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/win/apistub.h"
 #include "emu/win/boot.h"

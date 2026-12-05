@@ -9,7 +9,7 @@
 #include "fmt/ct.h"
 #include "fmt/java/jvm_jar.h"
 #include "fmt/pe_extra.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

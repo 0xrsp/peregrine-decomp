@@ -3,7 +3,7 @@
 #include "test.h"
 #include "test_msi_util.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

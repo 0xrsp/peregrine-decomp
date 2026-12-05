@@ -7,7 +7,7 @@
 //     ARM32 Mach-O N_ARM_THUMB_DEF + LC_UNIXTHREAD, ARM64E dyld shared cache slide info v3 & v5,
 //     PE ARM64EC CHPE CodeMap, PE ARM64 8-byte packed/unpacked .pdata, and raw ARM base guessing.
 #include "test.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/elf.h"
 #include "fmt/image.h"
 #include "fmt/macho.h"

@@ -7,10 +7,10 @@
 #include "analysis/apihash.h"
 #include "analysis/crypto.h"
 #include "arch/zyd.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "core/jobs.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <atomic>
 #include <stdio.h>

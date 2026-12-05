@@ -4,7 +4,7 @@
 #include "analysis/aot.h"
 #include "analysis/internal.h"
 #include "core/jobs.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdlib.h>
 
 void prepare_signatures(Builder* b) {

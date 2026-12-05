@@ -2,8 +2,8 @@
 // ntdll stubs, dispatch through the `syscall` hook, the handle table.
 #include "test.h"
 #include "arch/asm.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include "emu/emu.h"
 #include "emu/win/win.h"
 #include <windows.h>

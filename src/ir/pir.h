@@ -4,7 +4,7 @@
 // name a storage location (register / stack slot / flags / memory), after SSA every value has one definition.
 #include "analysis/analysis.h"
 #include "arch/abi.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 // ---- storage ----
 

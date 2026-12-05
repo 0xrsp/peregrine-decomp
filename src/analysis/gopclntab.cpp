@@ -6,9 +6,9 @@
 #include "analysis/gopclntab.h"
 #include "dbg/dwarf/cursor.h"
 #include "dbg/dwarf/elf_sections.h"
-#include "core/sort.h"
-#include "core/timer.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

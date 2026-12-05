@@ -3,11 +3,11 @@
 // compiled code (HashDB's Python leaves some adds unmasked, which differs only when an add carries out).
 #include "analysis/apihash.h"
 #include "analysis/analysis.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include "core/jobs.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include "fmt/image.h"
 #include <windows.h>
 #include <atomic>

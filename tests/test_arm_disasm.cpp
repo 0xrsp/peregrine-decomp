@@ -4,7 +4,7 @@
 #include "arch/arch.h"
 #include "arch/arm32.h"
 #include "arch/arm64.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/image.h"
 #include "fmt/vm/isa.h"
 

@@ -1,5 +1,5 @@
 // Search: byte patterns (AVX2 vs scalar), text, regex, strings, scalars, instruction patterns, names, paging.
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "search/search.h"
 #include "test.h"
 #include <stdio.h>

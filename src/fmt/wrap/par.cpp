@@ -9,7 +9,7 @@
 // perl2exe and ActiveState PerlApp are detected from stub strings only (payloads are obfuscated): listed with no
 // members and a "detected only" version note.
 #include "fmt/wrap/node_wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 
 namespace {

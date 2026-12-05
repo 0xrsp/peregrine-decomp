@@ -10,7 +10,7 @@
 // type_desc is the import slot. Names: RttiClass.name "_ZTI<type>", display "FxCircle"; Vtable.display
 // "FxCircle::vtable" (secondary: "FxBoth::vtable{for FxMixin}").
 #include "analysis/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "demangle/demangle.h"
 #include <stdio.h>
 #include <stdlib.h>

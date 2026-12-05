@@ -6,7 +6,7 @@
 #include "dbg/dwarf/cfi.h"
 #include "dbg/dwarf/debugfile.h"
 #include "analysis/gopclntab.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

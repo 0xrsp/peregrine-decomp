@@ -2,7 +2,7 @@
 // (UT_PATCH), and structured patch VCS edits (Database.vcs, including the grown `.pgpatch` / `.pgdata` area). Front ends call
 // db_apply_image_edits right after opening the program and before the analysis.
 #include "db/db.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "export/grow.h"
 #include "fmt/memmap.h"
 #include <stdio.h>

@@ -1,8 +1,8 @@
 // Per-function features for matching and the similarity corpus: hashes (exact, masked, mnemonics, CFG shape),
 // instruction-class histogram, referenced strings / imports / constants, call graph, MinHash over masked n-grams.
 #include "diff/internal.h"
-#include "core/sort.h"
-#include "core/timer.h"
+#include "zc/sort.h"
+#include "zc/timer.h"
 #include <stdlib.h>
 #include <string.h>
 

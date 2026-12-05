@@ -3,8 +3,8 @@
 // relocations, PLT, seeds) and elf_rel.cpp (relocatable objects).
 #include "fmt/elf.h"
 #include "fmt/ldutil.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 
 enum : u32 {
     ET_REL = 1, ET_EXEC = 2, ET_DYN = 3, ET_CORE = 4,

@@ -3,7 +3,7 @@
 // functions and templates instantiated for them (Vec<Tok>, arena_push_array<Node>) get merged by the linker and one
 // file silently runs the other's code. Fix: wrap file-local types in `namespace { }`, prefix header types by area.
 #include "test.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

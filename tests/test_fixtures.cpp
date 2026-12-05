@@ -2,8 +2,8 @@
 // fixture (noreturn, TLS callback, delay imports, strings, exports, functions reached only through data).
 #include "test.h"
 #include "analysis/names.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

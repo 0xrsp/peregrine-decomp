@@ -2,7 +2,7 @@
 // Shared state of the DWARF builder (dwarf_info.cpp, dwarf_line.cpp, dwarf_loc.cpp). Not a public header.
 #include "dbg/dwarf/dwarf.h"
 #include "dbg/dwarf/cursor.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 // Attribute value classes after reading a form.
 enum AttrCls : u8 {

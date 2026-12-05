@@ -1,7 +1,7 @@
 // Binary growth for PE (x64 / x86) and ELF (x64 / x86): appends the grown area as R-X `.pgpatch` and RW-
 // `.pgdata` sections / PT_LOAD segments so patched or recompiled code and its data can live in the binary.
 #include "export/grow.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <windows.h>
 #include <stdarg.h>
 #include <stdio.h>

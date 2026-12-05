@@ -1,7 +1,7 @@
 // Embedded bundled data (data/sigs/*, data/typelibs/*) packed into RT_RCDATA resources at build time.
 #include "test.h"
 #include "core/embedded.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "sig/sig.h"
 #include "types/types.h"
 #include <stdio.h>

@@ -10,9 +10,9 @@
 // links (JSON array), "3": stat (JSON) } } with offsets relative to the payload; with DICT, paths are '/'-joined ids of
 // the dictionary { name: id }. Chunks are compressed with DOCOMPRESS (1 gzip, 2 Brotli), stat / links too.
 #include "fmt/wrap/node_wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/brotli.h"
-#include "core/json.h"
+#include "zc/json.h"
 #include <stdio.h>
 #include <stdlib.h>
 

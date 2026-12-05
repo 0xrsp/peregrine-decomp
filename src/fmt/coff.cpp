@@ -5,8 +5,8 @@
 // function extents.
 #include "fmt/archive.h"
 #include "fmt/ldutil.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

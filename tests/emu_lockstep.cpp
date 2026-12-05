@@ -4,7 +4,7 @@
 #include "emu_diff.h"
 #include "test.h"
 #include "arch/x86.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "emu/cpuid.h"
 #include "emu/emu.h"
 #include "emu/ops_xsave.h"

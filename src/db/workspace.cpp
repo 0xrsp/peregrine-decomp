@@ -3,8 +3,8 @@
 #include "db/an_cache.h"
 #include "analysis/apihash.h"
 #include "analysis/dynimport.h"
-#include "core/file.h"
-#include "core/sort.h"
+#include "zc/file.h"
+#include "zc/sort.h"
 #include "fmt/elf.h"
 #include "fmt/macho.h"
 #include <windows.h>

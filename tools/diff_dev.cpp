@@ -4,8 +4,8 @@
 //   pg-diff a.exe b.exe --all            also list every match
 //   --no-names: match without export / symbol names (the export truth line then measures accuracy); --quiet: no lists
 #include "diff/diff.h"
-#include "core/file.h"
-#include "core/timer.h"
+#include "zc/file.h"
+#include "zc/timer.h"
 #include <stdio.h>
 #include <string.h>
 

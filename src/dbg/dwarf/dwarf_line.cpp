@@ -2,7 +2,7 @@
 // machine, and the final address-sorted row table.
 #include "dbg/dwarf/internal.h"
 #include "dbg/dwarf/consts.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdlib.h>
 #include <string.h>
 

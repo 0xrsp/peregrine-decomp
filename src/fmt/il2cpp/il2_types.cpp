@@ -7,7 +7,7 @@
 //   method bodies         ret X__M(X_o* __this, params..., const MethodInfo* method)   (static: no __this)
 // Every layout is explicit (the offsets come from the image), so the ABI rules never move a field.
 #include "fmt/il2cpp/il2.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "fmt/image.h"
 #include "types/convert.h"
 #include <stdio.h>

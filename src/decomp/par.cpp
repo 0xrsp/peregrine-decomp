@@ -4,7 +4,7 @@
 #include "decomp/trace.h"
 #include "core/jobs.h"
 #include "core/profile.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "ir/x86_code.h"
 #include <windows.h>
 #include <stdlib.h>

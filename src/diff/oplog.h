@@ -2,7 +2,8 @@
 // Collaboration without a server (DESIGN.md §6.17): two users' annotation op logs (exported from their databases)
 // are merged by (rva, kind). Ops both logs contain (shared history) count once; a key that both users changed
 // independently to different final values is a conflict, resolved last-writer-wins and listed for the user.
-#include "core/vec.h"
+#include "core/types.h"
+#include "zc/vec.h"
 
 struct AnnOp {
     u64 time;                     // timestamp (any monotonic unit, e.g. FILETIME)

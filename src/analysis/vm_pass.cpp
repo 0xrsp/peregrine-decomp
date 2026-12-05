@@ -5,7 +5,7 @@
 // bytecode: IsaRanges are data to them), renumbering functions and blocks.
 #include "analysis/internal.h"
 #include "analysis/crypto.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include "fmt/vm/isa.h"
 #include "fmt/vm/module.h"
 #include <stdlib.h>

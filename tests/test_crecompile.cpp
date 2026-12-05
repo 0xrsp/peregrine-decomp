@@ -4,7 +4,7 @@
 #include "export/grow.h"
 #include "export/tcc_driver.h"
 #include "arch/x86.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "db/db.h"
 #include "db/patch_vcs.h"
 #include "test.h"

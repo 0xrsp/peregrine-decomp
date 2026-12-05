@@ -4,7 +4,7 @@
 // AES ciphertext of the zlib stream; the key lives in the enclosing CArchive (wrap_pyinstaller.cpp), which hands out
 // a decrypted copy of the archive (pyz_repack_decrypted) so members open like any other PYZ.
 #include "fmt/python/wrap.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/bcrypt_util.h"
 #include "core/decompress.h"
 #include <stdio.h>

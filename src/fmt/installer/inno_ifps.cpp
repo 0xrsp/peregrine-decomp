@@ -4,7 +4,7 @@
 // Script binary layout: header {'IFPS', build, types, procs, vars, main proc, import size}, types {base type (bit 7:
 // exported name follows), per-type data, name, attributes}, procs {flags (1 external, 2 exported, 4 attributes) ...}.
 #include "fmt/installer/inno.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include <stdio.h>
 #include <string.h>
 

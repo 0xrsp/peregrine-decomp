@@ -2,9 +2,9 @@
 // every command is hashed, so a comparison with an earlier run (--baseline) shows speed and changed output together.
 // Under `peregrine-cli bench ... --profile <file>` every operation is one phase of the profile.
 #include "api/api.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "core/profile.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "core/toon.h"
 #include <windows.h>
 #include <intrin.h>

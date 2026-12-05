@@ -4,9 +4,9 @@
 // pre-created writer thread with a clean stack and static buffers (no heap allocations for the text report),
 // with SEH guards around DbgHelp / memory reads so even heap corruption or stack overflow produces a report.
 #include "core/crash.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "core/ram_budget.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <Zydis.h>
 #include <windows.h>
 #include <dbghelp.h>

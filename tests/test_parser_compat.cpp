@@ -1,7 +1,7 @@
 // Compatibility and robustness regression tests across decompressors, x86, native formats,
 // containers, debug info, Wasm, .NET, JVM, Dalvik, Android, Python, installers, and script wrappers.
 #include "test.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/brotli.h"
 #include "core/bzip2.h"
 #include "core/decompress.h"

@@ -2,7 +2,7 @@
 // with a sequential walk, labels sit on function starts, and malformed images don't break it.
 #include "test.h"
 #include "app/listing.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

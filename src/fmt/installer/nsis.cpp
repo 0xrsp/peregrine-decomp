@@ -4,7 +4,7 @@
 #include "fmt/installer/nsis.h"
 #include "fmt/ct.h"
 #include "fmt/vm/vm_format.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/bzip2.h"
 #include "core/decompress.h"
 #include <windows.h>

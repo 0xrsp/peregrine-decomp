@@ -1,7 +1,7 @@
 // Java class / package hierarchy tree model (decomp/java_tree.h).
 #include "decomp/java_tree.h"
 #include "decomp/class_fmt.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "fmt/container.h"
 #include "fmt/java/jvm_jar.h"
 #include "fmt/java/jvm_module.h"

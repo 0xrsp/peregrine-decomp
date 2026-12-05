@@ -11,7 +11,7 @@
 // Providers see an MfSource: the loaded image (+ module tables in img->vm) and the program's containers (payloads of a
 // native program, or the container a bundle came from). They parse on demand into src->arena.
 #include "fmt/container.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 struct Arena;
 

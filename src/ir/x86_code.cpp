@@ -1,7 +1,7 @@
 // Decoding a function with full operands, lazy-flag liveness and abstract stack tracking (stack pointer delta,
 // frame registers, x87 TOP) per block. Shared by the lifter and the callee summaries.
 #include "ir/x86_code.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include <windows.h>
 #include <stddef.h>
 #include <stdlib.h>

@@ -3,7 +3,7 @@
 // a matched pair, and porting annotations from one version to the other.
 // Both analyses must stay alive (and unchanged) while a FeatSet / DiffResult refers to them.
 #include "analysis/analysis.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 
 constexpr u32 DIFF_MINHASH = 64;          // one-permutation MinHash slots per function
 constexpr u32 DIFF_CLASSES = 16;          // instruction-class histogram buckets (InsnClass)

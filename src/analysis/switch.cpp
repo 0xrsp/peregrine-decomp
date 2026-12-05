@@ -14,7 +14,7 @@
 #include "arch/arm64.h"
 #include "arch/x86_ops.h"
 #include "core/jobs.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 
 static constexpr u32 MAX_PATH = 40;
 static constexpr u32 MAX_UNBOUNDED = 512;

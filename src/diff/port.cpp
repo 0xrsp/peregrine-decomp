@@ -2,7 +2,7 @@
 // annotations follow the instruction alignment of the matched pair, data annotations follow the data references of
 // matched instructions.
 #include "diff/internal.h"
-#include "core/sort.h"
+#include "zc/sort.h"
 #include <stdlib.h>
 
 static const char* s_port_status[] = { "exact", "changed", "unmapped" };

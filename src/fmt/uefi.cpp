@@ -4,10 +4,10 @@
 // and the total decompressed size is limited by the caller's budget.
 #include "fmt/uefi.h"
 #include "fmt/ct.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "core/brotli.h"
 #include "core/decompress.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

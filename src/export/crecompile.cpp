@@ -5,7 +5,7 @@
 #include "export/tcc_driver.h"
 #include "arch/abi.h"
 #include "arch/x86.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "db/db_types.h"
 #include "decomp/decomp.h"
 #include "fmt/ldutil.h"

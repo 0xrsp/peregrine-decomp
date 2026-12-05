@@ -3,7 +3,7 @@
 // (archives are untrusted input); the first edit copies them (types_make_writable). Also: copying types between
 // tables and merging whole tables.
 #include "types/internal.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>

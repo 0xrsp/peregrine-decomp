@@ -1,8 +1,8 @@
 // WebAssembly Source Map v3 parser (VLQ mappings: Wasm file-offset columns -> source file:line).
 #include "fmt/vm/wasm_sourcemap.h"
-#include "core/file.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/file.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

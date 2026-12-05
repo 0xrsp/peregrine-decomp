@@ -3,7 +3,7 @@
 // the PDB names, exit becomes noreturn); the .pgsig reader survives mutated files.
 #include "test.h"
 #include "core/decompress.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "sig/sig.h"
 #include <windows.h>
 #include <stdio.h>

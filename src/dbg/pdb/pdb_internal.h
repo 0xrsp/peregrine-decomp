@@ -1,7 +1,7 @@
 #pragma once
 // Shared by the dbg/pdb/*.cpp files only: a bounds-checked byte reader and the growable tables used while loading.
 #include "dbg/pdb/pdb.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <string.h>
 
 // Bounds-checked little-endian reader. A read past `end` sets ok = false, yields 0 and parks the cursor at `end`,

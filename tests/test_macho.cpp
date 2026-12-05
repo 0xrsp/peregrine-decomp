@@ -3,7 +3,7 @@
 // and objc_msgSend selectors, function-start accuracy of stripped builds vs llvm-nm, and mutation fuzzing.
 #include "test.h"
 #include "analysis/objc.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "fmt/macho.h"
 #include <windows.h>
 #include <stdio.h>

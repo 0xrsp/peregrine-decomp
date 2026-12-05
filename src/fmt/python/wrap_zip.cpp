@@ -4,8 +4,8 @@
 // code (fmt/container.cpp); this file finds the zips and describes them in the manifest.
 #include "fmt/python/wrap.h"
 #include "fmt/mf.h"
-#include "core/arena.h"
-#include "core/file.h"
+#include "zc/arena.h"
+#include "zc/file.h"
 #include <stdio.h>
 #include <string.h>
 

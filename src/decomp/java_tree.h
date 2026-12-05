@@ -6,8 +6,8 @@
 //      packages -> classes -> fields / methods from VmModule.refs with xref counts)
 // Supports compact middle packages ("com.example.app" vs "com > example > app") and hierarchical filtering.
 #include "analysis/analysis.h"
-#include "core/arena.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/vec.h"
 
 enum JtNodeKind : u8 {
     JTN_ARCHIVE,        // top-level JAR archive / class root

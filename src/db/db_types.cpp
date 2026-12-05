@@ -2,8 +2,8 @@
 #include "db/db_types.h"
 #include "analysis/graalvm.h"
 #include "analysis/nativeaot.h"
-#include "core/arena.h"
-#include "core/hashmap.h"
+#include "zc/arena.h"
+#include "zc/hashmap.h"
 #include "fmt/dotnet/cli_module.h"
 #include "fmt/il2cpp/il2.h"
 #include <stdio.h>

@@ -4,10 +4,10 @@
 // generated metadata reader (record field order), StackTraceMethodMappingNode.cs (stack-trace map). Every value
 // read from the image is bounds-checked; malformed tables end the parse of that table with a warning.
 #include "analysis/nativeaot.h"
-#include "core/arena.h"
-#include "core/hashmap.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/hashmap.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include "fmt/image.h"
 #include "types/convert.h"
 #include <stdio.h>

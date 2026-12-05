@@ -1,8 +1,8 @@
 // Proximity graph (proximity.h): breadth first over the xrefs to and from each item.
 #include "graph/proximity.h"
-#include "core/arena.h"
-#include "core/sort.h"
-#include "core/vec.h"
+#include "zc/arena.h"
+#include "zc/sort.h"
+#include "zc/vec.h"
 #include <string.h>
 
 namespace {

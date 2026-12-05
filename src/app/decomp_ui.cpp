@@ -17,7 +17,7 @@
 #include "app/theme.h"
 #include "arch/x86_ops.h"
 #include "app/ui.h"
-#include "core/json.h"
+#include "zc/json.h"
 #include "db/db_types.h"
 #include "db/lib_tables.h"
 #include "decomp/class_fmt.h"

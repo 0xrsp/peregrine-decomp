@@ -15,7 +15,7 @@
 // rnglists, loc / loclists; v2-v5 line programs incl. v5 entry formats. DIEs are walked once, references
 // (types, abstract origins, specifications, signatures) are resolved after the walk.
 #include "dbg/dwarf/elf_sections.h"
-#include "core/arena.h"
+#include "zc/arena.h"
 #include "fmt/image.h"
 
 struct Program;

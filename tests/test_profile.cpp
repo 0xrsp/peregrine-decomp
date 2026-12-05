@@ -1,8 +1,8 @@
 // Sampling profiler (core/profile.h) and the TOON writer / reader it and `bench` use (core/toon.h).
 #include "test.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "core/profile.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include "core/toon.h"
 #include <windows.h>
 #include <stdlib.h>

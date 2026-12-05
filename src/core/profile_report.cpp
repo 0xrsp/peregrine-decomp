@@ -1,8 +1,8 @@
 // Profile report: symbols (dbghelp, loaded on demand), aggregation into a call tree and flat tables, TOON / folded text.
 #include "core/profile_int.h"
-#include "core/hashmap.h"
+#include "zc/hashmap.h"
 #include "core/toon.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>

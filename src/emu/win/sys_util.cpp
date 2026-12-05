@@ -1,7 +1,7 @@
 // System-call layer state (sys.h): setup of the sandbox environment (VFS tree, registry hive, console), the guest
 // clock, guest-structure helpers shared by the Nt* handlers, protections, names and last-close actions.
 #include "emu/win/sys.h"
-#include "core/file.h"
+#include "zc/file.h"
 #include "emu/win/process_int.h"
 #include <windows.h>
 #include <stdarg.h>

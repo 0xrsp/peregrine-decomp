@@ -11,7 +11,7 @@
 //   EmuCallArgs a = {};  a.argc = 2;  a.args[0] = emu_func_alloc(&f, 256, EMU_PROT_RW);  a.args[1] = 256;
 //   EmuCallResult r;  emu_func_call(&f, img->base + rva, &a, &r);    // r.stop == EMU_STOP_RETURNED, r.ret = rax
 //   emu_func_free(&f);  emu_free(&e);
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "emu/emu.h"
 #include "fmt/image.h"
 

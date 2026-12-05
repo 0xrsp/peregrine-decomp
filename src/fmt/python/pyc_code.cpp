@@ -3,7 +3,7 @@
 // and the 3.11+ location table), the 3.11+ exception table, and the full dis text (Instruction._disassemble /
 // Formatter). Written from the dis.py / codeobject.c of each CPython version.
 #include "fmt/python/pyc_internal.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

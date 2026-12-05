@@ -6,7 +6,7 @@
 // the R-X `.pgpatch` area with a trampoline JMP at the original function entry. New writable data (statics,
 // globals, BSS) always goes to its own RW- `.pgdata` pages, so no section is both writable and executable.
 #include "analysis/analysis.h"
-#include "core/vec.h"
+#include "zc/vec.h"
 #include "db/db.h"
 #include "export/grow.h"
 

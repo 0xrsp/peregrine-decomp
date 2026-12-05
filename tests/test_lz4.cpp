@@ -1,7 +1,7 @@
 // LZ4 raw block compressor & bounds-checked decompressor (core/lz4.h).
 #include "test.h"
 #include "core/lz4.h"
-#include "core/timer.h"
+#include "zc/timer.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,6 +1,10 @@
-// C Function Editor window: lets the user edit a function's decompiled C source, test-compile with disassembly
-// preview, or compile & patch via external Clang/MSVC/GCC or vendored TinyCC fallback and commit to PatchVcs.
+// Edit function panel (PANEL_CEDIT): lets the user edit a function's decompiled C source in a code editor
+// (app/code_edit.h), test-compile with disassembly preview, or compile & patch via external Clang/MSVC/GCC or
+// vendored TinyCC fallback and commit to PatchVcs.
 #include "app/crecompile_ui.h"
+#include "analysis/names.h"
+#include "api/api.h"
+#include "app/code_edit.h"
 #include "app/settings.h"
 #include "app/theme.h"
 #include "app/ui.h"
@@ -18,8 +22,7 @@ namespace {
 
 struct CrecompileState {
     bool open;
-    bool focus_editor;
-    const Session* ses;
+    u32 doc_id;                 // Doc.id of the document being edited
     u32 func_idx;
     Rva func_rva;
     u32 orig_span;
@@ -28,7 +31,7 @@ struct CrecompileState {
     u8 opt_level;
     bool prefer_in_place;
     Vec<char> orig_src;
-    Vec<char> edit_buf;
+    CodeEdit edit;
     char err[2048];
     char preview_status[512];
     Vec<char> preview_asm;
@@ -75,24 +78,6 @@ static void append_fmt(Vec<char>* v, const char* fmt, ...) {
     if (n <= 0) return;
     const u32 len = (u32)n < (u32)sizeof(tmp) ? (u32)n : (u32)(sizeof(tmp) - 1u);
     append_n(v, tmp, len);
-}
-
-static int edit_resize_cb(ImGuiInputTextCallbackData* data) {
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        Vec<char>* buf = (Vec<char>*)data->UserData;
-        const u32 cur_len = data->BufTextLen > 0 ? (u32)data->BufTextLen : 0u;
-        const u32 req_sz = data->BufSize > 0 ? (u32)data->BufSize : (cur_len + 1u);
-        const u32 min_need = req_sz > cur_len + 1u ? req_sz : cur_len + 1u;
-        const u32 want = min_need + 256u;
-        if (min_need > buf->cap && !vec_reserve(buf, want)) {
-            data->BufSize = (int)buf->cap;
-            return 0;
-        }
-        buf->count = cur_len < buf->cap ? cur_len : (buf->cap ? buf->cap - 1u : 0u);
-        if (buf->cap > 0) buf->data[buf->count] = 0;
-        data->Buf = buf->data;
-    }
-    return 0;
 }
 
 static bool is_crecompile_supported(const Session* s, u32 func_idx) {
@@ -206,7 +191,7 @@ static void run_compile(Session* s, bool commit) {
     opts.opt_level = s_state.opt_level <= 2 ? s_state.opt_level : 2u;
     opts.prefer_in_place = s_state.prefer_in_place;
 
-    const char* src = s_state.edit_buf.data ? s_state.edit_buf.data : "";
+    const char* src = code_edit_text(&s_state.edit);
     RecompileResult res = {};
     if (!recompile_function(&s->prog, s->an, &s->db, func_idx, src, next_rva, &opts, &res) || !res.ok) {
         strncpy_s(s_state.err, res.err[0] ? res.err : "Compilation failed.", _TRUNCATE);
@@ -373,14 +358,14 @@ void crecompile_ui_open_confirmed(u32 func_idx) {
         const char* prev_orig = vcs_str(&s->db.vcs, ch.src_orig_off);
         const char* prev_new = vcs_str(&s->db.vcs, ch.src_new_off);
         if (prev_orig && prev_orig[0]) set_cstr(&s_state.orig_src, prev_orig, 256);
-        set_cstr(&s_state.edit_buf,
-                 (prev_new && prev_new[0]) ? prev_new : (s_state.orig_src.data ? s_state.orig_src.data : ""),
-                 4096);
+        code_edit_set_text(&s_state.edit,
+                           (prev_new && prev_new[0]) ? prev_new : (s_state.orig_src.data ? s_state.orig_src.data : ""));
     } else {
-        set_cstr(&s_state.edit_buf, s_state.orig_src.data ? s_state.orig_src.data : "", 4096);
+        code_edit_set_text(&s_state.edit, s_state.orig_src.data ? s_state.orig_src.data : "");
     }
 
-    s_state.ses = s;
+    const Doc* d = ui_doc();
+    s_state.doc_id = d ? d->id : 0;
     s_state.func_idx = func_idx;
     s_state.func_rva = func_rva;
     s_state.orig_span = recompile_func_span(s->an, func_idx);
@@ -398,34 +383,56 @@ void crecompile_ui_open_confirmed(u32 func_idx) {
 
     refresh_toolchain_summary();
     s_state.open = true;
-    s_state.focus_editor = true;
+    s_state.edit.focus_request = true;
+    // Show it as a tab next to the listing and bring it to the front.
+    *ui_panel_open(PANEL_CEDIT) = true;
+    g_ui.focus_pending[PANEL_CEDIT] = true;
+}
+
+bool crecompile_ui_active() {
+    const Doc* d = ui_doc();
+    return s_state.open && d && d->id == s_state.doc_id;
+}
+
+// Program names for completion: functions, imports, exports and user names (not strings or segments).
+static u32 program_names(void* user, const char* prefix, u32 n, const char** out, u32 max) {
+    Session* s = (Session*)user;
+    if (!s || !s->an || s->ctx.an != s->an || !s->ctx.db) return 0;
+    NameIndex* ix = ctx_names(&s->ctx);
+    if (!ix) return 0;
+    char q[256];
+    if (n >= sizeof(q)) return 0;
+    memcpy(q, prefix, n);
+    q[n] = 0;
+    u32 idx[64];
+    const u32 total = names_match(ix, q, idx, max < 64 ? max : 64);
+    const u32 got = total < 64 && total < max ? total : (max < 64 ? max : 64);
+    u32 k = 0;
+    for (u32 i = 0; i < got; ++i) {
+        const u8 kind = ix->entries.data[idx[i]].kind;
+        if (kind == NAME_STRING || kind == NAME_SEGMENT || kind == NAME_CRYPTO) continue;
+        out[k++] = names_text(ix, idx[i]);
+    }
+    return k;
+}
+
+const char* crecompile_ui_state() {
+    static char buf[1200];
+    if (!s_state.open) return "-";
+    code_edit_state(&s_state.edit, buf, sizeof(buf));
+    return buf;
 }
 
 void crecompile_ui_draw() {
-    if (!s_state.open) return;
+    bool* panel_open = ui_panel_open(PANEL_CEDIT);
+    if (s_state.open && !*panel_open) s_state.open = false;     // closed with the tab's x
+    if (!crecompile_ui_active()) return;
     Session* s = ui_ses();
-    if (!s || !s->an || s != s_state.ses) {
-        s_state.open = false;
-        return;
-    }
+    if (!s || !s->an) return;
+    if (!ui_begin_panel(PANEL_CEDIT)) return;
 
     refresh_toolchain_summary();
-
     const f32 em = ImGui::GetFontSize();
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowSize(ImVec2(em * 62.0f, em * 38.0f), ImGuiCond_Appearing);
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(em * 36.0f, em * 22.0f),
-                                        ImVec2(vp->WorkSize.x * 0.96f, vp->WorkSize.y * 0.96f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-    const bool visible = ImGui::Begin("Edit Function (C Recompile)###crecompile_win", &s_state.open,
-                                      ImGuiWindowFlags_NoCollapse);
-    ImGui::PopStyleVar();
-    if (!visible) {
-        ImGui::End();
-        return;
-    }
 
     // ---- Top info strip ----
     const Image* img = &s->prog.img;
@@ -462,7 +469,7 @@ void crecompile_ui_draw() {
     const bool has_err = s_state.err[0] != 0;
     const bool has_preview = !has_err && (s_state.preview_status[0] != 0 || s_state.preview_asm.count > 0);
     const f32 avail_y = ImGui::GetContentRegionAvail().y;
-    const f32 bar_h = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    const f32 bar_h = ImGui::GetFrameHeightWithSpacing();
     f32 diag_h = 0.0f;
     if (has_err || has_preview) {
         diag_h = avail_y * 0.30f;
@@ -473,22 +480,10 @@ void crecompile_ui_draw() {
     f32 editor_h = avail_y - bar_h - diag_total;
     if (editor_h < em * 8.0f) editor_h = em * 8.0f;
 
-    if (!s_state.edit_buf.data || s_state.edit_buf.cap < 2u) {
-        set_cstr(&s_state.edit_buf, "", 4096);
-    }
-
-    ImGui::PushFont(ui_mono(), 0.0f);
-    if (s_state.focus_editor) {
-        ImGui::SetKeyboardFocusHere();
-        s_state.focus_editor = false;
-    }
-    if (ImGui::InputTextMultiline("##c_edit", s_state.edit_buf.data, (size_t)s_state.edit_buf.cap,
-                                  ImVec2(-FLT_MIN, editor_h),
-                                  ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_AllowTabInput,
-                                  edit_resize_cb, &s_state.edit_buf)) {
-        s_state.edit_buf.count = (u32)strlen(s_state.edit_buf.data);
-    }
-    ImGui::PopFont();
+    CodeEditOpts eo;
+    eo.names = program_names;
+    eo.user = s;
+    code_edit_draw(&s_state.edit, "##c_edit", -FLT_MIN, editor_h, &eo);
 
     // ---- Action bar ----
     const bool ctrl_enter = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
@@ -505,14 +500,15 @@ void crecompile_ui_draw() {
     theme_help("Compile and disassemble the generated machine code without modifying the binary.");
     ImGui::SameLine();
     if (theme_button("Reset to Decompiled")) {
-        set_cstr(&s_state.edit_buf, s_state.orig_src.data ? s_state.orig_src.data : "", 4096);
+        code_edit_set_text(&s_state.edit, s_state.orig_src.data ? s_state.orig_src.data : "");
+        s_state.edit.focus_request = true;
         s_state.err[0] = 0;
         s_state.preview_status[0] = 0;
         s_state.preview_asm.count = 0;
         if (s_state.preview_asm.data) s_state.preview_asm.data[0] = 0;
     }
     ImGui::SameLine();
-    if (theme_button("Cancel")) {
+    if (theme_button("Close")) {
         s_state.open = false;
     }
 

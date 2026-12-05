@@ -46,7 +46,7 @@ static f64 s_close_ms;                  // dev: last close_doc duration on the U
 static const char* const PANEL_NAMES[PANEL_COUNT] = {
     "Functions", "Strings", "Xrefs", "Imports", "Exports", "Segments", "Bookmarks", "Summary", "Hex", "Graph", "Calls",
     "Search", "Symbols", "Members", "Memory map", "Decompiler", "IL", "Types", "Stack frame", "Project", "Manifest", "Metadata",
-    "Changes", "Classes",
+    "Changes", "Classes", "Edit function",
     "Listing", "Listing 2", "Listing 3", "Listing 4",
 };
 
@@ -142,6 +142,7 @@ bool ui_panel_available(u8 panel) {
     const Session* s = ui_ses();
     const ViewLangInfo* li = s && s->loaded ? view_lang_info(view_lang_program(&s->prog)) : nullptr;
     if (panel == PANEL_DECOMP) return !li || li->has_decomp_panel;
+    if (panel == PANEL_CEDIT) return crecompile_ui_active();
     const bool java = li && li->lang == VLANG_JAVA;
     if (panel == PANEL_CLASSES) return java;
     if (java) {
@@ -193,7 +194,7 @@ static u8 layout_sibling(u8 panel) {
             return PANEL_STRINGS;
         case PANEL_FUNCTIONS: case PANEL_SYMBOLS: case PANEL_STRINGS: case PANEL_IMPORTS: case PANEL_EXPORTS: case PANEL_PROJECT:
             return PANEL_FUNCTIONS;
-        case PANEL_GRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: return PANEL_LISTING;
+        case PANEL_GRAPH: case PANEL_DECOMP: case PANEL_IL: case PANEL_METADATA: case PANEL_CEDIT: return PANEL_LISTING;
         case PANEL_HEX: case PANEL_FRAME: return PANEL_HEX;
         default: return PANEL_XREFS;        // Xrefs, Calls, Bookmarks, Search, Changes
     }
@@ -1499,6 +1500,7 @@ static void build_layout(ImGuiID dock) {
     ImGui::DockBuilderDockWindow(panel_name(PANEL_DECOMP), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_IL), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_METADATA), main);
+    ImGui::DockBuilderDockWindow(panel_name(PANEL_CEDIT), main);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_TYPES), left_top);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_FRAME), bottom_right);
     ImGui::DockBuilderDockWindow(panel_name(PANEL_PROJECT), left_bottom);
@@ -1617,6 +1619,7 @@ static void script_state_line(u32 step) {
         fprintf(s_script.out, "  c: %s\n", clisting_state(nv));
         fprintf(s_script.out, "  find: %s\n", find_ui_state());
         fprintf(s_script.out, "  emu: %s\n", emu_ui_state());
+        fprintf(s_script.out, "  cedit: %s\n", crecompile_ui_state());
         // The cursor line's text and the next few (typed data fields, equates).
         fprintf(s_script.out, "  types: %s datatypes=%u equates=%u stackvars=%u expanded=%u\n", types_ui_state(),
                 s && s->loaded ? s->db.tables[UT_DATATYPE].count : 0, s && s->loaded ? s->db.tables[UT_EQUATE].count : 0,
@@ -1855,6 +1858,7 @@ void views_draw(bool* quit) {
     mg_metadata_view_draw();
     memmap_view_draw();
     changes_view_draw();
+    crecompile_ui_draw();
     for (u32 i = 1; i < MAX_LISTINGS; ++i) listing_view_draw(i);
     static bool s_started;
     if (fresh_layout || !s_started) ImGui::SetNextWindowFocus();  // keyboard focus starts in the listing
@@ -1871,7 +1875,6 @@ void views_draw(bool* quit) {
         ui_navigate(target);
     edit_ui_draw();
     patch_ui_draw();
-    crecompile_ui_draw();
     types_ui_draw();
     load_ui_draw();
     diff_ui_draw();

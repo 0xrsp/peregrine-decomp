@@ -21,6 +21,7 @@ enum Panel : u8 {
     PANEL_MANIFEST, PANEL_METADATA,                 // managed formats: mg_ui.h (Members is PANEL_MEMBERS)
     PANEL_CHANGES,                                  // patch history mini-VCS (changes_view.h)
     PANEL_CLASSES,                                  // Java class / package hierarchy + dependencies (java_tree_view.cpp)
+    PANEL_CEDIT,                                    // Edit function: C source editor + recompile (crecompile_ui.cpp)
     PANEL_LISTING,          // listing instance i = PANEL_LISTING + i
     PANEL_COUNT = PANEL_LISTING + MAX_LISTINGS,
     PANEL_NONE = 0xFF

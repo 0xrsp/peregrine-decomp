@@ -122,6 +122,7 @@ void settings_ui_apply_all() {
     ram_budget_set_gb(g_settings.ram_limit_gb);
     ram_budget_set_unload_distant(g_settings.unload_distant);
     decomp_pool_on_budget_changed();
+    update_ui_set_skip_tag(g_settings.skip_tag);
     s_compiler_detect.valid = false;
     settings_dirty();
 }
@@ -739,10 +740,8 @@ static void draw_tab_updates() {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("Skipped version: %s", g_settings.skip_tag);
             ImGui::SameLine();
-            if (theme_tool_button("Clear##skip_tag")) {
-                g_settings.skip_tag[0] = 0;
-                settings_dirty();
-            }
+            if (theme_tool_button("Clear##skip_tag"))
+                update_ui_set_skip_tag(nullptr);
         }
     }
     theme_group_end();

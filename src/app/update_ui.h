@@ -12,6 +12,8 @@ void update_ui_start_auto_check();
 void update_ui_check_manual();
 // Opens the update modal without starting a new check (e.g. clicking the status bar update notice).
 void update_ui_open_modal();
+// Persists `tag` (null or "" clears) to g_settings.skip_tag and updates libextupdate's live skip_tag.
+void update_ui_set_skip_tag(const char* tag);
 // True while the update modal is open and a background check / download is active (keeps progress smooth).
 bool update_ui_busy();
 // Draws the update modal when requested or when an unprompted update becomes available. Sets *quit on "Restart now".

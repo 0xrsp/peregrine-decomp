@@ -61,10 +61,8 @@ u8 update_ui_init() {
         extup_status(&st);
         if (st.updated_to[0]) {
             str_copy(s_updated_to, sizeof(s_updated_to), st.updated_to);
-            if (g_settings.skip_tag[0] && extup_version_compare(st.updated_to, g_settings.skip_tag) >= 0) {
-                g_settings.skip_tag[0] = 0;
-                settings_dirty();
-            }
+            if (g_settings.skip_tag[0] && extup_version_compare(st.updated_to, g_settings.skip_tag) >= 0)
+                update_ui_set_skip_tag(nullptr);
         }
     }
     return res;
@@ -90,6 +88,15 @@ void update_ui_check_manual() {
 void update_ui_open_modal() {
     s_open_popup = true;
     s_sched_err[0] = 0;
+}
+
+void update_ui_set_skip_tag(const char* tag) {
+    if (tag != g_settings.skip_tag) {
+        if (tag && *tag) strncpy_s(g_settings.skip_tag, tag, _TRUNCATE);
+        else g_settings.skip_tag[0] = 0;
+    }
+    extup_set_skip_tag(g_settings.skip_tag);
+    settings_dirty();
 }
 
 bool update_ui_busy() {
@@ -187,8 +194,7 @@ void update_ui_draw(bool* quit) {
             }
             ImGui::SameLine();
             if (theme_button("Skip version")) {
-                strncpy_s(g_settings.skip_tag, st.tag, _TRUNCATE);
-                settings_dirty();
+                update_ui_set_skip_tag(st.tag);
                 s_manual = false;
                 ui_status("Skipped update %s", st.tag);
                 ImGui::CloseCurrentPopup();

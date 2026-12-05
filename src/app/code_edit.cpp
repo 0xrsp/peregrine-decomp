@@ -141,12 +141,29 @@ static void reindex(CodeEdit* e) {
 
 // ---- editing ---------------------------------------------------------------------------------------
 
+// Marks below an edit follow their line; marks on removed lines go to the line the edit starts in.
+static void shift_marks(CodeEdit* e, u32 a, u32 b, const char* s, u32 n) {
+    if (!e->marks.count || !e->lines.count) return;
+    u32 del_nl = 0, ins_nl = 0;
+    for (u32 i = a; i < b; ++i) del_nl += e->text.data[i] == '\n';
+    for (u32 i = 0; i < n; ++i) ins_nl += s[i] == '\n';
+    if (del_nl == ins_nl) return;
+    const u32 la = line_of(e, a);
+    for (u32 i = 0; i < e->marks.count; ++i) {
+        CeMark& m = e->marks.data[i];
+        if (m.line <= la) continue;
+        if (m.line <= la + del_nl) m.line = la;
+        else m.line = m.line - del_nl + ins_nl;
+    }
+}
+
 static bool raw_replace(CodeEdit* e, u32 a, u32 b, const char* s, u32 n) {
     const u32 old = e->text.count;
     if (b > old) b = old;
     if (a > b) a = b;
     const u64 len = (u64)old - (b - a) + n;
     if (len >= 0x7FFFFFFFu || !vec_reserve(&e->text, (u32)len + 1)) return false;
+    shift_marks(e, a, b, s, n);
     memmove(e->text.data + a + n, e->text.data + b, old - b + 1);      // with the NUL
     if (n) memcpy(e->text.data + a, s, n);
     e->text.count = (u32)len;
@@ -289,8 +306,20 @@ void code_edit_set_text(CodeEdit* e, const char* text) {
         if (c == ' ' || c == '\t') { e->tabs = c == '\t'; break; }
     }
     clear_history(e);
+    code_edit_clear_marks(e);
     e->comp_open = false;
     e->scroll_to_cursor = true;
+}
+
+void code_edit_clear_marks(CodeEdit* e) {
+    e->marks.count = 0;
+    e->mark_text.count = 0;
+}
+
+void code_edit_add_mark(CodeEdit* e, u32 line, u32 col, u8 sev, const char* msg, u32 msg_len) {
+    CeMark m = { line, col, e->mark_text.count, msg_len, sev };
+    if (!pool_append(&e->mark_text, msg, msg_len)) return;
+    vec_push(&e->marks, m);
 }
 
 void code_edit_free(CodeEdit* e) {
@@ -301,6 +330,8 @@ void code_edit_free(CodeEdit* e) {
     vec_free(&e->undo_text);
     vec_free(&e->comp_text);
     vec_free(&e->kinds);
+    vec_free(&e->marks);
+    vec_free(&e->mark_text);
     *e = {};
 }
 
@@ -1083,12 +1114,56 @@ static void draw_completion(CodeEdit* e, const char* id, ImVec2 caret, f32 lh, f
     ImGui::PopStyleVar(3);
 }
 
+// ---- diagnostic marks ------------------------------------------------------------------------------
+
+static ImU32 mark_color(u8 sev) { return ImGui::GetColorU32(sev == CE_MARK_ERROR ? g_pal.error : g_pal.warn); }
+
+static bool line_has_error(const CodeEdit* e, u32 li) {
+    for (u32 i = 0; i < e->marks.count; ++i)
+        if (e->marks.data[i].line == li && e->marks.data[i].sev == CE_MARK_ERROR) return true;
+    return false;
+}
+
+// The text a mark underlines: the token at its column (an identifier, else one character), or the line's text without
+// its indent for a whole-line mark or a column past the end.
+static void mark_span(const CodeEdit* e, const CeMark& m, u32* a, u32* b) {
+    const u32 s = line_start(e, m.line), end = line_end(e, m.line);
+    if (m.col == NONE || m.col >= end - s) {
+        *a = s + indent_len(e, m.line);
+        *b = end;
+        if (m.col != NONE && *a < end) *a = prev_char(e, end);     // "expected ';'" past the end: the last character
+        return;
+    }
+    u32 i = s + m.col;
+    while (i > s && is_cont(e->text.data[i])) --i;
+    *a = i;
+    if (is_ident(e->text.data[i])) {
+        while (i < end && is_ident(e->text.data[i])) ++i;
+        *b = i;
+    } else {
+        *b = next_char(e, i);
+    }
+}
+
+static void draw_squiggle(ImDrawList* dl, f32 x0, f32 x1, f32 y, ImU32 col, f32 amp) {
+    ImVec2 pts[256];
+    u32 n = 0;
+    const f32 step = amp * 1.5f;
+    for (f32 x = x0; n < 256; x += step) {
+        const f32 cx = x < x1 ? x : x1;
+        pts[n] = ImVec2(cx, (n & 1) ? y - amp : y);
+        ++n;
+        if (cx >= x1) break;
+    }
+    dl->AddPolyline(pts, (int)n, col, 1.0f);
+}
+
 void code_edit_state(const CodeEdit* e, char* buf, u32 cap) {
     if (!cap) return;
     const u32 li = e->lines.count ? line_of(e, e->cur) : 0;
-    int n = snprintf(buf, cap, "active=%d cur=%u:%u sel=%u lines=%u undo=%u/%u comp=%u", e->active, li + 1,
+    int n = snprintf(buf, cap, "active=%d cur=%u:%u sel=%u lines=%u undo=%u/%u comp=%u marks=%u", e->active, li + 1,
                      e->lines.count ? col_of(e, e->cur) + 1 : 1, sel_hi(e) - sel_lo(e), e->lines.count, e->undo_at,
-                     e->undo.count, e->comp_open ? e->comp_count : 0);
+                     e->undo.count, e->comp_open ? e->comp_count : 0, e->marks.count);
     if (e->comp_open && e->comp_count && n > 0 && (u32)n < cap)
         n += snprintf(buf + n, cap - n, " first=\"%s\"", cand_text(e, e->comp[e->comp_sel >= 0 ? e->comp_sel : 0]));
     if (n <= 0 || (u32)n + 10 >= cap) return;
@@ -1268,6 +1343,21 @@ bool code_edit_draw(CodeEdit* e, const char* id, f32 w, f32 h, const CodeEditOpt
                                inner.Min.x + gutter, inner.Max.x);
         }
     }
+    // Diagnostic squiggles; the line under the mouse collects its messages for the tooltip.
+    const u32 mouse_line = hovered && mp.y >= text_y ? (u32)((mp.y - text_y) / lh) : NONE;
+    bool show_marks = false;
+    for (u32 i = 0; i < e->marks.count; ++i) {
+        const CeMark& m = e->marks.data[i];
+        if (m.line >= e->lines.count || m.line < first || m.line > last) continue;
+        u32 a, b;
+        mark_span(e, m, &a, &b);
+        const f32 x0 = text_x + (f32)col_of(e, a) * cw;
+        const f32 x1 = ImMax(text_x + (f32)col_of(e, b) * cw, x0 + cw);
+        const f32 y = text_y + (f32)m.line * lh + lh - 2.0f;
+        draw_squiggle(dl, x0, x1, y, mark_color(m.sev), ImMax(1.5f, floorf(cw * 0.2f)));
+        if (m.line == mouse_line && (mp.x < inner.Min.x + gutter || (mp.x >= x0 && mp.x < x1))) show_marks = true;
+    }
+
     const ImVec2 caret(text_x + (f32)cur_col * cw, text_y + (f32)cur_line * lh);
     if (e->active && caret.x >= inner.Min.x + gutter) {
         dl->AddRectFilled(ImVec2(caret.x, caret.y + 1), ImVec2(caret.x + ImMax(1.0f, floorf(cw * 0.15f)), caret.y + lh - 1),
@@ -1286,7 +1376,27 @@ bool code_edit_draw(CodeEdit* e, const char* id, f32 w, f32 h, const CodeEditOpt
         const f32 x = inner.Min.x + gutter - cw * (f32)(n + 1);
         dl->AddText(font, fs, ImVec2(x, text_y + (f32)li * lh + ty_off), li == cur_line ? g_syn.text : g_syn.faint, num, num + n);
     }
+    for (u32 i = 0; i < e->marks.count; ++i) {          // a dot per marked line, errors over warnings
+        const CeMark& m = e->marks.data[i];
+        if (m.line >= e->lines.count || m.line < first || m.line > last) continue;
+        if (m.sev != CE_MARK_ERROR && line_has_error(e, m.line)) continue;
+        const f32 r = ImMax(2.0f, floorf(cw * 0.3f));
+        dl->AddCircleFilled(ImVec2(inner.Min.x + cw * 0.6f, text_y + (f32)m.line * lh + lh * 0.5f), r, mark_color(m.sev));
+    }
     dl->AddLine(ImVec2(inner.Min.x + gutter - 1, inner.Min.y), ImVec2(inner.Min.x + gutter - 1, inner.Max.y), g_syn.rule);
+    if (show_marks && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+        ImGui::BeginTooltip();
+        for (u32 i = 0; i < e->marks.count; ++i) {
+            const CeMark& m = e->marks.data[i];
+            if (m.line != mouse_line) continue;
+            ImGui::PushStyleColor(ImGuiCol_Text, mark_color(m.sev));
+            ImGui::PushTextWrapPos(cw * 100.0f);
+            ImGui::TextUnformatted(e->mark_text.data + m.msg, e->mark_text.data + m.msg + m.msg_len);
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndTooltip();
+    }
 
     // IME window next to the caret; io.WantTextInput keeps the single-key hotkeys out while typing.
     if (e->active) {

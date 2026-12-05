@@ -734,6 +734,13 @@ Views (dockable; several listing / decompiler instances allowed, each with its o
   re-indents to its `{` line, Backspace in spaces goes to the previous stop, Tab / Shift+Tab indent lines), auto-closed
   brackets and quotes, Ctrl+/ comments, undo / redo with merged typing. It sets `PlatformImeData.WantTextInput`, so
   `io.WantTextInput` keeps single-key hotkeys out while it has the keyboard.
+  A test compile runs by itself 0.5 s after the last change (text, compiler, options, database version or a new
+  analysis): `recompile_job_prepare` builds the translation unit on the UI thread, `recompile_job_compile` runs the
+  compiler on a worker (it touches only the job), `recompile_job_link` places the object back on the UI thread, and a
+  result whose inputs changed meanwhile is dropped. Diagnostics (`line L:C: ...` after `remap_diagnostics`) become
+  editor marks: squiggle under the token, a gutter dot, the message on hover; marks below an edit move with their
+  line. While the tab is in front, the panels docked below it (dock rects of the frame it came to the front) are not
+  submitted, so their dock nodes collapse and the editor gets the height; asking for one of them shows it again.
   Placement (`export/crecompile.cpp`, `export/grow.cpp`): the code (with read-only data and GOT slots) goes over the
   original function when it fits and its entry is first, else into the grown area with a `jmp` at the old entry
   (callers, jump tables and data pointers keep pointing there). New writable data (statics, globals, BSS) always goes
@@ -3258,6 +3265,10 @@ underscores, CLI names hyphens; `cmd_find` accepts both.
   ImGui's text input can't color text, and overlay tricks over it can't add line numbers, completion or smart indent
   cleanly. Function-sized sources make a flat buffer with a full line re-index per edit cheap; no third-party editor
   (dependency rule).
+- 2026-12-04 — Edit function test compile in the background: only the compiler process (or TinyCC, already behind
+  its own lock) runs off the UI thread; preparing the source and linking read the program, analysis and database, so
+  they stay on the UI thread rather than snapshotting those or locking against edits. Compile & Patch stays
+  synchronous (it waits for a running test compile first).
 - 2026-12-04 — The patch area is no longer one RWX `.pgpatch`: code lives in R-X `.pgpatch` runs, new writable data
   in RW- `.pgdata` runs on pages of its own. RWX sections stop drivers loading under HVCI, get flagged by AV / EDR,
   draw `ld` warnings and SELinux / PaX denials. One cursor with page-aligned data runs (instead of two regions) keeps

@@ -30,7 +30,8 @@ struct RecompileOpts {
 
 struct RecompileResult {
     bool ok;
-    char err[2048];
+    char err[2048];             // diagnostics on failure: "line L:C: message" lines map to the edited source
+    char warn[2048];            // compiler warnings on success (same format)
     char backend_used[64];
     bool grew;                  // true: placed at alloc_rva in .pgpatch with trampoline at func_rva
     Rva func_rva;
@@ -64,3 +65,14 @@ bool recompile_prepare_source(const Analysis* a, Database* db, u32 func_idx, con
 bool recompile_function(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
                         const char* edited_c, const GrowCursor* grow, const RecompileOpts* opts,
                         RecompileResult* out);
+
+// The same in three steps, so the compiler can run on a worker thread (the Edit function panel's background test
+// compile): prepare (reads prog / a / db) builds the translation unit and picks the compiler; compile touches only
+// the job and is safe on any thread; link (reads prog / a / db again) places the object. Free the job afterwards.
+struct RecompileJob;
+RecompileJob* recompile_job_prepare(const Program* prog, const Analysis* a, Database* db, u32 func_idx,
+                                    const char* edited_c, const RecompileOpts* opts, RecompileResult* out);
+bool recompile_job_compile(RecompileJob* job, RecompileResult* out);
+bool recompile_job_link(RecompileJob* job, const Program* prog, const Analysis* a, Database* db,
+                        const GrowCursor* grow, RecompileResult* out);
+void recompile_job_free(RecompileJob* job);

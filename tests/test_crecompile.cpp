@@ -8,6 +8,7 @@
 #include "db/db.h"
 #include "db/patch_vcs.h"
 #include "test.h"
+#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -680,4 +681,76 @@ TEST(test_crecompile_pgdata, "crecompile: writable data goes to .pgdata (PE x64 
         }
         close_fx(&p, &a, &db);
     }
+}
+
+namespace {
+struct CrThreadJob {
+    RecompileJob* job;
+    RecompileResult* res;
+    bool ok;
+};
+
+DWORD WINAPI cr_compile_thread(void* p) {
+    CrThreadJob* t = (CrThreadJob*)p;
+    t->ok = recompile_job_compile(t->job, t->res);
+    return 0;
+}
+}  // namespace
+
+// The Edit function panel's background test compile: prepare + link here, compile on another thread; the bytes match
+// the one-call path and a syntax error comes back with its remapped line.
+TEST(test_crecompile_job_thread, "crecompile: job API, compile on a worker thread") {
+    Program p = {};
+    Analysis a = {};
+    Database db = {};
+    if (!open_fx(&p, &a, &db, "basic_x64_o2.exe")) return;
+    const u32 fn = find_func_by_name(&p, &a, "fx_recursive");
+    CHECK(fn != NONE);
+    if (fn == NONE || !tcc_available(ARCH_X64, FMT_PE)) { close_fx(&p, &a, &db); return; }
+    Rva grow_rva = grow_section_rva(&p.img, p.file.data, p.file.size);
+    if (grow_rva == RVA_NONE) grow_rva = (p.img.mem_size + 0xFFFu) & ~0xFFFu;
+    const GrowCursor grow = { grow_rva, 0, grow_align(&p.img, p.file.data, p.file.size) };
+
+    RecompileOpts opts = {};
+    opts.backend = RECOMP_TCC;
+    const char* src = "int fx_recursive(int n) { return n * 5 + 3; }\n";
+    RecompileResult direct = {};
+    const bool direct_ok = recompile_function(&p, &a, &db, fn, src, &grow, &opts, &direct);
+    CHECKF(direct_ok, "direct compile failed: %s", direct.err);
+
+    RecompileResult res = {};
+    RecompileJob* job = recompile_job_prepare(&p, &a, &db, fn, src, &opts, &res);
+    CHECKF(job != nullptr, "prepare failed: %s", res.err);
+    if (job) {
+        CrThreadJob t = { job, &res, false };
+        HANDLE th = CreateThread(nullptr, 0, cr_compile_thread, &t, 0, nullptr);
+        CHECK(th != nullptr);
+        if (th) {
+            WaitForSingleObject(th, INFINITE);
+            CloseHandle(th);
+        }
+        CHECKF(t.ok, "worker compile failed: %s", res.err);
+        const bool linked = t.ok && recompile_job_link(job, &p, &a, &db, &grow, &res);
+        CHECKF(linked && res.ok, "link failed: %s", res.err);
+        if (linked && direct_ok) {
+            CHECK(res.grew == direct.grew && res.alloc_rva == direct.alloc_rva);
+            CHECK(res.code_bytes.count == direct.code_bytes.count &&
+                  !memcmp(res.code_bytes.data, direct.code_bytes.data, direct.code_bytes.count));
+        }
+        recompile_job_free(job);
+    }
+    recompile_result_free(&res);
+    recompile_result_free(&direct);
+
+    const char* bad = "int fx_recursive(int n) {\n    int x = n +;\n    return x;\n}\n";
+    job = recompile_job_prepare(&p, &a, &db, fn, bad, &opts, &res);
+    CHECK(job != nullptr);
+    if (job) {
+        CHECK(!recompile_job_compile(job, &res));
+        CHECKF(strstr(res.err, "line 2") != nullptr, "expected 'line 2' in: %s", res.err);
+        CHECK(!recompile_job_link(job, &p, &a, &db, &grow, &res));
+        recompile_job_free(job);
+    }
+    recompile_result_free(&res);
+    close_fx(&p, &a, &db);
 }

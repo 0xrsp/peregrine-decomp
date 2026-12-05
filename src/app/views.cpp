@@ -165,6 +165,12 @@ void ui_focus_decomp() {
     ui_focus_panel((u8)(PANEL_LISTING + (d && g_ui.listing_open[d->active] ? d->active : 0)));
 }
 
+static bool s_editor_front;                 // the Edit function tab is in front (update_editor_focus_layout)
+static bool s_below_editor[PANEL_COUNT];    // panels hidden meanwhile
+static bool s_restore_tab[PANEL_COUNT];     // was its dock node's selected tab: selected again when it comes back
+static u32 s_restore_frames;                // frames left to apply s_restore_tab / s_restore_focus
+static ImGuiWindow* s_restore_focus;        // had the keyboard when the tab left the front
+
 void ui_focus_panel(u8 p) {
     if (!ui_panel_available(p)) {
         if (p == PANEL_DECOMP) { ui_focus_decomp(); return; }
@@ -173,7 +179,7 @@ void ui_focus_panel(u8 p) {
     }
     bool* open = ui_panel_open(p);
     if (!open) return;
-    if (!*open) {
+    if (!*open || s_below_editor[p]) {
         // Its window doesn't exist this frame: focus it right after its next Begin.
         *open = true;
         g_ui.focus_pending[p] = true;
@@ -235,10 +241,77 @@ static void place_panel(u8 panel) {
     if (target && in_dockspace(target)) ImGui::SetNextWindowDockID(target, ImGuiCond_Always);
 }
 
+// The window title a panel is submitted with.
+static const char* panel_title(u8 panel) {
+    if (panel == PANEL_DECOMP) {
+        const Session* s = ui_ses();
+        if (s && s->loaded) return view_lang_info(view_lang_program(&s->prog))->panel_title;
+    }
+    return panel_name(panel);
+}
+
+// The hidden panels come back as windows that "appear": ImGui focuses each one, and the last one submitted becomes its
+// node's selected tab. For a few frames, give the keyboard back to the window that had it and select the old tabs.
+static void restore_below_editor() {
+    if (!s_restore_frames) return;
+    ImGuiWindow* nav = GImGui->NavWindow ? GImGui->NavWindow->RootWindow : nullptr;
+    for (u8 p = 0; p < PANEL_COUNT; ++p) {
+        ImGuiWindow* w = s_restore_tab[p] || nav ? ImGui::FindWindowByName(panel_title(p)) : nullptr;
+        if (!w) continue;
+        if (w == nav && s_restore_focus && s_restore_focus != w && s_restore_focus->WasActive) {
+            ImGui::FocusWindow(s_restore_focus);
+            nav = nullptr;
+        }
+        if (s_restore_tab[p] && w->DockNode && w->DockNode->TabBar) w->DockNode->TabBar->NextSelectedTabId = w->TabId;
+    }
+    if (--s_restore_frames == 0) {
+        memset(s_restore_tab, 0, sizeof(s_restore_tab));
+        s_restore_focus = nullptr;
+    }
+}
+
+// While the Edit function tab is in front, the panels docked below it (Xrefs, Bookmarks, Hex, ... in the default
+// layout) are not submitted, so ImGui collapses their dock nodes and the editor gets the height. The set is taken
+// when the tab comes to the front (from last frame's dock rects) and kept until it leaves.
+static void update_editor_focus_layout() {
+    const ImGuiWindow* ed = crecompile_ui_active() ? ImGui::FindWindowByName(panel_name(PANEL_CEDIT)) : nullptr;
+    const ImGuiDockNode* en = ed && ed->WasActive ? ed->DockNode : nullptr;
+    const bool front = en && en->VisibleWindow == ed && in_dockspace(en->ID);
+    if (!front) {
+        if (s_editor_front) {
+            memset(s_below_editor, 0, sizeof(s_below_editor));
+            s_restore_frames = 3;
+            s_restore_focus = GImGui->NavWindow ? GImGui->NavWindow->RootWindow : nullptr;
+            if (!s_restore_focus || s_restore_focus == ImGui::FindWindowByName(panel_name(PANEL_CEDIT)))     // closed
+                s_restore_focus = ImGui::FindWindowByName(panel_name(PANEL_LISTING));
+        }
+        s_editor_front = false;
+        restore_below_editor();
+        return;
+    }
+    if (s_editor_front) return;
+    s_editor_front = true;
+    const f32 ex0 = en->Pos.x, ex1 = en->Pos.x + en->Size.x, ey1 = en->Pos.y + en->Size.y;
+    for (u8 p = 0; p < PANEL_COUNT; ++p) {
+        const ImGuiWindow* w = ImGui::FindWindowByName(panel_title(p));
+        const ImGuiDockNode* n = w && w->WasActive ? w->DockNode : nullptr;
+        if (!n || n == en || !in_dockspace(n->ID)) continue;
+        if (n->Pos.y >= ey1 - 1.0f && n->Pos.x < ex1 && n->Pos.x + n->Size.x > ex0) {
+            s_below_editor[p] = true;
+            s_restore_tab[p] = n->VisibleWindow == w;
+        }
+    }
+}
+
 bool ui_panel_prepare(u8 p) {
     if (!ui_panel_available(p)) return false;
     bool* open = ui_panel_open(p);
     if (!open || !*open) return false;
+    if (s_below_editor[p]) {
+        if (!g_ui.focus_pending[p]) return false;
+        s_below_editor[p] = false;          // asked for (a key, a menu): show it again
+        s_restore_tab[p] = false;
+    }
     place_panel(p);
     if (g_ui.focus_pending[p]) {
         g_ui.focus_pending[p] = false;
@@ -251,12 +324,7 @@ bool ui_begin_panel(u8 panel) {
     if (!ui_panel_prepare(panel)) return false;
     ImGuiWindowFlags flags = 0;
     if (panel_is_listing(panel) || panel == PANEL_HEX) flags |= ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-    const char* title = panel_name(panel);
-    if (panel == PANEL_DECOMP) {
-        const Session* s = ui_ses();
-        if (s && s->loaded) title = view_lang_info(view_lang_program(&s->prog))->panel_title;
-    }
-    const bool visible = ImGui::Begin(title, ui_panel_open(panel), flags);
+    const bool visible = ImGui::Begin(panel_title(panel), ui_panel_open(panel), flags);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows | ImGuiFocusedFlags_NoPopupHierarchy)) {
         g_ui.focus_next = panel;
         Doc* d = ui_doc();
@@ -1827,6 +1895,7 @@ void views_draw(bool* quit) {
     }
     // In a fresh layout the first window submitted to a dock node is its selected tab: Summary, Functions.
     g_ui.focus_next = PANEL_NONE;
+    update_editor_focus_layout();
     // User edits (keys, palette, MCP jobs) changed the database: the listing's lines follow.
     for (u32 i = 0; i < g_ui.doc_count; ++i)       // memory map edits / patches -> image (and re-analysis)
         if (session_sync_image(g_ui.docs[i]->ses)) {
